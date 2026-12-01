@@ -22,6 +22,7 @@ import { NotificationsSection } from "@/components/notifications-section";
 import { OidcCard } from "@/components/oidc-card";
 import { UsageSection } from "@/components/usage-section";
 import { SecretsCard } from "@/components/secrets-card";
+import { SecuritySection } from "@/components/security-section";
 import { DetailsCard } from "@/components/details-card";
 import { ServerCard } from "@/components/server-card";
 import { ServerStorageSection } from "@/components/server-storage-section";
@@ -242,6 +243,9 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
       break;
     case "secrets":
       body = <SecretsCard />;
+      break;
+    case "security":
+      body = <SecuritySection />;
       break;
     case "data":
       body = <ServerStorageSection />;

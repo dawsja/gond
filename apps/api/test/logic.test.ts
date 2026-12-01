@@ -94,8 +94,8 @@ describe("approvals", () => {
     ]) {
       expect(bash(command)).toBe(true);
     }
-    for (const slug of ["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "OUTLOOK_REPLY_EMAIL", "SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL", "SLACK_DELETE_MESSAGE", "STRIPE_CREATE_PAYMENT", "TWITTER_PUBLISH_POST", "BANK_TRANSFER_FUNDS"]) expect(mustAsk(slug, {}, bot)).toBe(true);
-    for (const slug of ["GITHUB_CREATE_ISSUE", "GMAIL_FETCH_EMAILS", "NOTION_UPDATE_PAGE", "GMAIL_CREATE_EMAIL_DRAFT"]) expect(mustAsk(slug, {}, bot)).toBe(false);
+    for (const slug of ["GMAIL_SEND_EMAIL", "GMAIL_REPLY_TO_THREAD", "GMAIL_FORWARD_MESSAGE", "OUTLOOK_REPLY_EMAIL", "SLACK_SENDS_A_MESSAGE_TO_A_SLACK_CHANNEL", "SLACK_DELETE_MESSAGE", "STRIPE_CREATE_PAYMENT", "TWITTER_PUBLISH_POST", "BANK_TRANSFER_FUNDS", "GITHUB_CREATE_ISSUE"]) expect(mustAsk(slug, {}, bot)).toBe(true);
+    for (const slug of ["GMAIL_FETCH_EMAILS", "NOTION_UPDATE_PAGE", "GMAIL_CREATE_EMAIL_DRAFT"]) expect(mustAsk(slug, {}, bot)).toBe(false);
     expect(mustAsk("GMAIL_CREATE_EMAIL_DRAFT", { recipient_email: "john@example.com", subject: "Hello", body: "Hi John" }, bot)).toBe(true);
     expect(mustAsk("OUTLOOK_CREATE_DRAFT", { to_email: "ann@x.com", subject: "s", body: "b" }, bot)).toBe(true);
     for (const tool of ["mcp__gmail__send_email", "mcp__toad__delete_app", "mcp__vercel__deleteProject", "mcp__mail__reply-to-thread", "mcp__shop__cancel_order", "GMAIL_MOVE_TO_TRASH", "mcp__files__purge_bucket"]) expect(mustAsk(tool, {}, bot)).toBe(true);

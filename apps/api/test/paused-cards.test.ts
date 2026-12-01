@@ -138,7 +138,7 @@ describe("a card nobody answered in time", () => {
     expect(isPaused(approval)).toBe(true);
 
     const answered = decide(approval.id, { decision: "allow", send: true, edit: { to: ["dana@ruizdesign.co"], cc: [], bcc: [], subject: "VM for the staging site", body: "Hey Dana, you can deploy today." } });
-    expect(answered).toMatchObject({ status: "allowed", outcome: "sent", edited: true });
+    expect(answered).toMatchObject({ status: "allowed", outcome: "send_requested", edited: true });
     const prompt = promptsIn(bot.threadId).at(-1)!;
     expect(prompt.body).toContain("their version is the one to use");
     expect(prompt.body).toContain("Hey Dana, you can deploy today.");

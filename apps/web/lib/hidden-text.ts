@@ -22,6 +22,37 @@ export function hiddenParts(text: string): TextPart[] {
   return parts;
 }
 
+export function hasHiddenChars(text: string): boolean {
+  for (const char of text) {
+    if (HIDDEN.test(char) && !SHOWN.has(char)) return true;
+  }
+  return false;
+}
+
 export function codePoint(char: string): string {
   return `U+${char.codePointAt(0)!.toString(16).toUpperCase().padStart(4, "0")}`;
+}
+
+export type MonoPart = { text: string; mono: boolean };
+
+const LINK_OR_EMAIL = /(?:https?:\/\/|mailto:)[^\s<>()[\]"']+|(?<![\w.+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+const TRAILING_PUNCT = /[.,;:!?\])]+$/;
+
+export function splitMonospaceTokens(text: string): MonoPart[] {
+  if (!text) return [];
+  const parts: MonoPart[] = [];
+  let cursor = 0;
+  LINK_OR_EMAIL.lastIndex = 0;
+  for (const match of text.matchAll(LINK_OR_EMAIL)) {
+    const start = match.index ?? 0;
+    const raw = match[0];
+    const isUrl = raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("mailto:");
+    const trimmed = isUrl ? raw.replace(TRAILING_PUNCT, "") : raw;
+    if (!trimmed) continue;
+    if (start > cursor) parts.push({ text: text.slice(cursor, start), mono: false });
+    parts.push({ text: trimmed, mono: true });
+    cursor = start + trimmed.length;
+  }
+  if (cursor < text.length) parts.push({ text: text.slice(cursor), mono: false });
+  return parts;
 }

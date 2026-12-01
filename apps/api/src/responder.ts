@@ -1,4 +1,4 @@
-import { AI_SETUP_CARD, isCliEngine, joinNames, withoutPaths, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, isStopRequest, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type ChatAttachment, type DesktopDriver, type Message, type Thread, type ToolLabelContext } from "@gond/shared";
+import { AI_SETUP_CARD, escapeXmlTag, isCliEngine, joinNames, withoutPaths, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, isStopRequest, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type ChatAttachment, type DesktopDriver, type Message, type Thread, type ToolLabelContext } from "@gond/shared";
 import { createHash } from "node:crypto";
 import { BoxError, boxConfig, boxHome, closeAgent, ensureBotHome, health, interruptAgent, steerAgent, writeBoxFile, type BoxConfig } from "./box.ts";
 import { isUpdating } from "./updater.ts";
@@ -7,14 +7,17 @@ import { getAi } from "./data/ai.ts";
 import { getBot, getPrimary, listBots } from "./data/bots.ts";
 import { type Delegation, finishDelegation, handoffWorkedOn, isDelegationResult, openChildren, openDelegationsFrom, openDelegationsTo } from "./data/delegations.ts";
 import { cancelFollowUpsIn } from "./data/follow-ups.ts";
-import { finishRoutineRun } from "./data/routines.ts";
+import { finishRoutineRun, getRoutine } from "./data/routines.ts";
+import { getSecuritySettings } from "./data/security.ts";
 import { agentSession, saveAgentSession } from "./data/sessions.ts";
 import { allSecretValues, listSecrets } from "./data/secrets.ts";
 import { stopCheckoutsIn } from "./data/shopping.ts";
 import { userTalk, userTimezone } from "./data/prefs.ts";
 import { listConnections } from "./data/settings.ts";
 import { listSkills } from "./data/skills.ts";
-import { answeringOf, awaitsReport, botLinesSincePerson, closePending, closeSentFrom, dropMessage, getAttachment, getMessage, getThread, markAnswered, openedExchange, postMessage, reactionsOf, recentMessages, markSteered, releaseClaim, setSentTo, stillRouting, threadBusy, threadRefs, unsteer } from "./data/threads.ts";
+import { answeringOf, awaitsReport, botLinesSincePerson, closePending, closeSentFrom, dropMessage, getAttachment, getMessage, getThread, getThreadTaint, markAnswered, markMessageWithdrawn, markThreadTainted, openedExchange, postMessage, reactionsOf, recentMessages, markSteered, releaseClaim, setSentTo, stillRouting, threadBusy, threadRefs, unsteer } from "./data/threads.ts";
+import { ensureDatabase } from "./db/init.ts";
+import { isReadOnlyAction } from "./composio.ts";
 import { computerTools, secretCommandTool } from "./computer.ts";
 import { computerTool } from "./computer-tool.ts";
 import { attachmentNote, deliverAttachments, type Delivered } from "./inbox.ts";
@@ -44,6 +47,8 @@ import { appTools, baseTools, permissionTool, teamTools, toolNotesFor, type Memo
 import { saveClaudeLimits, usageRecorder } from "./usage.ts";
 import { transcript } from "./transcript.ts";
 import { memoryForTurn } from "./memory-moves.ts";
+import { getEffectiveTaint, initTurnTaint } from "./taint.ts";
+import type { TurnOriginKind } from "./trust.ts";
 
 const CONTEXT_LINES = 30;
 const ROOM_LOOKBACK = 30;
@@ -477,7 +482,8 @@ function textAttachments(message: Message): string {
     const file = isTextType(meta.mediaType) ? getAttachment(meta.id) : null;
     const text = file ? attachmentText(meta.mediaType, file.data) : null;
     if (text === null) continue;
-    parts.push(`<attachment name="${meta.name}">\n${text}\n</attachment>`);
+    const safeName = meta.name.replace(/["<>]/g, "");
+    parts.push(`<attachment name="${safeName}">\n${escapeXmlTag(text, "attachment")}\n</attachment>`);
   }
   return parts.join("\n");
 }
@@ -555,6 +561,35 @@ export function needsComputer(userId: string): boolean {
   return isCliEngine(getAi(userId).engine);
 }
 
+const OBSERVER_ALLOWED_BASE_TOOLS = new Set([
+  "memory_read",
+  "post_message",
+  "react",
+  "list_bots",
+  "use_skill",
+  "list_secrets",
+  "list_routines",
+  "list_triggers",
+  "read_conversation",
+  "search_messages",
+  "ask_approval",
+]);
+
+function routineForMessage(messageId: string): { id: string; trigger: boolean; mode: "observer" | "act"; ownerApproved: boolean } | null {
+  const row = ensureDatabase()
+    .query("SELECT routine_id FROM gond_routine_runs WHERE message_id = ? LIMIT 1")
+    .get(messageId) as { routine_id: string } | null;
+  if (!row) return null;
+  const routine = getRoutine(row.routine_id);
+  if (!routine) return null;
+  return {
+    id: routine.id,
+    trigger: Boolean(routine.trigger),
+    mode: routine.mode === "act" ? "act" : "observer",
+    ownerApproved: routine.ownerApproved === true,
+  };
+}
+
 export async function botTurn(bot: Bot, thread: Thread, message: Message, parent?: AbortSignal): Promise<string> {
   // Null when this Gond has no computer: the API's own engines answer without one.
   const box = boxConfig(thread.userId);
@@ -566,6 +601,26 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   const follow = () => controller.abort(parent?.reason);
   if (parent?.aborted) follow();
   else parent?.addEventListener("abort", follow, { once: true });
+  const threadTaint = getThreadTaint(thread.id);
+  const initialTaint = [...threadTaint.sources, ...(message.tainted ? ["message:tainted"] : [])];
+  initTurnTaint(controller.signal, initialTaint);
+  const securitySettings = getSecuritySettings(thread.userId);
+  const routineMeta = message.author === "routine" ? routineForMessage(message.id) : null;
+  const origin: TurnOriginKind =
+    message.author === "routine"
+      ? routineMeta?.trigger
+        ? "trigger"
+        : "routine"
+      : message.author === "system"
+        ? "system"
+        : "interactive";
+  const observerMode =
+    message.author === "routine" &&
+    securitySettings.strictness !== "off" &&
+    (routineMeta
+      ? routineMeta.mode !== "act" || (routineMeta.trigger && securitySettings.observerTriggers && !routineMeta.ownerApproved)
+      : securitySettings.observerTriggers);
+
   const active: Active = { botId: bot.id, threadId: thread.id, userId: thread.userId, messageId: message.id, route: answerGoesTo(message), controller, startedAt: Date.now(), steer: async () => false };
   activeTurns().set(agentId, active);
   if (active.route === "person") endTurnOnExpiry(controller.signal, () => controller.abort("expired" satisfies StopCause));
@@ -577,11 +632,13 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     if (depth > MAX_CHAIN) return "(too many bot-to-bot hops)";
     const targetThread = getThread(target.threadId);
     if (!targetThread) return "(no conversation)";
-    const posted = postMessage({ threadId: target.threadId, author: bot.id, body: prompt, depth, fromThreadId: thread.id, answered: true });
+    const tainted = getEffectiveTaint(controller.signal, thread.id).tainted;
+    if (tainted) markThreadTainted(target.threadId, `ask:${bot.id}`);
+    const posted = postMessage({ threadId: target.threadId, author: bot.id, body: prompt, depth, fromThreadId: thread.id, answered: true, tainted });
 
     return botTurn(target, targetThread, posted, controller.signal).catch((error: unknown) => `(${target.name} could not answer: ${error instanceof Error ? error.message : "error"})`);
   };
-  const context = { box, bot, thread, message, askBot, syncSoul, stopWork: interruptMessage, isWorking: isBusy, tellWorking, reportTo, signal: controller.signal };
+  const context = { box, bot, thread, message, askBot, syncSoul, stopWork: interruptMessage, isWorking: isBusy, tellWorking, reportTo, signal: controller.signal, origin, routineId: routineMeta?.id ?? null, observer: observerMode };
   let reply = "";
   let quiet = false;
   let stopped = false;
@@ -631,6 +688,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       if (cause === "stopped") postMessage({ threadId: thread.id, author: "system", kind: "event", body: ending.event, answered: true });
       else failedLine(ending.event);
     }
+    if (message.author === "you") markMessageWithdrawn(message.id);
     if (!ending.incident) return;
     if (handoffWorkedOn(message.id)) broke = detail;
     else await raiseIncident(bot, thread, message, detail);
@@ -696,7 +754,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     // prefix, so a change in an app's tools then leaves Gond's cached.
     // Both memory tools keep this up to date as they save, so a later save in this turn compares with that.
     const memoryRead: MemoryRead = { own: memory, team: teamMemory };
-    const tools = {
+    const rawTools = {
       ...baseTools({ ...context, memoryRead }),
       ...teamTools({ ...context, memoryRead }),
       ...(box ? (run.native ? computerTools({ ...context, box }) : { permission: permissionTool(context) }) : {}),
@@ -705,6 +763,16 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       ...apps,
       ...(nativeMcp?.tools ?? {}),
     };
+    const tools = observerMode
+      ? Object.fromEntries(
+          Object.entries(rawTools).filter(
+            ([name]) =>
+              name === "permission" ||
+              OBSERVER_ALLOWED_BASE_TOOLS.has(name) ||
+              (Object.hasOwn(apps, name) && isReadOnlyAction(name)),
+          ),
+        )
+      : rawTools;
     const instructions = systemPromptFor(bot, {
       bots,
       thread,
@@ -759,14 +827,14 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       engine: run.engine,
       access: run.access,
       modelId: run.model,
-      permission: boxPermission(bot.approval),
+      permission: observerMode ? "ask" : boxPermission(bot.approval, thread.userId),
       instructions,
       prompt,
       followUp,
       ...(session ? { session } : {}),
       attachments: delivered.inline,
       tools,
-      mcpServers,
+      mcpServers: observerMode ? [] : mcpServers,
       home: labels.home,
       timeoutMs: TURN_TIMEOUT_MS,
       signal: controller.signal,

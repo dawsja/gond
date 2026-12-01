@@ -38,4 +38,5 @@ export type LiveEvent =
   | { topic: "desktop"; userId: string; desktop: DesktopState }
   | { topic: "teaching"; userId: string; teaching: Teaching }
   | { topic: "usage"; userId: string }
+  | { topic: "security"; userId: string }
   | { topic: "picture"; threadId: string; botId: string; id: string; aspect: ImageAspect; state: "making" | "preview" | "done" | "failed"; preview: string | null; file: string | null };

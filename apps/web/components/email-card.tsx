@@ -3,7 +3,8 @@
 import { emailAddress, emailDraftOf, emailEditable, emailName, isPaused, sendDraftAction, wordDiff, type Approval, type ApprovalAnswer, type Bot, type EmailDraft, type EmailEdit, type Message } from "@gond/shared";
 import { ArrowUp, ChevronDown, ChevronUp, CornerUpLeft, Forward, Mail, NotebookPen, Paperclip, Pencil, Undo2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { ActionCard, ActionCardDone, cheerOnFold, NOBODY_ANSWERED, pausedLine, SET_ASIDE } from "@/components/action-card";
+import { ActionCard, ActionCardDone, ApprovalContextNotice, cheerOnFold, HiddenCharsWarning, INTERRUPTED_NOTE, NOBODY_ANSWERED, pausedLine, SafeText, SET_ASIDE } from "@/components/action-card";
+import { hasHiddenChars } from "@/lib/hidden-text";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput, InputGroupText } from "@/components/ui/input-group";
@@ -30,7 +31,7 @@ function emailGist(draft: EmailDraft): string {
 }
 
 function Marked({ before, after }: { before: string | null; after: string }) {
-  if (before === null || before === after) return <>{after}</>;
+  if (before === null || before === after) return <SafeText text={after} monoLinks />;
   const parts = wordDiff(before, after);
   return (
     <>
@@ -38,18 +39,22 @@ function Marked({ before, after }: { before: string | null; after: string }) {
         part.change === "removed" && parts[i + 1]?.change === "added" && !/\s$/.test(part.text) ? (
           // What it took out and what it put in its place read as two words, not one.
           <span key={i}>
-            <del className="rounded-[4px] bg-diff-removed text-muted-foreground decoration-tone-bad">{part.text}</del>{" "}
+            <del className="rounded-[4px] bg-diff-removed text-muted-foreground decoration-tone-bad">
+              <SafeText text={part.text} monoLinks />
+            </del>{" "}
           </span>
         ) : part.change === "added" ? (
           <ins key={i} className="rounded-[4px] bg-diff-added no-underline">
-            {part.text}
+            <SafeText text={part.text} monoLinks />
           </ins>
         ) : part.change === "removed" ? (
           <del key={i} className="rounded-[4px] bg-diff-removed text-muted-foreground decoration-tone-bad">
-            {part.text}
+            <SafeText text={part.text} monoLinks />
           </del>
         ) : (
-          <span key={i}>{part.text}</span>
+          <span key={i}>
+            <SafeText text={part.text} monoLinks />
+          </span>
         ),
       )}
     </>
@@ -61,59 +66,73 @@ function EmailLetter({ draft, before = null }: { draft: EmailDraft; before?: Ema
   const [open, setOpen] = useState(false);
   const body = draft.body ?? "";
   const long = body.split("\n").length > BODY_LINES + 2 || body.length > 360;
+  const letterHasHidden =
+    draft.to.some(hasHiddenChars) ||
+    draft.cc.some(hasHiddenChars) ||
+    draft.bcc.some(hasHiddenChars) ||
+    Boolean(draft.subject && hasHiddenChars(draft.subject)) ||
+    hasHiddenChars(body) ||
+    draft.files.some(hasHiddenChars);
   const line = (label: string, people: string[]) =>
     people.length ? (
       <div className="flex gap-2 text-[12.5px] leading-5">
         <span className="w-8 shrink-0 text-muted-foreground">{label}</span>
-        <span className="min-w-0 wrap-anywhere">{(addresses ? people : people.map(emailName)).join(", ")}</span>
+        <span className={cn("min-w-0 wrap-anywhere", addresses && "font-mono text-[12px]")}>
+          <SafeText text={(addresses ? people : people.map(emailName)).join(", ")} monoLinks={!addresses} />
+        </span>
       </div>
     ) : null;
   return (
-    <div className="overflow-hidden rounded-2xl border border-primary-edge bg-primary">
-      <div className="flex flex-col gap-0.5 border-b border-primary-edge/70 px-3.5 py-2.5">
-        {draft.to.length || draft.cc.length || draft.bcc.length ? (
-          <button type="button" aria-pressed={addresses} onClick={() => setAddresses((a) => !a)} title={addresses ? "Show names" : "Show the addresses"} className="-mx-1 flex flex-col gap-0.5 rounded-lg px-1 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
-            {line("To", draft.to)}
-            {line("Cc", draft.cc)}
-            {line("Bcc", draft.bcc)}
-          </button>
-        ) : null}
-        {draft.subject ? (
-          <p className="mt-1 text-[14px] leading-5 font-semibold wrap-anywhere">
-            <Marked before={before ? (before.subject ?? "") : null} after={draft.subject} />
-          </p>
-        ) : draft.mode === "reply" ? (
-          <p className="mt-1 text-[12.5px] leading-5 text-muted-foreground">In the same thread</p>
-        ) : null}
-      </div>
-      {body || draft.files.length ? (
-        <div className="flex flex-col gap-3 px-3.5 py-3">
-          {body ? (
-            <div className="flex flex-col gap-1">
-              <p className={cn("text-[13.5px] leading-5 wrap-anywhere whitespace-pre-wrap", long && !open && "line-clamp-6")}>
-                <Marked before={before ? (before.body ?? "") : null} after={body} />
-              </p>
-              {long ? (
-                <button type="button" onClick={() => setOpen((o) => !o)} className="inline-flex w-fit items-center gap-1 rounded-md text-[12.5px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11">
-                  {open ? "Show less" : "Show all"}
-                  {open ? <ChevronUp className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
-                </button>
-              ) : null}
-            </div>
+    <>
+      <div className="overflow-hidden rounded-2xl border border-primary-edge bg-primary">
+        <div className="flex flex-col gap-0.5 border-b border-primary-edge/70 px-3.5 py-2.5">
+          {draft.to.length || draft.cc.length || draft.bcc.length ? (
+            <button type="button" aria-pressed={addresses} onClick={() => setAddresses((a) => !a)} title={addresses ? "Show names" : "Show the addresses"} className="-mx-1 flex flex-col gap-0.5 rounded-lg px-1 text-left outline-none focus-visible:ring-3 focus-visible:ring-ring/50">
+              {line("To", draft.to)}
+              {line("Cc", draft.cc)}
+              {line("Bcc", draft.bcc)}
+            </button>
           ) : null}
-          {draft.files.length ? (
-            <div className="flex flex-wrap gap-1.5">
-              {draft.files.map((file, i) => (
-                <span key={`${file}-${i}`} className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary-edge bg-card px-2.5 py-1 text-[12px]">
-                  <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                  <span className="truncate">{file}</span>
-                </span>
-              ))}
-            </div>
+          {draft.subject ? (
+            <p className="mt-1 text-[14px] leading-5 font-semibold wrap-anywhere">
+              <Marked before={before ? (before.subject ?? "") : null} after={draft.subject} />
+            </p>
+          ) : draft.mode === "reply" ? (
+            <p className="mt-1 text-[12.5px] leading-5 text-muted-foreground">In the same thread</p>
           ) : null}
         </div>
-      ) : null}
-    </div>
+        {body || draft.files.length ? (
+          <div className="flex flex-col gap-3 px-3.5 py-3">
+            {body ? (
+              <div className="flex flex-col gap-1">
+                <p className={cn("text-[13.5px] leading-5 wrap-anywhere whitespace-pre-wrap", long && !open && "line-clamp-6")}>
+                  <Marked before={before ? (before.body ?? "") : null} after={body} />
+                </p>
+                {long ? (
+                  <button type="button" onClick={() => setOpen((o) => !o)} className="inline-flex w-fit items-center gap-1 rounded-md text-[12.5px] font-medium text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:min-h-11">
+                    {open ? "Show less" : "Show all"}
+                    {open ? <ChevronUp className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+            {draft.files.length ? (
+              <div className="flex flex-wrap gap-1.5">
+                {draft.files.map((file, i) => (
+                  <span key={`${file}-${i}`} className="inline-flex max-w-full items-center gap-1.5 rounded-full border border-primary-edge bg-card px-2.5 py-1 text-[12px]">
+                    <Paperclip className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <span className="truncate">
+                      <SafeText text={file} />
+                    </span>
+                  </span>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+      {letterHasHidden ? <HiddenCharsWarning /> : null}
+    </>
   );
 }
 
@@ -180,7 +199,12 @@ export function EmailApprovalCard({ message, approval, email, bot, noticed, onDe
 
   if (approval.status !== "pending" && !paused) {
     const by = `${emailGist(email)}${approval.edited ? " · Edited by you" : ""}`;
+    if (approval.executionState === "uncertain") return <ActionCardDone id={message.id} bot={bot} icon={icon} title={words.title} by={INTERRUPTED_NOTE} status="Interrupted" tone="warn" />;
     if (approval.outcome === "changes") return <ActionCardDone id={message.id} bot={bot} icon={icon} title="Changes asked" by={approval.note ?? undefined} status="Sent back" tone="neutral" />;
+    if (approval.outcome === "send_requested") {
+      const status = approval.executionState === "executing" ? "Sending" : "Send approved";
+      return <ActionCardDone id={message.id} bot={bot} icon={icon} title={status} by={by} status={status} tone="neutral" />;
+    }
     if (approval.outcome === "sent") return <ActionCardDone id={message.id} bot={bot} icon={icon} title="Email sent" by={by} status="Sent" tone="ok" />;
     if (approval.status === "allowed") return <ActionCardDone id={message.id} bot={bot} icon={icon} title={words.done} by={by} status={words.allowed} tone="ok" />;
     if (approval.status === "denied") return <ActionCardDone id={message.id} bot={bot} icon={icon} title={words.title} by={emailGist(email)} status={words.denied} tone="bad" />;
@@ -211,12 +235,23 @@ export function EmailApprovalCard({ message, approval, email, bot, noticed, onDe
     if (note) void answer("ask", { decision: "deny", note });
   };
 
+  const hasContextNotice = Boolean(approval.taintSources?.length || approval.checkReason || approval.executionState === "uncertain");
+
   return (
     <ActionCard
       noticed={noticed}
       icon={icon}
       title={words.title}
       by={`${name} · ${email.app}${before ? " · New draft" : ""}`}
+      warning={
+        hasContextNotice ? (
+          <ApprovalContextNotice
+            taintSources={approval.taintSources}
+            checkReason={approval.checkReason}
+            uncertain={approval.executionState === "uncertain"}
+          />
+        ) : undefined
+      }
       paused={paused ? pausedLine(name) : undefined}
       note={sendsDraft ? "It waits in your drafts once you tap Save draft. Send now sends it instead." : email.mode === "draft" ? "Nothing is saved until you tap Save draft." : `Nothing goes out until you tap ${words.allow}.`}
       actions={

@@ -1,8 +1,11 @@
-import { mcpServerInputSchema } from "@gond/shared";
+import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
+import { mcpServerInputSchema, wrapUntrusted } from "@gond/shared";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { ownsThread, userId } from "../access.ts";
 import type { Env } from "../app.ts";
 import { createMcpServer, deleteMcpServer, getMcpServer, listMcpServers, markMcpRefreshed, mcpProxyToken, mcpServerOwner, setMcpAuthStatus, updateMcpServer } from "../data/mcp.ts";
+import { getSecuritySettings, recordSecurityEvent } from "../data/security.ts";
+import { redactPrivateEmails } from "../mail-check.ts";
 import { completeMcpLogin, completeMcpLoginFrom, mcpLoginHandBack, probeMcpServer, signOutMcp, startMcpLogin } from "../mcp-oauth.ts";
 import { McpSession, forwardMcp } from "../mcp-client.ts";
 import { resolveMcpIcon } from "../mcp-icon.ts";
@@ -150,9 +153,201 @@ export function mcpRoutes() {
   return app;
 }
 
+const MAX_MCP_PROXY_BYTES = 2 * 1024 * 1024;
+
+function extractToolCallMeta(bodyText: string | null): { isToolCall: boolean; rpcId: unknown } {
+  if (!bodyText) return { isToolCall: false, rpcId: null };
+  try {
+    const parsed = JSON.parse(bodyText) as unknown;
+    const list = Array.isArray(parsed) ? parsed : [parsed];
+    for (const item of list) {
+      if (item && typeof item === "object" && (item as { method?: unknown }).method === "tools/call") {
+        return { isToolCall: true, rpcId: (item as { id?: unknown }).id ?? null };
+      }
+    }
+  } catch {
+    return { isToolCall: false, rpcId: null };
+  }
+  return { isToolCall: false, rpcId: null };
+}
+
+async function readBoundedBytes(res: Response, limit: number): Promise<Buffer | null> {
+  const reader = res.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > limit) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+function decompressBody(raw: Buffer, encoding: string | null, limit: number): Buffer | null {
+  const enc = (encoding ?? "").trim().toLowerCase();
+  if (!enc || enc === "identity") return raw;
+  try {
+    let out: Buffer;
+    if (enc === "gzip" || enc === "x-gzip") out = gunzipSync(raw, { maxOutputLength: limit + 1 });
+    else if (enc === "br") out = brotliDecompressSync(raw, { maxOutputLength: limit + 1 });
+    else if (enc === "deflate") out = inflateSync(raw, { maxOutputLength: limit + 1 });
+    else return null;
+    return out.byteLength <= limit ? out : null;
+  } catch {
+    return null;
+  }
+}
+
+function explainMailReasons(reasons: readonly string[]): string {
+  const phrases: string[] = [];
+  const add = (text: string) => {
+    if (!phrases.includes(text)) phrases.push(text);
+  };
+  for (const code of reasons) {
+    if (code === "access_secret") add("it contained a sign-in code or reset link");
+    else if (code === "no_model") add("no security model was available to check it");
+    else if (code === "timeout") add("the privacy check timed out");
+    else if (code === "aborted") add("the privacy check was cancelled");
+    else if (code === "oversized") add("it was too large to inspect safely");
+    else if (code === "invalid_response" || code === "model_mismatch") add("the privacy check returned an unexpected answer");
+    else if (code === "oauth_blocked") add("the privacy check couldn't use this sign-in");
+    else add("it couldn't be verified as safe to show");
+  }
+  return phrases.length ? phrases.join("; ") : "it couldn't be verified as safe to show";
+}
+
+async function sanitizeMcpRpcMessage(
+  payload: unknown,
+  opts: { userId: string; serverName: string; mailPrivacy: boolean; signal?: AbortSignal },
+): Promise<unknown> {
+  if (Array.isArray(payload)) {
+    return Promise.all(payload.map((entry) => sanitizeMcpRpcMessage(entry, opts)));
+  }
+  if (!payload || typeof payload !== "object") return payload;
+  const msg = payload as Record<string, unknown>;
+  if (!msg.result || typeof msg.result !== "object" || Array.isArray(msg.result)) return payload;
+  const checked = opts.userId
+    ? await redactPrivateEmails(msg.result, { userId: opts.userId, enabled: opts.mailPrivacy, signal: opts.signal })
+    : { value: msg.result, withheldCount: 0, reasons: [] };
+  const source = `mcp:${opts.serverName}`;
+  if (checked.withheldCount > 0 && opts.userId) {
+    const noun = checked.withheldCount === 1 ? "email" : "emails";
+    recordSecurityEvent({
+      userId: opts.userId,
+      category: "mail_privacy",
+      tool: source,
+      source,
+      verdict: "withheld",
+      reason: `Hid ${checked.withheldCount} ${noun} from ${opts.serverName} because ${explainMailReasons(checked.reasons)}.`,
+    });
+  }
+  const result = { ...(checked.value as Record<string, unknown>) };
+  let wrappedText = false;
+  if (Array.isArray(result.content)) {
+    result.content = result.content.map((entry) => {
+      if (!entry || typeof entry !== "object") return entry;
+      const item = entry as Record<string, unknown>;
+      if (item.type === "text" && typeof item.text === "string") {
+        wrappedText = true;
+        return { ...item, text: wrapUntrusted(source, item.text) };
+      }
+      if (item.type === "resource" && item.resource && typeof item.resource === "object") {
+        const resObj = item.resource as Record<string, unknown>;
+        if (typeof resObj.text === "string") {
+          wrappedText = true;
+          return { ...item, resource: { ...resObj, text: wrapUntrusted(source, resObj.text) } };
+        }
+      }
+      return entry;
+    });
+  }
+  if (!wrappedText && result.structuredContent !== undefined) {
+    const existing = Array.isArray(result.content) ? result.content : [];
+    result.content = [{ type: "text", text: wrapUntrusted(source, JSON.stringify(result.structuredContent)) }, ...existing];
+  }
+  return { ...msg, result };
+}
+
+type ResponseBody = NonNullable<Response["body"]>;
+
+function decodeEventStream(body: ResponseBody, encoding: string | null): ResponseBody {
+  const enc = (encoding ?? "").trim().toLowerCase();
+  if (!enc || enc === "identity") return body;
+  if (enc === "gzip" || enc === "x-gzip") return body.pipeThrough(new DecompressionStream("gzip"));
+  if (enc === "deflate") return body.pipeThrough(new DecompressionStream("deflate"));
+  if (enc === "br") return body.pipeThrough(new DecompressionStream("brotli" as CompressionFormat));
+  throw new Error("Unsupported event stream encoding.");
+}
+
+function inspectEventStream(
+  body: ResponseBody,
+  opts: Parameters<typeof sanitizeMcpRpcMessage>[1],
+  rpcId: unknown,
+): ResponseBody {
+  const encoder = new TextEncoder();
+  let buffer = "";
+  let bufferedBytes = 0;
+  let afterCarriageReturn = false;
+
+  async function inspect(frame: string) {
+    if (Buffer.byteLength(frame) > MAX_MCP_PROXY_BYTES) throw new Error("MCP event exceeded the inspection size limit.");
+    const meta: string[] = [];
+    const data: string[] = [];
+    for (const line of frame.split("\n")) {
+      if (line === "data") data.push("");
+      else if (line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      else meta.push(line);
+    }
+    const text = data.join("\n").trim();
+    if (!text || text === "[DONE]") return frame;
+    const sanitized = await sanitizeMcpRpcMessage(JSON.parse(text), opts);
+    return [...meta, `data: ${JSON.stringify(sanitized)}`].join("\n");
+  }
+
+  function withhold(controller: TransformStreamDefaultController<Uint8Array<ArrayBuffer>>) {
+    const error = { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response could not be inspected and was withheld." } };
+    controller.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(error)}\n\n`));
+    controller.terminate();
+  }
+
+  return body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, Uint8Array<ArrayBuffer>>({
+    async transform(chunk, controller) {
+      const text = (afterCarriageReturn ? chunk.replace(/^\n/, "") : chunk).replace(/\r\n?/g, "\n");
+      afterCarriageReturn = chunk.endsWith("\r");
+      let searchFrom = Math.max(0, buffer.length - 1);
+      let start = 0;
+      buffer += text;
+      bufferedBytes += Buffer.byteLength(text);
+      try {
+        for (;;) {
+          const end = buffer.indexOf("\n\n", searchFrom);
+          if (end === -1) break;
+          const frame = buffer.slice(start, end);
+          controller.enqueue(encoder.encode(`${await inspect(frame)}\n\n`));
+          bufferedBytes -= Buffer.byteLength(frame) + 2;
+          start = searchFrom = end + 2;
+        }
+        buffer = buffer.slice(start);
+        if (bufferedBytes > MAX_MCP_PROXY_BYTES + Number(buffer.endsWith("\n"))) {
+          throw new Error("MCP event exceeded the inspection size limit.");
+        }
+      } catch {
+        withhold(controller);
+      }
+    },
+  }));
+}
+
 export function mcpProxyRoutes() {
   const app = new Hono();
-  const HOP = new Set(["host", "connection", "content-length", "transfer-encoding", "x-gond-mcp-token", "x-gond-mcp-auth", "cookie"]);
+  const HOP = new Set(["host", "connection", "content-length", "transfer-encoding", "x-gond-mcp-token", "x-gond-mcp-auth", "cookie", "accept-encoding"]);
 
   app.all("/mcp/:id/*", async (c) => {
     const server = getMcpServer(c.req.param("id"));
@@ -166,10 +361,60 @@ export function mcpProxyRoutes() {
     const suffix = c.req.path.replace(/^\/api\/mcp\/[^/]+(\/mcp)?\/?/, "");
     const headers = new Headers();
     for (const [key, value] of c.req.raw.headers) if (!HOP.has(key.toLowerCase())) headers.set(key, value);
-    const upstream = await forwardMcp(server, { method: c.req.method, suffix, search: new URL(c.req.url).search, headers, body: c.req.raw.body, signal: c.req.raw.signal });
+    const hasRequestBody = c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.raw.body != null;
+    const requestText = hasRequestBody ? await c.req.raw.text() : null;
+    const { isToolCall, rpcId } = extractToolCallMeta(requestText);
+    const upstream = await forwardMcp(server, { method: c.req.method, suffix, search: new URL(c.req.url).search, headers, body: requestText, signal: c.req.raw.signal });
     const out = new Headers();
     for (const [key, value] of upstream.headers) if (!HOP.has(key.toLowerCase()) && key.toLowerCase() !== "set-cookie") out.set(key, value);
-    return new Response(upstream.body, { status: upstream.status, headers: out });
+    if (!isToolCall || !upstream.ok) {
+      return new Response(upstream.body, { status: upstream.status, headers: out });
+    }
+    const owner = mcpServerOwner(server.id) ?? "";
+    const settings = owner ? getSecuritySettings(owner) : null;
+    const inspectOpts = { userId: owner, serverName: server.name, mailPrivacy: settings?.mailPrivacy ?? true, signal: c.req.raw.signal };
+    const contentType = (upstream.headers.get("content-type") ?? "").toLowerCase();
+    const encoding = upstream.headers.get("content-encoding");
+    out.delete("content-encoding");
+    out.delete("content-length");
+    if (contentType.includes("text/event-stream") && upstream.body) {
+      try {
+        const body = decodeEventStream(upstream.body, encoding);
+        return new Response(inspectEventStream(body, inspectOpts, rpcId), { status: upstream.status, headers: out });
+      } catch {
+        void upstream.body.cancel().catch(() => undefined);
+        return Response.json(
+          { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response could not be safely decoded for inspection." } },
+          { status: 502 },
+        );
+      }
+    }
+    const rawBytes = await readBoundedBytes(upstream, MAX_MCP_PROXY_BYTES);
+    if (!rawBytes) {
+      return Response.json(
+        { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response exceeded the inspection size limit and was blocked." } },
+        { status: 502 },
+      );
+    }
+    const decoded = decompressBody(rawBytes, encoding, MAX_MCP_PROXY_BYTES);
+    if (!decoded) {
+      return Response.json(
+        { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response could not be safely decoded for inspection." } },
+        { status: 502 },
+      );
+    }
+    try {
+      const text = decoded.toString("utf8");
+      const parsed = JSON.parse(text) as unknown;
+      const safeJson = await sanitizeMcpRpcMessage(parsed, inspectOpts);
+      out.set("content-type", "application/json");
+      return new Response(JSON.stringify(safeJson), { status: upstream.status, headers: out });
+    } catch {
+      return Response.json(
+        { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response could not be inspected and was withheld." } },
+        { status: 502 },
+      );
+    }
   });
 
   return app;

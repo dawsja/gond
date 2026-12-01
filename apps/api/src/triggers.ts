@@ -1,9 +1,12 @@
-import type { Routine, RoutineTrigger } from "@gond/shared";
+import { wrapUntrusted, type Routine, type RoutineTrigger } from "@gond/shared";
 import { composioKey, startTrigger, stopTrigger, subscribeTriggers } from "./composio.ts";
 import { getBot } from "./data/bots.ts";
 import { hideSecrets } from "./data/secrets.ts";
+import { getSecuritySettings, recordSecurityEvent } from "./data/security.ts";
 import { armedRoutines, joinWaitingRun, recordRoutineRun, routineEventId, routineForEvent, routinePrompt, runsSince, setRoutineEventId, waitingRun } from "./data/routines.ts";
-import { postMessage } from "./data/threads.ts";
+import { markThreadTainted, postMessage } from "./data/threads.ts";
+import { redactPrivateEmails } from "./mail-check.ts";
+import { redactSecretText, withoutSecretKeys } from "./redact.ts";
 
 export const EVENT_RUNS_PER_HOUR = 12;
 // Events that arrive while a run waits to be picked up join it, up to this many; a burst is one run.
@@ -29,11 +32,14 @@ function eventIdOf(event: Record<string, unknown>): string | null {
 }
 
 /** What the app sent, as text a bot reads: its data, never more than a few thousand characters, stored values hidden, unable to close its own block. */
-export function eventText(event: Record<string, unknown>, at: string): string {
+export function eventText(event: Record<string, unknown>, at: string, toolkit?: string): string {
   const data = event.payload && typeof event.payload === "object" ? event.payload : event;
-  let body = JSON.stringify(data, null, 1) ?? "{}";
+  const scrubbed = withoutSecretKeys(data);
+  let body = JSON.stringify(scrubbed, null, 1) ?? "{}";
   if (body.length > EVENT_CHARS) body = `${body.slice(0, EVENT_CHARS)}\n… (cut short)`;
-  return `${EVENT_TAG}"${at}">\n${hideSecrets(body).replace(/<\/?event/gi, "‹event")}\n</event>`;
+  const safeBody = redactSecretText(hideSecrets(body)).replace(/<\/?event/gi, "‹event");
+  const inner = `${EVENT_TAG}"${at}">\n${safeBody}\n</event>`;
+  return wrapUntrusted(toolkit ? `trigger:${toolkit}` : "trigger", inner);
 }
 
 export function eventIntro(trigger: RoutineTrigger, missed: number): string {
@@ -46,12 +52,30 @@ export function eventsIn(body: string): number {
   return body.split(EVENT_TAG).length - 1;
 }
 
+function explainMailReasons(reasons: readonly string[]): string {
+  const phrases: string[] = [];
+  const add = (text: string) => {
+    if (!phrases.includes(text)) phrases.push(text);
+  };
+  for (const code of reasons) {
+    if (code === "access_secret") add("it contained a sign-in code or reset link");
+    else if (code === "no_model") add("no security model was available to check it");
+    else if (code === "timeout") add("the privacy check timed out");
+    else if (code === "aborted") add("the privacy check was cancelled");
+    else if (code === "oversized") add("it was too large to inspect safely");
+    else if (code === "invalid_response" || code === "model_mismatch") add("the privacy check returned an unexpected answer");
+    else if (code === "oauth_blocked") add("the privacy check couldn't use this sign-in");
+    else add("it couldn't be verified as safe to show");
+  }
+  return phrases.length ? phrases.join("; ") : "it couldn't be verified as safe to show";
+}
+
 /**
  * An event arrived on a person's Composio channel: the routine whose trigger it is runs, as a routine
  * runs on its cron, with what the app sent set apart. An event while a run still waits joins that run,
  * and past `EVENT_RUNS_PER_HOUR` the routine rests, so a busy inbox is a few turns, not hundreds.
  */
-export function deliverEvent(key: string, raw: unknown, at = new Date()): "ran" | "joined" | "rested" | "ignored" {
+export async function deliverEvent(key: string, raw: unknown, at = new Date()): Promise<"ran" | "joined" | "rested" | "ignored"> {
   if (!raw || typeof raw !== "object") return "ignored";
   const event = raw as Record<string, unknown>;
   const id = eventIdOf(event);
@@ -62,16 +86,37 @@ export function deliverEvent(key: string, raw: unknown, at = new Date()): "ran" 
   const trigger = found.routine.trigger;
   const bot = getBot(routine.botId);
   if (!bot || bot.hidden) return "ignored";
-  const block = eventText(event, at.toISOString());
+  const settings = getSecuritySettings(found.userId);
+  const mailChecked = await redactPrivateEmails(event, { userId: found.userId, enabled: settings.mailPrivacy, deadlineMs: 10_000 });
+  const source = `trigger:${trigger.toolkit}`;
+  if (mailChecked.withheldCount > 0) {
+    const noun = mailChecked.withheldCount === 1 ? "email" : "emails";
+    recordSecurityEvent({
+      userId: found.userId,
+      botId: bot.id,
+      threadId: bot.threadId,
+      category: "mail_privacy",
+      tool: trigger.slug,
+      source,
+      verdict: "withheld",
+      reason: `Hid ${mailChecked.withheldCount} ${noun} from an app event because ${explainMailReasons(mailChecked.reasons)}.`,
+    });
+  }
+  const safeEvent = (mailChecked.value && typeof mailChecked.value === "object" ? mailChecked.value : event) as Record<string, unknown>;
+  const block = eventText(safeEvent, at.toISOString(), trigger.toolkit);
   const waiting = waitingRun(routine.id);
-  if (waiting && eventsIn(waiting.body) < EVENTS_PER_RUN && joinWaitingRun(waiting.messageId, `${waiting.body}\n${block}`)) return "joined";
+  if (waiting && eventsIn(waiting.body) < EVENTS_PER_RUN && joinWaitingRun(waiting.messageId, `${waiting.body}\n${block}`)) {
+    markThreadTainted(bot.threadId, source);
+    return "joined";
+  }
   if (runsSince(routine.id, new Date(at.getTime() - 3_600_000).toISOString()) >= EVENT_RUNS_PER_HOUR) {
     rested().set(routine.id, (rested().get(routine.id) ?? 0) + 1);
     return "rested";
   }
   const missed = rested().get(routine.id) ?? 0;
   rested().delete(routine.id);
-  const posted = postMessage({ threadId: bot.threadId, author: "routine", body: `${routinePrompt(routine)}\n\n${eventIntro(trigger, missed)}\n${block}` });
+  const posted = postMessage({ threadId: bot.threadId, author: "routine", body: `${routinePrompt(routine)}\n\n${eventIntro(trigger, missed)}\n${block}`, tainted: true });
+  markThreadTainted(bot.threadId, source);
   recordRoutineRun(routine.id, posted.id);
   return "ran";
 }
@@ -89,11 +134,9 @@ export function listenFor(userId: string): Promise<void> {
   entry.ready = subscribeTriggers(
     userId,
     (event) => {
-      try {
-        deliverEvent(key, event);
-      } catch (error) {
+      void deliverEvent(key, event).catch((error: unknown) => {
         console.warn(`[gond] an app's event couldn't start its routine: ${error instanceof Error ? error.message : error}`);
-      }
+      });
     },
     (detail) => {
       console.warn(`[gond] Composio refused the events channel: ${JSON.stringify(detail).slice(0, 300)}`);

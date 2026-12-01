@@ -1198,6 +1198,44 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
   ALTER TABLE gond_user_prefs DROP COLUMN space_level;
   ALTER TABLE gond_user_prefs DROP COLUMN space_bots;
   `,
+  `
+  CREATE TABLE IF NOT EXISTS gond_security_settings (
+    user_id TEXT PRIMARY KEY,
+    checker_mode TEXT NOT NULL DEFAULT 'selected',
+    checker_model TEXT,
+    strictness TEXT NOT NULL DEFAULT 'balanced',
+    mail_privacy INTEGER NOT NULL DEFAULT 1,
+    memory_guard INTEGER NOT NULL DEFAULT 1,
+    observer_triggers INTEGER NOT NULL DEFAULT 1,
+    allow_private_network_hosts TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS gond_security_events (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    bot_id TEXT,
+    thread_id TEXT,
+    category TEXT NOT NULL,
+    tool TEXT,
+    source TEXT,
+    verdict TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    basis TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS gond_security_events_user ON gond_security_events (user_id, created_at DESC);
+  ALTER TABLE gond_routines ADD COLUMN owner_approved INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gond_routines ADD COLUMN mode TEXT NOT NULL DEFAULT 'observer';
+  ALTER TABLE gond_messages ADD COLUMN tainted INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gond_messages ADD COLUMN withdrawn_at TEXT;
+  ALTER TABLE gond_messages ADD COLUMN from_check_in INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gond_messages ADD COLUMN approval_answer INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gond_threads ADD COLUMN session_tainted INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gond_threads ADD COLUMN taint_sources TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE gond_approvals ADD COLUMN execution_state TEXT;
+  ALTER TABLE gond_approvals ADD COLUMN taint_sources TEXT;
+  ALTER TABLE gond_approvals ADD COLUMN check_reason TEXT;
+  `,
 ];
 
 /**

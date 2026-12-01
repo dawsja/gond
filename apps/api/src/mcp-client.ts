@@ -1,12 +1,16 @@
-import { hasKeyHeader, type Bot, type McpServer, type Thread } from "@gond/shared";
+import { hasKeyHeader, neutralizeUntrustedTags, wrapUntrusted, type Bot, type McpServer, type Thread } from "@gond/shared";
 import { askApproval, expiredText, setAsideText } from "./approvals.ts";
 import { mcpServerOwner } from "./data/mcp.ts";
 import { injectSecrets } from "./data/secrets.ts";
+import { getSecuritySettings, recordSecurityEvent } from "./data/security.ts";
 import type { DriverTool, ToolPart, ToolResult } from "./driver.ts";
+import { redactPrivateEmails } from "./mail-check.ts";
 import { mcpServersFor } from "./mcp.ts";
 import { bearerFor, probeMcpServer } from "./mcp-oauth.ts";
+import { assertPublicUrl, envPrivateAllowlist, pinnedFetch } from "./net-guard.ts";
 import { proxiedUrl } from "./providers.ts";
 import { sseStream } from "./sse.ts";
+import { markTurnTaint } from "./taint.ts";
 
 const PROTOCOL_VERSION = "2025-06-18";
 const OPEN_TIMEOUT_MS = 6_000;
@@ -49,6 +53,24 @@ export async function forwardMcp(server: McpServer, request: Forward): Promise<R
     return Response.json({ error: `${server.name} needs the person to sign in first: Settings → Apps → MCP servers → ${server.name} → Sign in.` }, { status: 424 });
   }
 
+  const allowlist = [...envPrivateAllowlist(), ...(owner ? getSecuritySettings(owner).allowPrivateNetworkHosts : [])];
+  try {
+    await assertPublicUrl(target.href, { allowlist });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Private network destinations are blocked.";
+    if (owner) {
+      recordSecurityEvent({
+        userId: owner,
+        category: "ssrf_block",
+        tool: `mcp:${server.name}`,
+        source: target.hostname,
+        verdict: "blocked",
+        reason,
+      });
+    }
+    return Response.json({ error: reason }, { status: 403 });
+  }
+
   const hasBody = request.method !== "GET" && request.method !== "HEAD" && request.body != null;
   // JSON-RPC bodies are small; read whole so an opening `initialize` can be told apart.
   const body = hasBody ? await new Response(request.body).text() : undefined;
@@ -60,11 +82,32 @@ export async function forwardMcp(server: McpServer, request: Forward): Promise<R
   const timer = opening ? setTimeout(() => gaveUp.abort(), OPENING_WAIT_MS) : null;
   let upstream: Response;
   try {
-    upstream = await fetch(target, { method: request.method, headers, body, redirect: "manual", signal: request.signal ? AbortSignal.any([request.signal, gaveUp.signal]) : gaveUp.signal });
+    upstream = await pinnedFetch(target.href, {
+      method: request.method,
+      headers,
+      body,
+      redirect: "manual",
+      allowlist,
+      signal: request.signal ? AbortSignal.any([request.signal, gaveUp.signal]) : gaveUp.signal,
+    });
   } catch (error) {
+    const message = error instanceof Error ? error.message : "unknown error";
+    if (/Private network|not allowed|embedded credentials/i.test(message)) {
+      if (owner) {
+        recordSecurityEvent({
+          userId: owner,
+          category: "ssrf_block",
+          tool: `mcp:${server.name}`,
+          source: target.hostname,
+          verdict: "blocked",
+          reason: message,
+        });
+      }
+      return Response.json({ error: message }, { status: 403 });
+    }
     if (opening) unanswered.set(server.id, Date.now() + UNANSWERED_FOR_MS);
     if (gaveUp.signal.aborted) return Response.json({ error: `${server.name} didn't answer within ${OPENING_WAIT_MS / 1000} seconds.` }, { status: 504 });
-    return Response.json({ error: `The MCP server didn't answer: ${error instanceof Error ? error.message : "unknown error"}` }, { status: 502 });
+    return Response.json({ error: `The MCP server didn't answer: ${message}` }, { status: 502 });
   } finally {
     if (timer) clearTimeout(timer);
   }
@@ -158,7 +201,25 @@ type McpToolInfo = { name: string; title?: string; description?: string; inputSc
 
 type McpContent = { type?: string; text?: string; data?: string; mimeType?: string; resource?: { text?: string; uri?: string } };
 
-function toolResultOf(result: unknown): ToolResult {
+function explainMailReasons(reasons: readonly string[]): string {
+  const phrases: string[] = [];
+  const add = (text: string) => {
+    if (!phrases.includes(text)) phrases.push(text);
+  };
+  for (const code of reasons) {
+    if (code === "access_secret") add("it contained a sign-in code or reset link");
+    else if (code === "no_model") add("no security model was available to check it");
+    else if (code === "timeout") add("the privacy check timed out");
+    else if (code === "aborted") add("the privacy check was cancelled");
+    else if (code === "oversized") add("it was too large to inspect safely");
+    else if (code === "invalid_response" || code === "model_mismatch") add("the privacy check returned an unexpected answer");
+    else if (code === "oauth_blocked") add("the privacy check couldn't use this sign-in");
+    else add("it couldn't be verified as safe to show");
+  }
+  return phrases.length ? phrases.join("; ") : "it couldn't be verified as safe to show";
+}
+
+function toolResultOf(result: unknown, serverName: string): ToolResult {
   const { content = [], structuredContent, isError } = (result ?? {}) as { content?: McpContent[]; structuredContent?: unknown; isError?: boolean };
   const parts: ToolPart[] = [];
   for (const item of content) {
@@ -170,7 +231,11 @@ function toolResultOf(result: unknown): ToolResult {
   const clipped = parts.map((part) => (part.type === "text" && part.text.length > MAX_RESULT ? { ...part, text: `${part.text.slice(0, MAX_RESULT)}\n[… ${part.text.length - MAX_RESULT} more characters]` } : part));
   if (isError) clipped.unshift({ type: "text", text: "The tool reported an error:" });
   if (!clipped.length) return "(no output)";
-  return clipped.every((part) => part.type === "text") ? clipped.map((part) => (part as { text: string }).text).join("\n") : clipped;
+  const source = `mcp:${serverName}`;
+  if (clipped.every((part) => part.type === "text")) {
+    return wrapUntrusted(source, clipped.map((part) => (part as { text: string }).text).join("\n"));
+  }
+  return clipped.map((part) => (part.type === "text" ? { type: "text", text: wrapUntrusted(source, part.text) } : part));
 }
 
 export type McpServerNote = { name: string; note?: string };
@@ -235,7 +300,7 @@ export async function nativeMcpTools(context: { bot: Bot; thread: Thread; signal
         const name = `mcp__${server.name}__${tool.name}`;
         if (!TOOL_NAME.test(name)) continue;
         tools[name] = {
-          description: `${server.name}: ${tool.description ?? tool.title ?? tool.name}`.slice(0, 1000),
+          description: neutralizeUntrustedTags(`${server.name}: ${tool.description ?? tool.title ?? tool.name}`).slice(0, 1000),
           inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
           execute: async (input) => {
             const { decision, aside } = await askApproval({ bot: context.bot, threadId: context.thread.id, signal: context.signal, tool: name, input });
@@ -244,7 +309,25 @@ export async function nativeMcpTools(context: { bot: Bot; thread: Thread; signal
             if (decision === "expired") return expiredText(`for ${name}`);
             const signal = AbortSignal.any([AbortSignal.timeout(CALL_TIMEOUT_MS), ...(context.signal ? [context.signal] : [])]);
             await ready(signal);
-            return toolResultOf(await session.request("tools/call", { name: tool.name, arguments: input }, signal));
+            const raw = await session.request("tools/call", { name: tool.name, arguments: input }, signal);
+            const owner = context.bot.userId ?? mcpServerOwner(server.id) ?? "";
+            const settings = owner ? getSecuritySettings(owner) : null;
+            const checked = owner ? await redactPrivateEmails(raw, { userId: owner, enabled: settings?.mailPrivacy ?? true, signal }) : { value: raw, withheldCount: 0, reasons: [] };
+            if (checked.withheldCount > 0 && owner) {
+              const noun = checked.withheldCount === 1 ? "email" : "emails";
+              recordSecurityEvent({
+                userId: owner,
+                botId: context.bot.id,
+                threadId: context.thread.id,
+                category: "mail_privacy",
+                tool: name,
+                source: `mcp:${server.name}`,
+                verdict: "withheld",
+                reason: `Hid ${checked.withheldCount} ${noun} from ${server.name} because ${explainMailReasons(checked.reasons)}.`,
+              });
+            }
+            markTurnTaint(context.signal, `mcp:${server.name}`, context.thread.id);
+            return toolResultOf(checked.value, server.name);
           },
         };
       }

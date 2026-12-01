@@ -2,15 +2,19 @@ import { posix } from "node:path";
 import { QUIET_REPLY, appAction, approvalLine, physicalAccess, editedEmailInput, emailDraftOf, emailEditable, emailMode, handleOf, isPaused, plainMarkdown, routineName, sendDraftAction, type Approval, type ApprovalAnswer, type ApprovalLevel, type Bot, type Message } from "@gond/shared";
 import { boxHome } from "./box.ts";
 import { approvalTimeoutMs } from "./config.ts";
-import { addRule, cardWork, createApproval, getApproval, lapsePausedApprovals, listApprovals, listRules, pauseApproval, pausedApprovals, resolveApproval, resolvePaused, unpauseApprovals } from "./data/approvals.ts";
+import { addRule, cardWork, claimApprovalExecution, createApproval, finishApprovalExecution, getApproval, lapsePausedApprovals, listApprovals, listRules, pauseApproval, pausedApprovals, resolveApproval, resolvePaused, unpauseApprovals } from "./data/approvals.ts";
 import { getBot } from "./data/bots.ts";
 import { personOf } from "./data/profiles.ts";
+import { getSecuritySettings, recordSecurityEvent } from "./data/security.ts";
 import { botHome } from "./memory.ts";
 import { hideSecrets } from "./data/secrets.ts";
 import { getMessage, getThread, postMessage, takeLateYes } from "./data/threads.ts";
 import { withdrawFromPhones } from "./phone-push.ts";
 import { sendPush } from "./push.ts";
 import { lateAnswerText } from "./resume.ts";
+import { getEffectiveTaint } from "./taint.ts";
+import type { InstructionDiff } from "./trust-basis.ts";
+import { checkAction, type TurnOriginKind } from "./trust.ts";
 
 type Pending = { resolve: (answer: Answer) => void; timer: ReturnType<typeof setTimeout> };
 export type Decision = "allow" | "deny" | "always" | "expired";
@@ -20,7 +24,7 @@ export type Decision = "allow" | "deny" | "always" | "expired";
  * `aside` is a card the person wrote past instead of answering (`setAside`); its decision is "deny", so a caller that
  * doesn't look for it still does nothing.
  */
-type Answer = { decision: Decision; input: Record<string, unknown>; edited: boolean; send: boolean; note: string | null; aside: boolean };
+type Answer = { decision: Decision; input: Record<string, unknown>; edited: boolean; send: boolean; note: string | null; aside: boolean; approvalId?: string; blocked?: boolean; reason?: string };
 
 const holder = globalThis as typeof globalThis & { __gondPendingApprovals?: Map<string, Pending> };
 
@@ -143,9 +147,9 @@ export function pauseOnExpiry(signal: AbortSignal, turn: Resumable): void {
 }
 
 // A sign-in or a secret needs values typed fresh, and money or a key waits for nobody: these keep the strict expiry.
-const STRICT_TOOLS = new Set(["request_login", "type_secret", "forget_secret", "use_details"]);
+const STRICT_TOOLS = new Set(["request_login", "type_secret", "forget_secret", "use_details", "run_with_secrets"]);
 // Typing a household's private details (a passport, an insurance number) into a page asks every time, whatever the level or a saved rule says.
-const EVERY_TIME_TOOLS = new Set(["use_details"]);
+const EVERY_TIME_TOOLS = new Set(["use_details", "run_with_secrets"]);
 const MONEY_ACTION = /(^|_)(PAY|PAYS|PAYMENT|PAYMENTS|PAYOUT|TRANSFER|PURCHASE|BUY|CHECKOUT|CHARGE|REFUND|ORDER)(_|$)/;
 
 export function answerableLate(tool: string, input: Record<string, unknown>): boolean {
@@ -181,7 +185,7 @@ function lateYes(bot: Pick<Bot, "id">, threadId: string, tool: string, input: Re
   const card = turn?.card ? getApproval(turn.card) : null;
   if (!turn || !card || card.status !== "allowed" || card.botId !== bot.id || card.threadId !== threadId || card.tool !== tool) return null;
   if (actionKey(tool, input) !== actionKey(tool, card.input) || !takeLateYes(turn.messageId, card.id)) return null;
-  return { decision: "allow", input: card.input, edited: card.edited, send: card.outcome === "sent", note: null, aside: false };
+  return { decision: "allow", input: card.input, edited: card.edited, send: card.outcome === "send_requested" || card.outcome === "sent", note: null, aside: false, approvalId: card.id };
 }
 
 /**
@@ -222,19 +226,26 @@ export function setAside(botId: string, threadId: string): number {
   return closed;
 }
 
-export function boxPermission(level: ApprovalLevel): "ask" | "full" {
+export function boxPermission(level: ApprovalLevel, userId?: string): "ask" | "full" {
+  if (userId && getSecuritySettings(userId).strictness !== "off") return "ask";
   return level === "full" ? "full" : "ask";
 }
 
-const OUTWARD_ACTION = /(^|_)(SEND|SENDS|REPLY|FORWARD|DELETE|REMOVE|TRASH|DESTROY|PURGE|ERASE|WIPE|CANCEL|PAY|PAYMENT|TRANSFER|PUBLISH)(_|$)/;
+const OUTWARD_ACTION =
+  /(^|_)(SEND|SENDS|REPLY|FORWARD|FORWARDING|DELETE|REMOVE|TRASH|DESTROY|PURGE|ERASE|WIPE|CANCEL|PAY|PAYMENT|TRANSFER|PUBLISH|POST|POSTS|SHARE|SHARES|INVITE|INVITES|FILTER|PERMISSION|PERMISSIONS|COLLABORATOR|COMMENT|CREATE_ISSUE|CREATE_EVENT|MODIFY|ARCHIVE|MOVE|RENAME|GRANT|REVOKE|DEPLOY|MERGE|APPROVE)(_|$)/;
 
 const PIPED_INSTALL = /\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+(?:-\S+\s+)*)?(?:sh|bash|zsh|dash)(?=\s|$)|\b(?:sh|bash|zsh|dash)\s+<\(\s*(?:curl|wget)\b/;
 const ESCALATES = new Set(["sudo", "su", "doas"]);
+const NETWORK_EGRESS = new Set(["curl", "wget", "nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp", "rsync", "ftp", "telnet", "sendmail", "msmtp", "gh", "aws", "gcloud"]);
+const ALWAYS_EGRESS = new Set(["nc", "ncat", "netcat", "socat", "ssh", "scp", "sftp", "rsync", "ftp", "telnet", "sendmail", "msmtp"]);
+const INLINE_RUNNERS = new Set(["python", "python3", "node", "bun", "perl", "ruby"]);
+const PAYLOAD_FLAGS = new Set(["-d", "--data", "--data-raw", "--data-binary", "--data-urlencode", "-F", "--form", "-T", "--upload-file", "--post-data", "--post-file"]);
+const WRITE_HTTP_METHODS = /^(?:POST|PUT|PATCH|DELETE)$/i;
 const SEGMENTS = /\s*(?:\|\||&&|[;|\n\r`()]|\$\()\s*/;
 
-export function mustAsk(tool: string, input: Record<string, unknown>, bot: Pick<Bot, "id" | "userId">): boolean {
-  if (tool === "ask_approval" || tool === "add_mcp_server" || tool === "request_login" || tool === "type_secret" || tool === "forget_secret" || tool === "use_details" || tool === "save_details") return true;
-  if (tool === "Bash") return typeof input.command === "string" && riskyCommand(input.command, bot);
+export function mustAsk(tool: string, input: Record<string, unknown>, bot: Pick<Bot, "id" | "userId">, tainted = false): boolean {
+  if (tool === "ask_approval" || tool === "add_mcp_server" || tool === "request_login" || tool === "type_secret" || tool === "forget_secret" || tool === "use_details" || tool === "save_details" || tool === "run_with_secrets") return true;
+  if (tool === "Bash") return typeof input.command === "string" && riskyCommand(input.command, bot, tainted);
   if (physicalAccess(tool, input)) return true;
   // A draft goes nowhere, but the letter card is how the person sees what was written, so it asks too.
   return OUTWARD_ACTION.test(appAction(tool).action) || emailDraftOf(tool, input)?.mode === "draft";
@@ -245,7 +256,17 @@ function sendsEmail(tool: string): boolean {
   return mode === "send" || mode === "reply" || mode === "forward";
 }
 
-function riskyCommand(command: string, bot: Pick<Bot, "id" | "userId">): boolean {
+function sendsHttpPayload(rest: string[]): boolean {
+  for (let i = 0; i < rest.length; i += 1) {
+    const word = rest[i]!;
+    if (PAYLOAD_FLAGS.has(word) || word.startsWith("--data=") || word.startsWith("--form=") || word.startsWith("--upload-file=")) return true;
+    if ((word === "-X" || word === "--request") && rest[i + 1] && WRITE_HTTP_METHODS.test(rest[i + 1]!)) return true;
+    if (/^-X(?:POST|PUT|PATCH|DELETE)$/i.test(word)) return true;
+  }
+  return false;
+}
+
+function riskyCommand(command: string, bot: Pick<Bot, "id" | "userId">, tainted = false): boolean {
   if (PIPED_INSTALL.test(command)) return true;
   for (const segment of command.split(SEGMENTS)) {
     const words = segment.trim().split(/\s+/).filter(Boolean);
@@ -261,6 +282,15 @@ function riskyCommand(command: string, bot: Pick<Bot, "id" | "userId">): boolean
     }
     if (name === "git" && rest.includes("push")) {
       if (rest.some((word) => word === "--force" || word.startsWith("--force-with-lease") || /^-[a-zA-Z]*f/.test(word) || /^\+\S/.test(word))) return true;
+    }
+    if (NETWORK_EGRESS.has(name)) {
+      if (tainted || ALWAYS_EGRESS.has(name) || sendsHttpPayload(rest)) return true;
+    }
+    if (INLINE_RUNNERS.has(name)) {
+      const inlineFlag = name === "python" || name === "python3" ? "-c" : "-e";
+      if (rest.includes(inlineFlag) || rest.includes("--eval")) {
+        if (tainted || /\b(?:fetch|https?|urllib|requests|socket|curl|wget|child_process|subprocess)\b/i.test(segment)) return true;
+      }
     }
   }
   return false;
@@ -311,8 +341,44 @@ export function scriptsTheScreen(tool: string, input: Record<string, unknown>): 
   return texts.some((text) => typeof text === "string" && SCREEN_SCRIPTING.test(text));
 }
 
-export async function requestApproval(input: { bot: Bot; threadId: string; tool: string; input: Record<string, unknown>; summary?: string; signal?: AbortSignal }): Promise<Decision> {
+export type ApprovalRequest = {
+  bot: Bot;
+  threadId: string;
+  tool: string;
+  input: Record<string, unknown>;
+  summary?: string;
+  signal?: AbortSignal;
+  origin?: TurnOriginKind;
+  routineId?: string | null;
+  diff?: InstructionDiff;
+  forceCheck?: boolean;
+  checkReason?: string | null;
+};
+
+export async function requestApproval(input: ApprovalRequest): Promise<Decision> {
   return (await askApproval(input)).decision;
+}
+
+export async function runApprovedAction<T>(
+  approvalId: string | undefined,
+  fn: () => Promise<T>,
+  outcomeOf?: (value: T) => "sent" | "saved",
+): Promise<{ ok: true; value: T } | { ok: false; message: string }> {
+  if (!approvalId) return { ok: true, value: await fn() };
+  if (!claimApprovalExecution(approvalId)) {
+    return {
+      ok: false,
+      message: "NOT run: this approval was already used or its previous run was interrupted. Check the current state before asking again.",
+    };
+  }
+  try {
+    const value = await fn();
+    finishApprovalExecution(approvalId, "done", outcomeOf?.(value));
+    return { ok: true, value };
+  } catch (error) {
+    finishApprovalExecution(approvalId, "uncertain");
+    throw error;
+  }
 }
 
 function redrafting(botId: string, threadId: string, tool: string): Approval["revises"] {
@@ -321,7 +387,7 @@ function redrafting(botId: string, threadId: string, tool: string): Approval["re
   return last?.outcome === "changes" ? { tool: last.tool, input: last.input } : null;
 }
 
-export async function askApproval(input: { bot: Bot; threadId: string; tool: string; input: Record<string, unknown>; summary?: string; signal?: AbortSignal }): Promise<Answer> {
+export async function askApproval(input: ApprovalRequest): Promise<Answer> {
   const { tool } = input;
   const answer = (decision: Decision): Answer => ({ decision, input: input.input, edited: false, send: false, note: null, aside: false });
   const late = lateYes(input.bot, input.threadId, tool, input.input, input.signal);
@@ -333,18 +399,101 @@ export async function askApproval(input: { bot: Bot; threadId: string; tool: str
    * exactly when a person does it.
    */
   const bot = getBot(input.bot.id) ?? input.bot;
+  const origin: TurnOriginKind = input.origin ?? "interactive";
+  const taint = getEffectiveTaint(input.signal, input.threadId);
+  const settings = getSecuritySettings(bot.userId);
+
   // Unlocking a door, a car or an alarm asks every time, whatever the level or a saved rule says, and only while it's current.
   const physical = physicalAccess(tool, input.input);
-  if (physical || EVERY_TIME_TOOLS.has(tool)) return postCard({ ...input, bot, strict: true });
-  // An email that goes out can't be called back, so even Always allow shows the letter first.
-  if (bot.approval === "full" && !sendsEmail(tool)) return answer("allow");
-  if (READ_ONLY.has(tool)) return answer("allow");
-  if (inOwnHome(bot, tool, input.input)) return answer("allow");
-  for (const rule of listRules(bot.id)) {
-    if (ruleMatches(rule, tool, input.input)) return answer("allow");
+  if (physical || EVERY_TIME_TOOLS.has(tool)) {
+    if (origin !== "interactive") {
+      const reason = `Tool '${tool}' requires direct owner confirmation and cannot run autonomously`;
+      recordSecurityEvent({ userId: bot.userId, botId: bot.id, threadId: input.threadId, category: "action_check", tool, source: taint.sources[0] ?? origin, verdict: "blocked", reason });
+      return { decision: "deny", input: input.input, edited: false, send: false, note: null, aside: false, blocked: true, reason };
+    }
+    return postCard({ ...input, bot, strict: true, taintSources: taint.sources, checkReason: input.checkReason ?? null });
   }
-  if (bot.approval === "auto" && !mustAsk(tool, input.input, bot)) return answer("allow");
-  return postCard({ ...input, bot });
+
+  if (READ_ONLY.has(tool) && !input.forceCheck) return answer("allow");
+  if (inOwnHome(bot, tool, input.input) && !input.forceCheck) return answer("allow");
+
+  if (settings.strictness === "off") {
+    // An email that goes out can't be called back, so even Always allow shows the letter first.
+    if (bot.approval === "full" && !sendsEmail(tool)) return answer("allow");
+    for (const rule of listRules(bot.id)) {
+      if (ruleMatches(rule, tool, input.input)) return answer("allow");
+    }
+    if (bot.approval === "auto" && !mustAsk(tool, input.input, bot, taint.tainted)) return answer("allow");
+    return postCard({ ...input, bot, taintSources: taint.sources, checkReason: input.checkReason ?? null });
+  }
+
+  const ruleMatched = listRules(bot.id).some((rule) => ruleMatches(rule, tool, input.input));
+  const hardMustAsk = mustAsk(tool, input.input, bot, taint.tainted);
+
+  if (
+    origin === "interactive" &&
+    !input.forceCheck &&
+    (sendsEmail(tool) || (bot.approval === "ask" && !ruleMatched) || (bot.approval === "auto" && hardMustAsk))
+  ) {
+    const reason = input.checkReason ?? (taint.tainted ? `Requested after reading external content (${taint.sources.join(", ")})` : null);
+    if (taint.tainted) {
+      recordSecurityEvent({
+        userId: bot.userId,
+        botId: bot.id,
+        threadId: input.threadId,
+        category: "taint_escalation",
+        tool,
+        source: taint.sources[0] ?? null,
+        verdict: "confirm",
+        reason: reason ?? "Action requires confirmation on a tainted conversation",
+      });
+    }
+    return postCard({ ...input, bot, taintSources: taint.sources, checkReason: reason });
+  }
+
+  const verdict = await checkAction({
+    userId: bot.userId,
+    botId: bot.id,
+    threadId: input.threadId,
+    tool,
+    input: input.input,
+    origin,
+    routineId: input.routineId,
+    diff: input.diff,
+    checkerMode: settings.checkerMode,
+    checkerModel: settings.checkerModel,
+    signal: input.signal,
+  });
+
+  if (verdict.verdict === "allow") return answer("allow");
+
+  if (verdict.verdict === "block") {
+    recordSecurityEvent({
+      userId: bot.userId,
+      botId: bot.id,
+      threadId: input.threadId,
+      category: "action_check",
+      tool,
+      source: taint.sources[0] ?? origin,
+      verdict: "blocked",
+      reason: verdict.reason,
+      basis: verdict.basis ?? null,
+    });
+    return { decision: "deny", input: input.input, edited: false, send: false, note: null, aside: false, blocked: true, reason: verdict.reason };
+  }
+
+  recordSecurityEvent({
+    userId: bot.userId,
+    botId: bot.id,
+    threadId: input.threadId,
+    category: taint.tainted ? "taint_escalation" : "action_check",
+    tool,
+    source: taint.sources[0] ?? null,
+    verdict: "confirm",
+    reason: verdict.reason,
+    basis: verdict.basis ?? null,
+  });
+  return postCard({ ...input, bot, taintSources: taint.sources, checkReason: input.checkReason ?? verdict.reason });
 }
 
 /** Whether a phone may answer this card from its lock screen: a plain yes or no, never an email, whose card can be read and edited only in full. */
@@ -398,14 +547,24 @@ export function pausedOn(message: Pick<Message, "id" | "threadId">): Set<string>
   return new Set(pausedApprovals(message.threadId).flatMap((card) => (cardWork(card.id)?.answering === message.id ? [card.botId] : [])));
 }
 
-function postCard(input: { bot: Bot; threadId: string; tool: string; input: Record<string, unknown>; summary?: string; signal?: AbortSignal; strict?: boolean }): Promise<Answer> {
+function postCard(input: { bot: Bot; threadId: string; tool: string; input: Record<string, unknown>; summary?: string; signal?: AbortSignal; strict?: boolean; taintSources?: string[]; checkReason?: string | null }): Promise<Answer> {
   const { bot, threadId, tool } = input;
   const answer = (decision: Decision): Answer => ({ decision, input: input.input, edited: false, send: false, note: null, aside: false });
   const turn = !input.strict && input.signal ? resumable.get(input.signal) : undefined;
   const work = turn && answerableLate(tool, input.input) ? { answering: turn.messageId, done: turn.done().slice(-20) } : undefined;
   // Only a bot's newest card in a conversation can be answered late.
   unpause({ threadId, botId: bot.id });
-  const approval = createApproval({ botId: bot.id, threadId, tool, summary: hideSecrets(input.summary ?? summarize(tool, input.input)), input: input.input, revises: redrafting(bot.id, threadId, tool), work });
+  const approval = createApproval({
+    botId: bot.id,
+    threadId,
+    tool,
+    summary: hideSecrets(input.summary ?? summarize(tool, input.input)),
+    input: input.input,
+    revises: redrafting(bot.id, threadId, tool),
+    work,
+    taintSources: input.taintSources,
+    checkReason: input.checkReason,
+  });
   postMessage({ threadId, author: bot.id, kind: "approval", body: approval.summary, approvalId: approval.id, answered: true });
   if (bot.notify) {
     const card = answerableOnPhone(approval) ? { id: approval.id, allow: buttonLabel(input.input.allow, "Allow"), deny: buttonLabel(input.input.deny, "Deny") } : undefined;
@@ -446,6 +605,7 @@ export function answerProblem(approval: Approval, given: ApprovalAnswer): string
   if (given.edit && !given.edit.to.length && !given.edit.cc.length && !given.edit.bcc.length && email?.mode !== "reply" && email?.mode !== "draft") return "Add someone to send it to";
   if (given.note && given.decision !== "deny") return "A note goes with a no";
   if (given.decision === "always" && email) return "An email asks every time";
+  if (given.decision === "always" && (STRICT_TOOLS.has(approval.tool) || physicalAccess(approval.tool, approval.input))) return "This action asks every time";
   return null;
 }
 
@@ -453,12 +613,12 @@ const emailAddressOf = (who: string) => /<([^<>]+)>/.exec(who)?.[1]?.trim() ?? w
 
 function answerOf(approval: Approval, given: ApprovalAnswer) {
   const { decision } = given;
-  const rule = decision === "always" && approval.tool !== "ask_approval" ? ruleFor(approval.tool, approval.input) : null;
+  const rule = decision === "always" && approval.tool !== "ask_approval" && !STRICT_TOOLS.has(approval.tool) && !physicalAccess(approval.tool, approval.input) ? ruleFor(approval.tool, approval.input) : null;
   const email = emailDraftOf(approval.tool, approval.input);
   const input = given.edit ? editedEmailInput(approval.tool, approval.input, given.edit) : approval.input;
   const edited = given.edit && JSON.stringify(input) !== JSON.stringify(approval.input) ? input : undefined;
   const note = decision === "deny" ? (given.note?.trim() ?? null) : null;
-  const outcome = note ? "changes" : decision === "deny" || email?.mode !== "draft" ? null : given.send ? "sent" : "saved";
+  const outcome = note ? "changes" : decision === "deny" || email?.mode !== "draft" ? null : given.send ? "send_requested" : "saved";
   return { status: decision === "deny" ? ("denied" as const) : ("allowed" as const), rule, input, edited, note, outcome } as const;
 }
 
@@ -476,7 +636,7 @@ export function decide(id: string, given: ApprovalAnswer): Approval | null {
   if (waiter) {
     clearTimeout(waiter.timer);
     pending().delete(id);
-    waiter.resolve({ decision, input, edited: Boolean(edited), send: Boolean(given.send) && decision === "allow", note, aside: false });
+    waiter.resolve({ decision, input, edited: Boolean(edited), send: Boolean(given.send) && decision === "allow", note, aside: false, approvalId: id });
   }
   return resolved;
 }
@@ -501,7 +661,7 @@ function decideLate(approval: Approval, given: ApprovalAnswer): Approval | null 
     lateAnswerText({
       card: approval.summary,
       tool: approval.tool,
-      answer: note ? { changes: note } : status === "denied" ? "no" : given.send && outcome === "sent" ? "send" : rule ? "always" : "yes",
+      answer: note ? { changes: note } : status === "denied" ? "no" : outcome === "send_requested" ? "send" : rule ? "always" : "yes",
       input,
       edited: Boolean(edited),
       working: workingOn(work ? getMessage(work.answering) : null),

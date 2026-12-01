@@ -1,7 +1,9 @@
 import { z } from "zod";
+import { MODEL_ID_PATTERN } from "./ai.ts";
 import { MAX_APPROVAL_NOTE } from "./approvals.ts";
 import { APPROVAL_LEVELS, BOT_COLORS, BOT_EXPRESSIONS, BOT_LIMITS, BOT_SHAPES } from "./bots.ts";
 import { MCP_TRANSPORTS } from "./mcp.ts";
+import { CHECKER_MODES, isValidPrivateHostEntry, SECURITY_STRICTNESS } from "./security.ts";
 import { SKILL_LIMITS } from "./skills.ts";
 import { BOT_TEMPLATE_FORMAT } from "./templates.ts";
 
@@ -133,3 +135,30 @@ export const mcpServerInputSchema = z.object({
 
   oauthRedirect: z.enum(["app", "localhost"]).optional(),
 });
+
+const securitySettingsFields = z.object({
+  checkerMode: z.enum(CHECKER_MODES),
+  checkerModel: z
+    .string()
+    .trim()
+    .max(120)
+    .regex(MODEL_ID_PATTERN)
+    .transform((value) => (value === "" ? null : value))
+    .nullable(),
+  strictness: z.enum(SECURITY_STRICTNESS),
+  mailPrivacy: z.boolean(),
+  memoryGuard: z.boolean(),
+  observerTriggers: z.boolean(),
+  allowPrivateNetworkHosts: z
+    .array(
+      z
+        .string()
+        .trim()
+        .min(1)
+        .max(253)
+        .refine(isValidPrivateHostEntry, "Enter a valid hostname, IP address, or CIDR range"),
+    )
+    .max(100),
+});
+
+export const securitySettingsPatchSchema = securitySettingsFields.partial();

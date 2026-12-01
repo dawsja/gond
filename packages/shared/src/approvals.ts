@@ -4,6 +4,8 @@ import type { approvalDecisionSchema, emailEditSchema } from "./schemas.ts";
 export const APPROVAL_STATUSES = ["pending", "allowed", "denied", "expired"] as const;
 export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
 
+export type ApprovalExecutionState = "executing" | "done" | "uncertain";
+
 export type Approval = {
   id: string;
   botId: string;
@@ -26,13 +28,16 @@ export type Approval = {
   note: string | null;
   /** The draft this one redrafts after the person asked for changes, to mark what changed. */
   revises: { tool: string; input: Record<string, unknown> } | null;
+  taintSources?: string[];
+  checkReason?: string | null;
+  executionState?: ApprovalExecutionState | null;
 };
 
 /**
  * Past yes or no: an email sent from its draft or saved, sent back with a note, or set aside because the person wrote instead.
  * `paused` is an expired card whose work waits on it: the person can still answer it (`isPaused`), and the bot starts again.
  */
-export type ApprovalOutcome = "sent" | "saved" | "changes" | "aside" | "paused";
+export type ApprovalOutcome = "send_requested" | "sent" | "saved" | "changes" | "aside" | "paused";
 
 export function isPaused(approval: Pick<Approval, "status" | "outcome"> | null | undefined): boolean {
   return approval?.status === "expired" && approval.outcome === "paused";

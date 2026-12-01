@@ -1,4 +1,4 @@
-import type { Approval, ApprovalOutcome, ApprovalStatus } from "@gond/shared";
+import type { Approval, ApprovalExecutionState, ApprovalOutcome, ApprovalStatus } from "@gond/shared";
 import { ensureDatabase } from "../db/init.ts";
 import { approvalsChanged } from "../events.ts";
 import { newId, now } from "../ids.ts";
@@ -20,6 +20,9 @@ type Row = {
   note: string | null;
   edited: number;
   revises: string | null;
+  execution_state: ApprovalExecutionState | null;
+  taint_sources: string | null;
+  check_reason: string | null;
 };
 
 function parsed<T>(text: string | null, fallback: T): T {
@@ -46,6 +49,7 @@ function toApproval(row: Row): Approval {
   const input = parsed<Record<string, unknown>>(row.input, {});
   // A paused card asked too long ago reads as plainly expired, whether or not the sweep reached it yet.
   const lapsed = row.outcome === "paused" && row.created_at <= answerableSince();
+  const taintSources = parsed<string[] | null>(row.taint_sources, null)?.filter((source): source is string => typeof source === "string");
   return {
     id: row.id,
     botId: row.bot_id,
@@ -62,6 +66,9 @@ function toApproval(row: Row): Approval {
     // While a card waits or is paused, the column holds its turn's work (`CardWork`), which is Gond's own.
     note: row.status === "pending" || row.outcome === "paused" ? null : (row.note ?? null),
     revises: parsed<Approval["revises"]>(row.revises, null),
+    ...(taintSources && taintSources.length ? { taintSources } : {}),
+    ...(row.check_reason != null ? { checkReason: row.check_reason } : {}),
+    ...(row.execution_state != null ? { executionState: row.execution_state } : {}),
   };
 }
 
@@ -76,13 +83,55 @@ function changedFor(rows: Pick<Row, "thread_id">[]) {
 export type CardWork = { answering: string; done: string[] };
 
 /** `work` marks a card that can be paused when nobody answers it in time (`pauseApproval`). */
-export function createApproval(input: { botId: string; threadId: string; tool: string; summary: string; input: Record<string, unknown>; revises?: Approval["revises"]; work?: CardWork }): Approval {
+export function createApproval(input: {
+  botId: string;
+  threadId: string;
+  tool: string;
+  summary: string;
+  input: Record<string, unknown>;
+  revises?: Approval["revises"];
+  work?: CardWork;
+  taintSources?: string[];
+  checkReason?: string | null;
+}): Approval {
   const id = newId("ap");
   ensureDatabase()
-    .query("INSERT INTO gond_approvals (id, bot_id, thread_id, tool, summary, input, status, created_at, revises, note) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)")
-    .run(id, input.botId, input.threadId, input.tool, input.summary, JSON.stringify(input.input), now(), input.revises ? JSON.stringify(input.revises) : null, input.work ? JSON.stringify(input.work) : null);
+    .query(
+      "INSERT INTO gond_approvals (id, bot_id, thread_id, tool, summary, input, status, created_at, revises, note, taint_sources, check_reason) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+    )
+    .run(
+      id,
+      input.botId,
+      input.threadId,
+      input.tool,
+      input.summary,
+      JSON.stringify(input.input),
+      now(),
+      input.revises ? JSON.stringify(input.revises) : null,
+      input.work ? JSON.stringify(input.work) : null,
+      input.taintSources?.length ? JSON.stringify(input.taintSources) : null,
+      input.checkReason ?? null,
+    );
   approvalsChanged(threadOwner(input.threadId));
   return getApproval(id)!;
+}
+
+export function claimApprovalExecution(id: string): boolean {
+  const row = ensureDatabase()
+    .query("UPDATE gond_approvals SET execution_state = 'executing' WHERE id = ? AND status = 'allowed' AND execution_state IS NULL RETURNING thread_id")
+    .get(id) as Pick<Row, "thread_id"> | null;
+  if (!row) return false;
+  changedFor([row]);
+  return true;
+}
+
+export function finishApprovalExecution(id: string, state: "done" | "uncertain", outcome: "sent" | "saved" | null = null): boolean {
+  const row = ensureDatabase()
+    .query("UPDATE gond_approvals SET execution_state = ?, outcome = COALESCE(?, outcome) WHERE id = ? AND execution_state = 'executing' RETURNING thread_id")
+    .get(state, outcome, id) as Pick<Row, "thread_id"> | null;
+  if (!row) return false;
+  changedFor([row]);
+  return true;
 }
 
 export function cardWork(id: string): CardWork | null {
@@ -167,7 +216,7 @@ export function listApprovals(options: { status?: ApprovalStatus; threadId?: str
   }
   params.push(Math.min(options.limit ?? 100, 500));
   const rows = ensureDatabase()
-    .query(`SELECT * FROM gond_approvals ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ?`)
+    .query(`SELECT * FROM gond_approvals ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, rowid DESC LIMIT ?`)
     .all(...params) as Row[];
   return rows.map(toApproval);
 }

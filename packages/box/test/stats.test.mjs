@@ -78,7 +78,15 @@ test("a home's size is measured in the background and kept until it's old", asyn
   assert.equal(sizes.of("/home/ada").bytes, 2000);
 });
 
-test("the box's stats have the shape the API reads", async () => {
+test("the box's stats have the shape the API reads", async (t) => {
+  const homes = fs.mkdtempSync(path.join(os.tmpdir(), "gond-homes-"));
+  const previousHomes = process.env.HOMES_DIR;
+  process.env.HOMES_DIR = homes;
+  t.after(() => {
+    if (previousHomes === undefined) delete process.env.HOMES_DIR;
+    else process.env.HOMES_DIR = previousHomes;
+    fs.rmSync(homes, { recursive: true, force: true });
+  });
   const { stats } = await import("../server.mjs");
   const out = await stats();
   assert.deepEqual(Object.keys(out).sort(), ["cpus", "disk", "diskAt", "load", "memory", "people"]);

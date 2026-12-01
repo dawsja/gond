@@ -7,6 +7,7 @@ import { createBot } from "../src/data/bots.ts";
 import { setComposioKey } from "../src/data/composio-keys.ts";
 import { createRoutine, listRoutines, setRoutineEventId, updateRoutine } from "../src/data/routines.ts";
 import { setSecret } from "../src/data/secrets.ts";
+import { updateSecuritySettings } from "../src/data/security.ts";
 import { listMessages } from "../src/data/threads.ts";
 import { ensureDatabase, resetDbReady } from "../src/db/init.ts";
 import { closeDb } from "../src/db/sqlite.ts";
@@ -25,6 +26,7 @@ beforeAll(() => {
   db.exec(`CREATE TABLE IF NOT EXISTS "user" (id TEXT PRIMARY KEY, name TEXT, email TEXT, emailVerified INTEGER, image TEXT, role TEXT, createdAt TEXT, updatedAt TEXT);`);
   db.query('INSERT OR REPLACE INTO "user" (id, name, email, role, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?)').run(OWNER, OWNER, `${OWNER}@example.com`, "user", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
   setComposioKey(OWNER, KEY);
+  updateSecuritySettings(OWNER, { mailPrivacy: false });
 });
 afterAll(() => {
   closeDb();
@@ -47,52 +49,65 @@ function armed(eventId: string) {
 const runs = (threadId: string) => listMessages(threadId).filter((m) => m.author === "routine");
 
 describe("routines an app's event starts", () => {
-  test("an event runs its routine with what the app sent set apart, and one that comes while the run waits joins it", () => {
+  test("an event runs its routine with what the app sent set apart, and one that comes while the run waits joins it", async () => {
     const { bot, routine } = armed("ti_one");
     expect(routine.trigger).toEqual(trigger);
     expect(routine.cron).toBe("");
     expect(routine.nextRunAt).toBeNull();
 
-    expect(deliverEvent(KEY, email("ti_one", "Rent is going up"))).toBe("ran");
+    expect(await deliverEvent(KEY, email("ti_one", "Rent is going up"))).toBe("ran");
     const [run] = runs(bot.threadId);
     expect(run!.body.startsWith("[Watch: Landlord mail] Tell me when my landlord writes.")).toBe(true);
     expect(run!.body).toContain("from outside Gond");
     expect(run!.body).toContain("Rent is going up");
 
-    expect(deliverEvent(KEY, email("ti_one", "Also the boiler"))).toBe("joined");
+    expect(await deliverEvent(KEY, email("ti_one", "Also the boiler"))).toBe("joined");
     expect(runs(bot.threadId)).toHaveLength(1);
     expect(eventsIn(runs(bot.threadId)[0]!.body)).toBe(2);
 
     ensureDatabase().query("UPDATE gond_messages SET claimed_by = 'tick' WHERE id = ?").run(run!.id);
-    expect(deliverEvent(KEY, email("ti_one", "Keys"))).toBe("ran");
+    expect(await deliverEvent(KEY, email("ti_one", "Keys"))).toBe("ran");
     expect(runs(bot.threadId)).toHaveLength(2);
   });
 
-  test("only its own project, an armed routine that is on, starts it", () => {
+  test("only its own project, an armed routine that is on, starts it", async () => {
     const { routine } = armed("ti_two");
-    expect(deliverEvent("ak_someone_else", email("ti_two", "Hi"))).toBe("ignored");
-    expect(deliverEvent(KEY, email("ti_unknown", "Hi"))).toBe("ignored");
-    expect(deliverEvent(KEY, "not an event")).toBe("ignored");
+    expect(await deliverEvent("ak_someone_else", email("ti_two", "Hi"))).toBe("ignored");
+    expect(await deliverEvent(KEY, email("ti_unknown", "Hi"))).toBe("ignored");
+    expect(await deliverEvent(KEY, "not an event")).toBe("ignored");
     updateRoutine(routine.id, { enabled: false });
-    expect(deliverEvent(KEY, email("ti_two", "Hi"))).toBe("ignored");
+    expect(await deliverEvent(KEY, email("ti_two", "Hi"))).toBe("ignored");
   });
 
-  test("a burst is a few runs, not hundreds, and the next run hears what it missed", () => {
+  test("a burst is a few runs, not hundreds, and the next run hears what it missed", async () => {
     const { bot } = armed("ti_burst");
     const claim = () => ensureDatabase().query("UPDATE gond_messages SET claimed_by = 'tick' WHERE thread_id = ? AND author = 'routine'").run(bot.threadId);
-    for (let i = 0; i < EVENTS_PER_RUN + 1; i += 1) deliverEvent(KEY, email("ti_burst", `Mail ${i}`));
+    for (let i = 0; i < EVENTS_PER_RUN + 1; i += 1) await deliverEvent(KEY, email("ti_burst", `Mail ${i}`));
     expect(runs(bot.threadId)).toHaveLength(2);
     expect(eventsIn(runs(bot.threadId)[0]!.body)).toBe(EVENTS_PER_RUN);
     for (let i = runs(bot.threadId).length; i < EVENT_RUNS_PER_HOUR; i += 1) {
       claim();
-      expect(deliverEvent(KEY, email("ti_burst", `Run ${i}`))).toBe("ran");
+      expect(await deliverEvent(KEY, email("ti_burst", `Run ${i}`))).toBe("ran");
     }
     claim();
-    expect(deliverEvent(KEY, email("ti_burst", "One too many"))).toBe("rested");
+    expect(await deliverEvent(KEY, email("ti_burst", "One too many"))).toBe("rested");
     expect(runs(bot.threadId)).toHaveLength(EVENT_RUNS_PER_HOUR);
     const later = new Date(Date.now() + 61 * 60_000);
-    expect(deliverEvent(KEY, email("ti_burst", "Next hour"), later)).toBe("ran");
+    expect(await deliverEvent(KEY, email("ti_burst", "Next hour"), later)).toBe("ran");
     expect(runs(bot.threadId).at(-1)!.body).toContain("1 more event came while this routine rested");
+  });
+
+  test("mail privacy withholds unchecked email subjects fail-closed when enabled without a check model", async () => {
+    const { bot } = armed("ti_private");
+    updateSecuritySettings(OWNER, { mailPrivacy: true });
+    try {
+      expect(await deliverEvent(KEY, email("ti_private", "Your sign-in code is 884422"))).toBe("ran");
+      const [run] = runs(bot.threadId);
+      expect(run!.body).not.toContain("884422");
+      expect(run!.body).toContain("content is private");
+    } finally {
+      updateSecuritySettings(OWNER, { mailPrivacy: false });
+    }
   });
 
   test("what an app sends can't close its own block or show a stored value", () => {

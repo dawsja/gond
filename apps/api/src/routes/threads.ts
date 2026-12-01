@@ -4,13 +4,59 @@ import { ownThread, ownsThread, userId } from "../access.ts";
 import type { Env } from "../app.ts";
 import { jpegFromHeic } from "../image-work.ts";
 import { getBot, listBots } from "../data/bots.ts";
-import { attachmentOwner, createRoom, deleteRoom, dropMessage, editMessage, failuresAnswering, getAttachment, getMessage, getThread, listExchange, listMessages, listThreads, markThreadRead, postMessage, searchMessages, setReaction, storeAttachment, unsendMessage, unsteer, updateRoom } from "../data/threads.ts";
+import { recordSecurityEvent } from "../data/security.ts";
+import { activeCheckout } from "../data/shopping.ts";
+import { attachmentOwner, clearThreadTaint, createRoom, deleteRoom, dropMessage, editMessage, failuresAnswering, getAttachment, getMessage, getThread, listExchange, listMessages, listThreads, markThreadRead, postMessage, searchMessages, setReaction, storeAttachment, unsendMessage, unsteer, updateRoom } from "../data/threads.ts";
+import { ensureDatabase } from "../db/init.ts";
 import { isHeic } from "../images.ts";
 import { previewOf } from "../pictures.ts";
 import { activeTurns, postFromPerson, stopThread } from "../responder.ts";
 import { readBody } from "./body.ts";
 
 const MAX_BODY = 20_000;
+const PAYMENT_CVV_WINDOW_MS = 10 * 60_000;
+const BARE_CVV = /^\d{3,4}$/;
+const CVV_BLOCK_ERROR = "Enter your card security code inside the payment card instead of chat.";
+
+function matchesCheckInChoice(messageBody: string, replyText: string): boolean {
+  const target = replyText.trim().toLowerCase();
+  if (!target) return false;
+  for (const match of messageBody.matchAll(/::choices\[([^\]]+)\]/g)) {
+    const options = match[1]!.split("|").map((part) => part.trim().toLowerCase()).filter(Boolean);
+    if (options.includes(target)) return true;
+  }
+  return false;
+}
+
+function isCheckInTap(threadId: string, quoted: ReturnType<typeof getMessage>, body: string): boolean {
+  if (quoted?.checkIn) return true;
+  const recent = listMessages(threadId, { limit: 10, prompts: false });
+  for (let i = recent.length - 1; i >= 0; i -= 1) {
+    const msg = recent[i]!;
+    if (msg.kind !== "message" || msg.author === "you" || msg.author === "system" || msg.author === "routine") continue;
+    return Boolean(msg.checkIn && matchesCheckInChoice(msg.body, body));
+  }
+  return false;
+}
+
+function hasRecentPaymentCard(thread: Thread, nowMs = Date.now()): boolean {
+  const cutoff = new Date(nowMs - PAYMENT_CVV_WINDOW_MS).toISOString();
+  const row = ensureDatabase()
+    .query(
+      `SELECT 1 FROM gond_approvals
+       WHERE thread_id = ?
+         AND tool IN ('use_card', 'submit_checkout', 'prepare_checkout')
+         AND (status = 'pending' OR COALESCE(resolved_at, created_at) >= ?)
+       LIMIT 1`,
+    )
+    .get(thread.id, cutoff);
+  if (row) return true;
+  if (thread.botId && thread.userId) {
+    const checkout = activeCheckout(thread.botId, thread.userId);
+    if (checkout && checkout.threadId === thread.id) return true;
+  }
+  return false;
+}
 
 export function attachmentType(file: { name: string; type: string }): string {
   if ((ATTACHMENT_TYPES as readonly string[]).includes(file.type)) return file.type;
@@ -121,6 +167,20 @@ export function threadsRoutes() {
     const body = json.body.trim();
     if (!body && found.message.attachments.length === 0) return c.json({ error: "Say something" }, 400);
     if (body.length > MAX_BODY) return c.json({ error: "That message is too long" }, 400);
+    const thread = ownThread(c, found.message.threadId);
+    if (thread && found.message.attachments.length === 0 && BARE_CVV.test(body) && hasRecentPaymentCard(thread)) {
+      recordSecurityEvent({
+        userId: userId(c),
+        botId: thread.botId,
+        threadId: thread.id,
+        category: "action_check",
+        tool: "chat_cvv",
+        source: "chat",
+        verdict: "blocked",
+        reason: "Intercepted a 3-4 digit numeric message during an active payment card flow.",
+      });
+      return c.json({ error: CVV_BLOCK_ERROR }, 400);
+    }
     const message = editMessage(found.message.id, body);
     if (!message) return c.json({ error: "The bot already read it" }, 409);
     return c.json({ message });
@@ -176,7 +236,25 @@ export function threadsRoutes() {
     body = body.trim();
     if (!body && attachments.length === 0) return c.json({ error: "Say something" }, 400);
     if (body.length > MAX_BODY) return c.json({ error: "That message is too long" }, 400);
+    if (attachments.length === 0 && BARE_CVV.test(body) && hasRecentPaymentCard(thread)) {
+      recordSecurityEvent({
+        userId: userId(c),
+        botId: thread.botId,
+        threadId: thread.id,
+        category: "action_check",
+        tool: "chat_cvv",
+        source: "chat",
+        verdict: "blocked",
+        reason: "Intercepted a 3-4 digit numeric message during an active payment card flow.",
+      });
+      return c.json({ error: CVV_BLOCK_ERROR }, 400);
+    }
+    const fromCheckIn = isCheckInTap(thread.id, quoted, body);
     const message = await postFromPerson(thread, { body, attachments, after, replyTo });
+    if (fromCheckIn) {
+      ensureDatabase().query("UPDATE gond_messages SET from_check_in = 1 WHERE id = ?").run(message.id);
+      return c.json({ message: getMessage(message.id) ?? { ...message, fromCheckIn: true } }, 201);
+    }
     return c.json({ message }, 201);
   });
 
@@ -230,6 +308,7 @@ export function threadsRoutes() {
     const room = ownThread(c, c.req.param("id"));
     if (!room) return c.json({ error: "Couldn't find that room" }, 404);
     await stopThread(room.id);
+    clearThreadTaint(room.id);
     return deleteRoom(c.req.param("id")) ? c.body(null, 204) : c.json({ error: "Couldn't find that room" }, 404);
   });
 

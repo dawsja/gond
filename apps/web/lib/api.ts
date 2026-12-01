@@ -1,5 +1,7 @@
 "use client";
 
+import type { SecurityEvent, SecuritySettings, SecuritySettingsPatch } from "@gond/shared";
+
 export class ApiError extends Error {
   readonly status: number;
   constructor(message: string, status: number) {
@@ -50,4 +52,24 @@ export function apiShared<T = unknown>(path: string): Promise<T> {
     inFlight.set(path, pending);
   }
   return pending;
+}
+
+export async function getSecuritySettings(): Promise<SecuritySettings> {
+  const data = await api<{ settings: SecuritySettings }>("/api/security");
+  return data.settings;
+}
+
+export async function updateSecuritySettings(body: SecuritySettingsPatch): Promise<SecuritySettings> {
+  const data = await patch<{ settings: SecuritySettings }>("/api/security", body);
+  return data.settings;
+}
+
+export async function listSecurityEvents(limit?: number): Promise<SecurityEvent[]> {
+  const query = limit ? `?limit=${Math.max(1, Math.floor(limit))}` : "";
+  const data = await api<{ events: SecurityEvent[] }>(`/api/security/events${query}`);
+  return data.events;
+}
+
+export function clearSecurityEvents(): Promise<void> {
+  return del<void>("/api/security/events");
 }

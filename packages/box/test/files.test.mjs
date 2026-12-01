@@ -9,7 +9,7 @@ import test from "node:test";
 import { HttpError, readPlacedFile, sendRawFile } from "../server.mjs";
 
 function tempDir(t, name) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), `gond-${name}-`));
+  const dir = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), `gond-${name}-`));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

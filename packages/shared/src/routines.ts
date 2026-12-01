@@ -1,6 +1,9 @@
 import type { z } from "zod";
 import type { routineInputSchema } from "./schemas.ts";
 
+export const ROUTINE_MODES = ["observer", "act"] as const;
+export type RoutineMode = (typeof ROUTINE_MODES)[number];
+
 export type Routine = {
   id: string;
   botId: string;
@@ -18,6 +21,8 @@ export type Routine = {
   /** What starts it instead of its cron, which is then empty: an event in one of the person's connected apps. */
   trigger: RoutineTrigger | null;
   skillId: string | null;
+  ownerApproved?: boolean;
+  mode?: RoutineMode;
   lastRunAt: string | null;
   nextRunAt: string | null;
   createdAt: string;
