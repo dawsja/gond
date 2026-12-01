@@ -91,10 +91,6 @@ export type Message = {
    */
   waiting?: boolean;
   checkIn?: boolean;
-  tainted?: boolean;
-  fromCheckIn?: boolean;
-  approvalAnswer?: boolean;
-  withdrawnAt?: string | null;
   createdAt: string;
 };
 

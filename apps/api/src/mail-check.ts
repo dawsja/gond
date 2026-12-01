@@ -1,3 +1,4 @@
+import { getSecuritySettings, recordMailPrivacyEvent } from "./data/security.ts";
 import {
   callDirectLlm as defaultCallDirectLlm,
   type DirectLlmRequest,
@@ -59,6 +60,8 @@ export type MailChecker = {
 export type RedactPrivateEmailsOptions = {
   userId: string;
   enabled: boolean;
+  hideHiddenText?: boolean;
+  requireMailShape?: boolean;
   signal?: AbortSignal;
   deadlineMs?: number;
   checker?: MailChecker;
@@ -180,7 +183,6 @@ export function createMailChecker(deps?: MailCheckerDeps): MailChecker {
               if (runDecision) {
                 const decision = await runDecision({
                   userId,
-                  task: "mail-check",
                   system: DECISION_SYSTEM_PROMPT,
                   prompt,
                   options: DECISION_OPTIONS,
@@ -246,7 +248,7 @@ export async function redactPrivateEmails<T = unknown>(
   value: T,
   opts: RedactPrivateEmailsOptions,
 ): Promise<MailRedactResult<T>> {
-  if (!opts.enabled) {
+  if (!opts.enabled && !opts.hideHiddenText) {
     return { value, withheldCount: 0, reasons: [] };
   }
 
@@ -265,6 +267,7 @@ export async function redactPrivateEmails<T = unknown>(
     value,
     (emails, signal) => checker.check(emails, { userId: opts.userId, signal }),
     effectiveSignal,
+    { hideHiddenText: opts.hideHiddenText, requireMailShape: opts.requireMailShape, skipPrivacy: !opts.enabled },
   );
 
   if (
@@ -280,4 +283,34 @@ export async function redactPrivateEmails<T = unknown>(
   }
 
   return result;
+}
+
+const MAIL_PRIVACY_REASONS: Record<string, string> = {
+  access_secret: "The check flagged a sign-in code, reset link, or credential.",
+  oversized: "The content was too large to check.",
+  no_model: "No model was available to run the privacy check.",
+  oauth_blocked: "The privacy check couldn't use this AI sign-in.",
+  timeout: "The privacy check timed out.",
+  aborted: "The privacy check was cancelled.",
+  invalid_response: "The privacy checker returned an unexpected answer.",
+  model_mismatch: "The privacy checker returned an unexpected answer.",
+  visibility_unknown: "Gond couldn't verify which text was visible.",
+};
+
+type MailResultContext = Omit<Parameters<typeof recordMailPrivacyEvent>[0], "reason"> & { signal?: AbortSignal; deadlineMs?: number };
+
+export async function protectEmailResult<T>(value: T, context: MailResultContext): Promise<T> {
+  const settings = getSecuritySettings(context.userId);
+  const checked = await redactPrivateEmails(value, {
+    ...context,
+    enabled: settings.mailPrivacy,
+    hideHiddenText: settings.hideHiddenEmailText,
+    requireMailShape: /(?:^|__)(?:GMAIL|OUTLOOK|MICROSOFT_OUTLOOK)_(?:FETCH|LIST|GET|FIND|SEARCH)_(?:[A-Z]+_)*(?:MESSAGES?|EMAILS?)(?:_|$)/i.test(context.tool),
+  });
+  if (checked.withheldCount > 0) {
+    const noun = checked.withheldCount === 1 ? "email" : "emails";
+    const reasons = new Set(checked.reasons.map((code) => MAIL_PRIVACY_REASONS[code] ?? "The privacy check couldn't verify the content safely."));
+    recordMailPrivacyEvent({ ...context, reason: `Hid ${checked.withheldCount} ${noun}. ${[...reasons].join(" ")}` });
+  }
+  return checked.value;
 }

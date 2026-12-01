@@ -13,10 +13,7 @@ export function securityRoutes() {
   app.patch("/security", async (c) => {
     const body = await readBody(c);
     const parsed = securitySettingsPatchSchema.safeParse(body);
-    if (!parsed.success) {
-      const hostIssue = parsed.error.issues.some((issue) => issue.path[0] === "allowPrivateNetworkHosts");
-      return c.json({ error: hostIssue ? "Enter valid hostnames, IP addresses, or CIDR ranges." : "Those security settings aren't valid." }, 400);
-    }
+    if (!parsed.success) return c.json({ error: "Choose whether to protect email content." }, 400);
     return c.json({ settings: updateSecuritySettings(userId(c), parsed.data) });
   });
 

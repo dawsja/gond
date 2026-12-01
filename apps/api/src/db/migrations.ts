@@ -1236,6 +1236,7 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
   ALTER TABLE gond_approvals ADD COLUMN taint_sources TEXT;
   ALTER TABLE gond_approvals ADD COLUMN check_reason TEXT;
   `,
+  `ALTER TABLE gond_security_settings ADD COLUMN hide_hidden_email_text INTEGER NOT NULL DEFAULT 1;`,
 ];
 
 /**

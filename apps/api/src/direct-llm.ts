@@ -1,4 +1,4 @@
-import { DEFAULT_MODEL, ENGINE_LABELS, isCliEngine, isOpenAiShaped, isPlanProvider, type ProviderKind, type UsageSource } from "@gond/shared";
+import { ENGINE_LABELS, isCliEngine, isOpenAiShaped, isPlanProvider, type ProviderKind, type UsageSource } from "@gond/shared";
 import { boxConfig, closeAgent } from "./box.ts";
 import { getAi } from "./data/ai.ts";
 import { getProvider, planSession, providerBaseUrl } from "./data/providers.ts";
@@ -12,8 +12,8 @@ import { sseStream } from "./sse.ts";
 
 export type DirectLlmRequest = {
   userId: string;
-  purpose: "action-check" | "mail-check" | "memory-curate";
-  modelMode: "primary" | "small" | { explicit: string };
+  purpose: "mail-check";
+  modelMode: "small";
   system: string;
   prompt: string;
   maxTokens?: number;
@@ -40,52 +40,22 @@ const DEFAULT_MAX_TOKENS = 1024;
 const SMALL_ANTHROPIC_MODEL = "claude-haiku-4-5-20251001";
 const SMALL_OPENAI_MODEL = "gpt-4.1-mini";
 
-function selectModel(kind: ProviderKind, baseUrl: string, configuredModel: string, mode: DirectLlmRequest["modelMode"]): string | null {
-  if (typeof mode === "object") {
-    const explicit = mode.explicit.trim();
-    return explicit || null;
-  }
-  if (mode === "small") {
-    if (kind === "anthropic" && isAnthropicHost(baseUrl)) return SMALL_ANTHROPIC_MODEL;
-    if (kind === "openai" && isOpenAiHost(baseUrl)) return SMALL_OPENAI_MODEL;
-  }
-  const primary = configuredModel.trim();
-  return primary || null;
+function selectModel(kind: ProviderKind, baseUrl: string, configuredModel: string): string | null {
+  if (kind === "anthropic" && isAnthropicHost(baseUrl)) return SMALL_ANTHROPIC_MODEL;
+  if (kind === "openai" && isOpenAiHost(baseUrl)) return SMALL_OPENAI_MODEL;
+  return configuredModel.trim() || null;
 }
 
-function explicitProviderKind(userId: string, model: string): ProviderKind | null {
-  const lower = model.trim().toLowerCase();
-  if (/^claude\b/.test(lower) && getProvider(userId, "anthropic")) return "anthropic";
-  if (getProvider(userId, "openai")) return "openai";
-  if (getProvider(userId, "anthropic")) return "anthropic";
-  if (getProvider(userId, "chatgpt") && planSession(userId, "chatgpt")) return "chatgpt";
-  if (getProvider(userId, "grok") && planSession(userId, "grok")) return "grok";
-  return null;
-}
-
-async function resolveTarget(userId: string, modelMode: DirectLlmRequest["modelMode"]): Promise<ResolvedTarget> {
+async function resolveTarget(userId: string): Promise<ResolvedTarget> {
   const ai = getAi(userId);
   const config = ai.engines[ai.engine];
 
   let kind: ProviderKind;
-  let configuredModel = config.model ?? "";
-
   if (isCliEngine(ai.engine)) {
-    if (ai.engine === "claude" && config.access === "api") {
-      kind = "anthropic";
-    } else if (typeof modelMode === "object") {
-      const explicitKind = explicitProviderKind(userId, modelMode.explicit);
-      if (explicitKind) {
-        kind = explicitKind;
-      } else {
-        const model = modelMode.explicit.trim();
-        return model && boxConfig(userId) ? { ok: true, via: "claude_plan", model } : { ok: false, code: "unsupported" };
-      }
-    } else {
-      if (!boxConfig(userId)) return { ok: false, code: "unsupported" };
-      const model = modelMode === "small" ? "haiku" : configuredModel.trim() || DEFAULT_MODEL;
-      return { ok: true, via: "claude_plan", model };
+    if (ai.engine !== "claude" || config.access !== "api") {
+      return boxConfig(userId) ? { ok: true, via: "claude_plan", model: "haiku" } : { ok: false, code: "unsupported" };
     }
+    kind = "anthropic";
   } else {
     const info = ENGINE_LABELS[ai.engine];
     kind = config.provider && info.providers.includes(config.provider) ? config.provider : providerFor(ai.engine, userId);
@@ -98,7 +68,7 @@ async function resolveTarget(userId: string, modelMode: DirectLlmRequest["modelM
   const key = await keyFor(userId, kind);
   if (!baseUrl || !key) return { ok: false, code: "no_ai" };
 
-  const model = selectModel(kind, baseUrl, configuredModel, modelMode);
+  const model = selectModel(kind, baseUrl, config.model ?? "");
   if (!model) return { ok: false, code: "no_ai" };
 
   return { ok: true, via: "http", kind, baseUrl, key, model };
@@ -128,7 +98,7 @@ function recordDirectUsage(
 export async function callDirectLlm(req: DirectLlmRequest): Promise<DirectLlmResult> {
   if (req.signal?.aborted) return { ok: false, code: "aborted" };
 
-  const target = await resolveTarget(req.userId, req.modelMode);
+  const target = await resolveTarget(req.userId);
   if (!target.ok) return target;
 
   const maxTokens = Math.max(1, Math.min(req.maxTokens ?? DEFAULT_MAX_TOKENS, 8192));

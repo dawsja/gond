@@ -6,57 +6,15 @@ import { isOpenAiHost } from "./providers.ts";
 
 export type DecisionSelectRequest = {
   userId: string;
-  task: "action-check" | "mail-check";
   system: string;
   prompt: string;
   options: readonly string[];
-  optionDescriptions?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs?: number;
-  botId?: string | null;
-  threadId?: string | null;
 };
 
 export type DecisionSelectResult =
   | { ok: true; choice: string; probabilities: Record<string, number>; servedModel: string }
-  | {
-      ok: false;
-      code:
-        | "unavailable"
-        | "timeout"
-        | "aborted"
-        | "http_error"
-        | "invalid_response"
-        | "model_mismatch"
-        | "oauth_blocked";
-      status?: number;
-    };
-
-export type DecisionQuestionSpec = {
-  name: string;
-  instructions: string;
-  options: readonly string[];
-  optionDescriptions?: Record<string, string>;
-};
-
-export type DecisionBatchRequest = {
-  userId: string;
-  task: "action-check" | "mail-check";
-  input: unknown;
-  questions: readonly DecisionQuestionSpec[];
-  signal?: AbortSignal;
-  timeoutMs?: number;
-  botId?: string | null;
-  threadId?: string | null;
-};
-
-export type DecisionBatchAnswer = {
-  choice: string;
-  probabilities: Record<string, number>;
-};
-
-export type DecisionBatchResult =
-  | { ok: true; answers: Record<string, DecisionBatchAnswer>; servedModel: string }
   | {
       ok: false;
       code:
@@ -103,7 +61,7 @@ function isServedModelMatch(provider: DecisionProvider, requested: string, serve
   return false;
 }
 
-function resolveDecisionEndpoint(userId: string, task: "action-check" | "mail-check"): ResolvedDecisionEndpoint {
+function resolveDecisionEndpoint(userId: string): ResolvedDecisionEndpoint {
   const typesafeKey = (process.env.GOND_TYPESAFE_API_KEY ?? "").trim();
   if (typesafeKey) {
     return {
@@ -111,7 +69,7 @@ function resolveDecisionEndpoint(userId: string, task: "action-check" | "mail-ch
       provider: "typesafe",
       url: TYPESAFE_URL,
       key: typesafeKey,
-      model: task === "mail-check" ? "jev-1.13.0" : "jev-1.14.0",
+      model: "jev-1.13.0",
     };
   }
 
@@ -133,7 +91,7 @@ function resolveDecisionEndpoint(userId: string, task: "action-check" | "mail-ch
         provider: "openrouter",
         url: OPENROUTER_DECISIONS_URL,
         key: openAiKey,
-        model: task === "mail-check" ? "typesafe/jev-1.13" : "typesafe/jev-1.14",
+        model: "typesafe/jev-1.13",
       };
     }
   }
@@ -186,9 +144,9 @@ function parseUsage(raw: unknown): { input: number; output: number; cacheRead: n
 
 function parseChoiceAnswer(
   provider: DecisionProvider,
-  question: DecisionQuestionSpec,
+  options: readonly string[],
   rawAnswer: unknown,
-): DecisionBatchAnswer | null {
+): { choice: string; probabilities: Record<string, number> } | null {
   if (!isPlainRecord(rawAnswer)) return null;
   if (rawAnswer.type === "refusal") return null;
   if (rawAnswer.type !== "choice") return null;
@@ -196,7 +154,7 @@ function parseChoiceAnswer(
   const rawChoice = rawAnswer.choice;
   if (typeof rawChoice !== "string" && typeof rawChoice !== "boolean") return null;
   const choiceStr = String(rawChoice);
-  if (!question.options.includes(choiceStr)) return null;
+  if (!options.includes(choiceStr)) return null;
 
   const entries: Array<[string, number]> = [];
   if (provider === "openai") {
@@ -216,7 +174,7 @@ function parseChoiceAnswer(
     }
   }
 
-  const expected = new Set(question.options);
+  const expected = new Set(options);
   if (entries.length !== expected.size) return null;
   const seen = new Set<string>();
   let sum = 0;
@@ -237,54 +195,35 @@ function parseChoiceAnswer(
   };
 }
 
-export async function selectDecisionBatch(req: DecisionBatchRequest): Promise<DecisionBatchResult> {
+export async function selectDecision(req: DecisionSelectRequest): Promise<DecisionSelectResult> {
   if (req.signal?.aborted) return { ok: false, code: "aborted" };
-  if (!req.questions.length) return { ok: false, code: "invalid_response" };
-
-  const names = new Set<string>();
-  for (const q of req.questions) {
-    if (!q.name || names.has(q.name) || q.options.length < 2) {
-      return { ok: false, code: "invalid_response" };
-    }
-    names.add(q.name);
-  }
-
-  const endpoint = resolveDecisionEndpoint(req.userId, req.task);
+  const endpoint = resolveDecisionEndpoint(req.userId);
   if (!endpoint.ok) return endpoint;
 
   const { provider, url, key, model } = endpoint;
   const timeoutMs = Math.max(100, req.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-
   const requestBody = JSON.stringify({
     model,
     ...(provider === "openrouter" ? { provider: { allow_fallbacks: false } } : {}),
     ...(provider === "openai"
       ? {
-          input: typeof req.input === "string" ? req.input : JSON.stringify(req.input),
-          questions: req.questions.map((q) => ({
+          input: req.prompt,
+          questions: [{
             type: "choice",
-            name: q.name,
-            instructions: q.instructions,
-            choices: q.options.map((value) => ({
-              value,
-              description: q.optionDescriptions?.[value] ?? value,
-            })),
-          })),
+            name: "access",
+            instructions: req.system,
+            choices: req.options.map((value) => ({ value, description: value })),
+          }],
         }
       : {
-          state: req.input,
-          questions: Object.fromEntries(
-            req.questions.map((q) => [
-              q.name,
-              {
-                type: "choice",
-                instructions: q.instructions,
-                criteria: Object.fromEntries(
-                  q.options.map((value) => [value, q.optionDescriptions?.[value] ?? value]),
-                ),
-              },
-            ]),
-          ),
+          state: req.prompt,
+          questions: {
+            access: {
+              type: "choice",
+              instructions: req.system,
+              criteria: Object.fromEntries(req.options.map((value) => [value, value])),
+            },
+          },
         }),
   });
 
@@ -340,40 +279,26 @@ export async function selectDecisionBatch(req: DecisionBatchRequest): Promise<De
       }
     }
 
-    const answerMap = new Map<string, unknown>();
+    let rawAnswer: unknown;
     if (provider === "openai") {
-      if (!Array.isArray(parsed.answers) || parsed.answers.length !== req.questions.length) {
+      const answers = parsed.answers;
+      if (!Array.isArray(answers) || answers.length !== 1 || !isPlainRecord(answers[0]) || answers[0].name !== "access") {
         return { ok: false, code: "invalid_response" };
       }
-      for (const item of parsed.answers) {
-        if (!isPlainRecord(item) || typeof item.name !== "string" || answerMap.has(item.name)) {
-          return { ok: false, code: "invalid_response" };
-        }
-        answerMap.set(item.name, item);
-      }
+      rawAnswer = answers[0];
     } else {
-      if (!isPlainRecord(parsed.answers)) return { ok: false, code: "invalid_response" };
-      const entries = Object.entries(parsed.answers);
-      if (entries.length !== req.questions.length) return { ok: false, code: "invalid_response" };
-      for (const [name, item] of entries) {
-        if (!names.has(name)) return { ok: false, code: "invalid_response" };
-        answerMap.set(name, item);
-      }
+      const answers = parsed.answers;
+      if (!isPlainRecord(answers) || Object.keys(answers).length !== 1) return { ok: false, code: "invalid_response" };
+      rawAnswer = answers.access;
     }
-
-    const validated: Record<string, DecisionBatchAnswer> = {};
-    for (const q of req.questions) {
-      const rawAns = answerMap.get(q.name);
-      const checked = parseChoiceAnswer(provider, q, rawAns);
-      if (!checked) return { ok: false, code: "invalid_response" };
-      validated[q.name] = checked;
-    }
+    const answer = parseChoiceAnswer(provider, req.options, rawAnswer);
+    if (!answer) return { ok: false, code: "invalid_response" };
 
     try {
       recordUsage({
         userId: req.userId,
-        botId: req.botId ?? null,
-        threadId: req.threadId ?? null,
+        botId: null,
+        threadId: null,
         source: "openai",
         model: servedModel,
         tokens: {
@@ -387,7 +312,7 @@ export async function selectDecisionBatch(req: DecisionBatchRequest): Promise<De
     } catch {
     }
 
-    return { ok: true, answers: validated, servedModel };
+    return { ok: true, ...answer, servedModel };
   } catch {
     if (req.signal?.aborted) return { ok: false, code: "aborted" };
     if (timedOut) return { ok: false, code: "timeout" };
@@ -396,35 +321,4 @@ export async function selectDecisionBatch(req: DecisionBatchRequest): Promise<De
     clearTimeout(timer);
     req.signal?.removeEventListener("abort", onAbort);
   }
-}
-
-export async function selectDecision(req: DecisionSelectRequest): Promise<DecisionSelectResult> {
-  const questionName = req.task === "mail-check" ? "access" : "trust";
-  const result = await selectDecisionBatch({
-    userId: req.userId,
-    task: req.task,
-    input: req.prompt,
-    questions: [
-      {
-        name: questionName,
-        instructions: req.system,
-        options: req.options,
-        optionDescriptions: req.optionDescriptions,
-      },
-    ],
-    signal: req.signal,
-    timeoutMs: req.timeoutMs,
-    botId: req.botId,
-    threadId: req.threadId,
-  });
-
-  if (!result.ok) return result;
-  const answer = result.answers[questionName];
-  if (!answer) return { ok: false, code: "invalid_response" };
-  return {
-    ok: true,
-    choice: answer.choice,
-    probabilities: answer.probabilities,
-    servedModel: result.servedModel,
-  };
 }

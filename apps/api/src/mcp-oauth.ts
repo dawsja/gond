@@ -3,57 +3,22 @@ import { createHash, randomBytes } from "node:crypto";
 import { appUrl, env } from "./config.ts";
 import { getMcpOAuth, getMcpServer, mcpServerOwner, setMcpAuthStatus, setMcpOAuth, type McpOAuthState } from "./data/mcp.ts";
 import { injectSecrets } from "./data/secrets.ts";
-import { getSecuritySettings, recordSecurityEvent } from "./data/security.ts";
 import { postMessage } from "./data/threads.ts";
 import { personOf } from "./data/profiles.ts";
-import { assertPublicUrl, envPrivateAllowlist, pinnedFetch } from "./net-guard.ts";
 
 type ResourceMetadata = { authorization_servers?: string[]; scopes_supported?: string[]; resource?: string };
 type ServerMetadata = { authorization_endpoint?: string; token_endpoint?: string; registration_endpoint?: string; scopes_supported?: string[]; code_challenge_methods_supported?: string[] };
-
-function oauthAllowlist(owner: string): string[] {
-  return [...envPrivateAllowlist(), ...(owner ? getSecuritySettings(owner).allowPrivateNetworkHosts : [])];
-}
-
-function isSsrfError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /Private network|not allowed|embedded credentials/i.test(message);
-}
-
-function recordOauthSsrfBlock(owner: string, serverName: string, url: string, error: unknown): string {
-  const reason = error instanceof Error ? error.message : "Private network destinations are blocked.";
-  if (owner) {
-    let source = url;
-    try {
-      source = new URL(url).hostname || url;
-    } catch {
-      source = url;
-    }
-    recordSecurityEvent({
-      userId: owner,
-      category: "ssrf_block",
-      tool: `mcp-oauth:${serverName}`,
-      source,
-      verdict: "blocked",
-      reason,
-    });
-  }
-  return reason;
-}
 
 function callbackUrl(server?: Pick<McpServer, "oauthRedirect"> | null): string {
   return server?.oauthRedirect === "localhost" ? MCP_LOOPBACK_CALLBACK : `${appUrl()}/api/mcp-servers/oauth/callback`;
 }
 
-async function getJson<T>(url: string, owner: string, serverName: string, init: RequestInit = {}): Promise<T | null> {
-  const allowlist = oauthAllowlist(owner);
+async function getJson<T>(url: string, init: RequestInit = {}): Promise<T | null> {
   try {
-    await assertPublicUrl(url, { allowlist });
-    const res = await pinnedFetch(url, { ...init, allowlist, timeoutMs: 15_000, redirect: "follow" });
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(15_000), redirect: "follow" });
     if (!res.ok) return null;
     return (await res.json()) as T;
-  } catch (error) {
-    if (isSsrfError(error)) recordOauthSsrfBlock(owner, serverName, url, error);
+  } catch {
     return null;
   }
 }
@@ -75,23 +40,15 @@ export async function probeMcpServer(id: string): Promise<{ status: "none" | "ne
     setMcpAuthStatus(id, "error", detail);
     return { status: "error", detail };
   }
-  const allowlist = oauthAllowlist(owner);
   let res: Response;
   try {
-    await assertPublicUrl(server.url, { allowlist });
-    res = await pinnedFetch(server.url, {
+    res = await fetch(server.url, {
       method: "POST",
       headers: { ...own, "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "Gond", version: "1" } } }),
-      allowlist,
-      timeoutMs: 15_000,
+      signal: AbortSignal.timeout(15_000),
     });
   } catch (error) {
-    if (isSsrfError(error)) {
-      const detail = recordOauthSsrfBlock(owner, server.name, server.url, error);
-      setMcpAuthStatus(id, "error", detail);
-      return { status: "error", detail };
-    }
     const detail = error instanceof Error ? error.message : "no answer";
     setMcpAuthStatus(id, "error", `The server didn't answer: ${detail}`);
     return { status: "error", detail };
@@ -105,7 +62,7 @@ export async function probeMcpServer(id: string): Promise<{ status: "none" | "ne
     setMcpAuthStatus(id, "error", detail);
     return { status: "error", detail };
   }
-  const metadata = await discover(server.url, res.headers.get("www-authenticate"), owner, server.name);
+  const metadata = await discover(server.url, res.headers.get("www-authenticate"));
   if (!metadata) {
     setMcpAuthStatus(id, "error", "The server wants a key but offers no sign-in. Ask a bot to connect it again with the key; it asks you for it on a card.");
     return { status: "error", detail: "no metadata" };
@@ -116,27 +73,22 @@ export async function probeMcpServer(id: string): Promise<{ status: "none" | "ne
   return { status: "needed" };
 }
 
-async function discover(serverUrl: string, wwwAuthenticate: string | null, owner: string, serverName: string): Promise<Omit<McpOAuthState, "clientId"> | null> {
+async function discover(serverUrl: string, wwwAuthenticate: string | null): Promise<Omit<McpOAuthState, "clientId"> | null> {
   const origin = new URL(serverUrl).origin;
   const path = new URL(serverUrl).pathname.replace(/\/$/, "");
   const candidates = [resourceMetadataFrom(wwwAuthenticate), `${origin}/.well-known/oauth-protected-resource${path}`, `${origin}/.well-known/oauth-protected-resource`].filter((u): u is string => Boolean(u));
   let resource: ResourceMetadata | null = null;
   for (const url of candidates) {
-    resource = await getJson<ResourceMetadata>(url, owner, serverName);
+    resource = await getJson<ResourceMetadata>(url);
     if (resource?.authorization_servers?.length) break;
   }
   const issuers = resource?.authorization_servers?.length ? resource.authorization_servers : [origin];
   for (const issuer of issuers) {
-    let base: URL;
-    try {
-      base = new URL(issuer);
-    } catch {
-      continue;
-    }
+    const base = new URL(issuer);
     const issuerPath = base.pathname.replace(/\/$/, "");
     const urls = [`${base.origin}/.well-known/oauth-authorization-server${issuerPath}`, `${base.origin}${issuerPath}/.well-known/oauth-authorization-server`, `${base.origin}/.well-known/openid-configuration${issuerPath}`, `${base.origin}${issuerPath}/.well-known/openid-configuration`];
     for (const url of urls) {
-      const meta = await getJson<ServerMetadata>(url, owner, serverName);
+      const meta = await getJson<ServerMetadata>(url);
       if (meta?.authorization_endpoint && meta.token_endpoint) {
         return {
           authorizationEndpoint: meta.authorization_endpoint,
@@ -154,9 +106,7 @@ async function discover(serverUrl: string, wwwAuthenticate: string | null, owner
 async function ensureClient(id: string, state: McpOAuthState, redirectUri: string): Promise<McpOAuthState> {
   if (state.clientId && ((state.redirectUri ?? callbackUrl()) === redirectUri || !state.registrationEndpoint)) return state;
   if (state.registrationEndpoint) {
-    const owner = mcpServerOwner(id) ?? "";
-    const serverName = getMcpServer(id)?.name ?? id;
-    const registered = await getJson<{ client_id?: string; client_secret?: string }>(state.registrationEndpoint, owner, serverName, {
+    const registered = await getJson<{ client_id?: string; client_secret?: string }>(state.registrationEndpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({ client_name: "Gond", client_uri: appUrl(), redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" }),
@@ -233,7 +183,7 @@ async function finishMcpLogin(nonce: string, code: string): Promise<string> {
   const state = getMcpOAuth(login.serverId);
   const server = getMcpServer(login.serverId);
   if (!state || !server) throw new Error("That MCP server is gone.");
-  const tokens = await tokenRequest(login.serverId, state, { grant_type: "authorization_code", code, redirect_uri: login.redirectUri, code_verifier: login.verifier });
+  const tokens = await tokenRequest(state, { grant_type: "authorization_code", code, redirect_uri: login.redirectUri, code_verifier: login.verifier });
   setMcpOAuth(login.serverId, { ...state, ...tokens });
   setMcpAuthStatus(login.serverId, "signed_in", null);
   return server.name;
@@ -273,29 +223,10 @@ export function completeMcpLoginFrom(pasted: string, userId: string): Promise<{ 
   return completeMcpLogin({ code: q.get("code"), state: q.get("state"), error: q.get("error"), errorDescription: q.get("error_description") }, userId);
 }
 
-async function tokenRequest(id: string, state: McpOAuthState, params: Record<string, string>): Promise<Pick<McpOAuthState, "accessToken" | "refreshToken" | "expiresAt">> {
-  const owner = mcpServerOwner(id) ?? "";
-  const serverName = getMcpServer(id)?.name ?? id;
-  const allowlist = oauthAllowlist(owner);
+async function tokenRequest(state: McpOAuthState, params: Record<string, string>): Promise<Pick<McpOAuthState, "accessToken" | "refreshToken" | "expiresAt">> {
   const body = new URLSearchParams({ ...params, client_id: state.clientId, resource: state.resource });
   if (state.clientSecret) body.set("client_secret", state.clientSecret);
-  let res: Response;
-  try {
-    await assertPublicUrl(state.tokenEndpoint, { allowlist });
-    res = await pinnedFetch(state.tokenEndpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-      body,
-      allowlist,
-      timeoutMs: 20_000,
-      redirect: "error",
-    });
-  } catch (error) {
-    if (isSsrfError(error)) {
-      throw new Error(recordOauthSsrfBlock(owner, serverName, state.tokenEndpoint, error));
-    }
-    throw error;
-  }
+  const res = await fetch(state.tokenEndpoint, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body, signal: AbortSignal.timeout(20_000) });
   const data = (await res.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string; error_description?: string };
   if (!res.ok || !data.access_token) throw new Error(data.error_description ?? data.error ?? `The token request failed (${res.status})`);
   return { accessToken: data.access_token, refreshToken: data.refresh_token ?? state.refreshToken, expiresAt: data.expires_in ? Date.now() + data.expires_in * 1000 : undefined };
@@ -319,7 +250,7 @@ export async function bearerFor(id: string): Promise<string | null> {
 
 async function renew(id: string, state: McpOAuthState): Promise<string | null> {
   try {
-    const tokens = await tokenRequest(id, state, { grant_type: "refresh_token", refresh_token: state.refreshToken! });
+    const tokens = await tokenRequest(state, { grant_type: "refresh_token", refresh_token: state.refreshToken! });
     setMcpOAuth(id, { ...state, ...tokens });
     return tokens.accessToken ?? null;
   } catch (error) {

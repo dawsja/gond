@@ -1,4 +1,5 @@
 import { parseFragment, type DefaultTreeAdapterTypes } from "parse5";
+import { stripInvisibleMailText, visibleMailText } from "./mail-visible.ts";
 
 export const MAX_MAIL_HEADER_CHARS = 300;
 export const MAX_MAIL_BODY_CHARS = 8_000;
@@ -10,6 +11,7 @@ export const VERIFICATION_HIDDEN =
   "Verification email content is private. For a sign-in code, hand the page to the owner so they can enter it there.";
 export const UNCHECKED_HIDDEN =
   "Could not check whether this email is for signing in, so its content is private.";
+const UNVERIFIED_BODY = "Gond couldn't verify which text is visible in this email. Its body was withheld.";
 
 const EMAIL_CONTENT_FIELDS = new Set([
   "subject",
@@ -65,6 +67,7 @@ const BOUNDED_REASONS = new Set([
   "unsupported",
   "check_unavailable",
   "check_failed",
+  "visibility_unknown",
 ]);
 
 export type MailRecord = {
@@ -239,15 +242,69 @@ function extractHeaders(record: Record<string, unknown>): Array<{ name: string; 
   return result;
 }
 
+type MailBody = { text: string; html?: boolean };
+
+function mimeBodies(value: unknown, bodies: MailBody[], depth = 0): void {
+  if (depth > 32 || !isPlainObject(value) || typeof value.filename === "string" && value.filename) return;
+  const type = recordMimeType(value)?.split(";", 1)[0];
+  if (type === "text/html" || type === "text/plain") {
+    const data = isPlainObject(value.body) ? value.body.data : value.data;
+    const text = typeof data === "string" && /^[\w+/=-]*$/.test(data) && data.length <= 350_000
+      ? Buffer.from(data, "base64url").toString("utf8")
+      : "";
+    if (text || type === "text/html") bodies.push({ text, html: type === "text/html" ? true : undefined });
+  } else if (Array.isArray(value.parts)) {
+    for (const part of value.parts) mimeBodies(part, bodies, depth + 1);
+  }
+}
+
+function messageBody(record: Record<string, unknown>): MailBody | undefined {
+  const mime: MailBody[] = [];
+  mimeBodies(record.payload, mime);
+  mimeBodies(record, mime);
+  const html = mime.find((body) => body.html);
+  if (html) return html;
+  const bodyHtml = fieldValue(record, ["bodyhtml", "html"]);
+  if (bodyHtml) return { text: bodyHtml, html: true };
+  if (isPlainObject(record.body) && typeof record.body.content === "string") {
+    return { text: record.body.content, html: String(record.body.contentType).toLowerCase() === "html" ? true : undefined };
+  }
+  if (mime.length) return mime[0];
+  for (const key of ["body", "bodytext"]) {
+    const body = Object.entries(record).find(([name, value]) => fieldName(name) === key && typeof value === "string")?.[1];
+    if (typeof body === "string" && body) return { text: body };
+  }
+  return undefined;
+}
+
+const MAIL_CONTAINER_FIELDS = new Set(["type", "iserror", "count", "total", "resultsizeestimate", "nextpagetoken", "nextcursor"]);
+
+function safeMailMetadata(record: Record<string, unknown>, headers: Array<{ name: string; value: string }>, clean: boolean) {
+  const safe = Object.fromEntries(Object.entries(record).flatMap<[string, string | number | string[]]>(([key, entry]) => {
+    if (!EMAIL_METADATA_FIELDS.has(fieldName(key))) return [];
+    if (typeof entry === "string") return [[key, clean ? stripInvisibleMailText(entry) : entry]];
+    if (typeof entry === "number") return [[key, entry]];
+    if (Array.isArray(entry) && entry.every((item) => typeof item === "string")) {
+      return [[key, clean ? entry.map(stripInvisibleMailText) : entry]];
+    }
+    return [];
+  }));
+  const metadataHeaders = headers.filter((entry) => EMAIL_METADATA_HEADERS.has(entry.name.toLowerCase()))
+    .map(({ name, value }) => ({ name, value: clean ? stripInvisibleMailText(value) : value }));
+  return metadataHeaders.length ? { ...safe, headers: metadataHeaders } : safe;
+}
+
 export async function redactMailResult<T = unknown>(
   value: T,
   check: MailCheckFn,
   signal?: AbortSignal,
+  options: { hideHiddenText?: boolean; requireMailShape?: boolean; skipPrivacy?: boolean } = {},
 ): Promise<MailRedactResult<T>> {
   const emails: MailRecord[] = [];
   const reasonsSet = new Set<string>();
   let withheldCount = 0;
   const seen = new WeakSet<object>();
+  const clean = options.hideHiddenText === true;
 
   type Checks = Array<boolean | string | undefined>;
   type Render = (checks: Checks) => unknown;
@@ -269,8 +326,13 @@ export async function redactMailResult<T = unknown>(
       if (seen.has(current)) return () => current;
       seen.add(current);
       try {
-        const children = current.map((entry) => prepare(entry));
-        return (checks) => children.map((render) => render(checks));
+        const children = current.map((entry) => {
+          const before = emails.length;
+          const render = prepare(entry);
+          return { render, carriesMail: emails.length > before };
+        });
+        const included = clean && children.some((child) => child.carriesMail) ? children.filter((child) => child.carriesMail) : children;
+        return (checks) => included.map(({ render }) => render(checks));
       } finally {
         seen.delete(current);
       }
@@ -281,6 +343,8 @@ export async function redactMailResult<T = unknown>(
     try {
       const headers = extractHeaders(current);
       const isMail =
+        (clean && options.requireMailShape && Object.entries(current).some(([key, entry]) =>
+          /^(?:id|messageid)$/.test(fieldName(key)) && typeof entry === "string" && /^[\w./=+-]+$/.test(entry))) ||
         Object.entries(current).some(
           ([key, entry]) =>
             EMAIL_ADDRESS_FIELDS.has(fieldName(key)) &&
@@ -293,23 +357,49 @@ export async function redactMailResult<T = unknown>(
         );
 
       let index: number | undefined;
+      let safeText: string | null = null;
       if (isMail) {
+        const candidate = clean ? messageBody(current) : undefined;
+        if (candidate) safeText = visibleMailText(candidate.text, candidate.html);
+        const subject = fieldValue(current, ["subject"]) || headerValue(headers, "subject");
+        const from = fieldValue(current, ["sender", "from"]) || headerValue(headers, "from");
         const email: MailRecord = {
-          from: (fieldValue(current, ["sender", "from"]) || headerValue(headers, "from")).slice(
-            0,
-            MAX_MAIL_HEADER_CHARS,
-          ),
-          subject: (fieldValue(current, ["subject"]) || headerValue(headers, "subject")).slice(
-            0,
-            MAX_MAIL_HEADER_CHARS,
-          ),
-          text: mailCheckText(extractEmailText(current)),
+          from: (clean ? stripInvisibleMailText(from) : from).slice(0, MAX_MAIL_HEADER_CHARS),
+          subject: (clean ? stripInvisibleMailText(subject) : subject).slice(0, MAX_MAIL_HEADER_CHARS),
+          text: clean ? safeText ?? "" : mailCheckText(extractEmailText(current)),
         };
         index = emails.length;
         emails.push(email);
       }
 
-      const children = Object.entries(current).map(([key, entry]) => [key, prepare(entry)] as const);
+      if (index !== undefined && clean) {
+        const mailIndex = index;
+        const base = safeMailMetadata(current, headers, true);
+        return (checks) => {
+          const verdict = checks[mailIndex];
+          if (verdict !== false) {
+            withheldCount += 1;
+            reasonsSet.add(verdict === true ? "access_secret" : sanitizeMailReason(verdict));
+            return { ...base, message: verdict === true ? VERIFICATION_HIDDEN : UNCHECKED_HIDDEN };
+          }
+          const subject = emails[mailIndex]!.subject;
+          if (safeText === null) {
+            withheldCount += 1;
+            reasonsSet.add("visibility_unknown");
+            return { ...base, subject, message: UNVERIFIED_BODY };
+          }
+          return { ...base, subject, body: safeText, messageText: safeText };
+        };
+      }
+
+      const children = Object.entries(current).map(([key, entry]) => {
+        const before = emails.length;
+        const render = prepare(entry);
+        return { key, entry, render, carriesMail: emails.length > before };
+      });
+      const included = clean && children.some((child) => child.carriesMail)
+        ? children.filter(({ key, entry, carriesMail }) => carriesMail || (MAIL_CONTAINER_FIELDS.has(fieldName(key)) && (typeof entry === "number" || typeof entry === "boolean" || typeof entry === "string" && /^[\w./=+-]+$/.test(entry))))
+        : children;
 
       return (checks) => {
         if (index !== undefined && checks[index] !== false) {
@@ -340,7 +430,7 @@ export async function redactMailResult<T = unknown>(
             message: verdict === true ? VERIFICATION_HIDDEN : UNCHECKED_HIDDEN,
           };
         }
-        return Object.fromEntries(children.map(([key, render]) => [key, render(checks)]));
+        return Object.fromEntries(included.map(({ key, render }) => [key, render(checks)]));
       };
     } finally {
       seen.delete(current);
@@ -348,9 +438,21 @@ export async function redactMailResult<T = unknown>(
   }
 
   const render = prepare(value);
+  if (clean && options.requireMailShape && emails.length === 0) {
+    const hasUnknownContent = (entry: unknown): boolean => {
+      if (entry === null || entry === undefined) return false;
+      if (Array.isArray(entry)) return entry.some(hasUnknownContent);
+      if (typeof entry === "object") return Object.values(entry).some(hasUnknownContent);
+      return typeof entry === "string" && Boolean(entry.trim());
+    };
+    if (hasUnknownContent(value)) {
+      return { value: { message: UNVERIFIED_BODY } as T, withheldCount: 1, reasons: ["visibility_unknown"] };
+    }
+  }
   const checks: Checks = new Array(emails.length);
 
-  if (emails.length > 0) {
+  if (options.skipPrivacy) checks.fill(false);
+  else if (emails.length > 0) {
     const checkableIndices: number[] = [];
     const checkableEmails: MailRecord[] = [];
     for (let i = 0; i < emails.length; i++) {

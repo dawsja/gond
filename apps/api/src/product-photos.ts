@@ -1,9 +1,16 @@
+import { lookup } from "node:dns/promises";
+import { isIP } from "node:net";
 import { shoppingUrl, type ShoppingProduct } from "@gond/shared";
 import { pictureType } from "./images.ts";
-import { isPublicIp, pinnedFetch } from "./net-guard.ts";
 
 export function privateAddress(ip: string): boolean {
-  return !isPublicIp(ip);
+  const v4 = ip.startsWith("::ffff:") ? ip.slice(7) : ip;
+  if (isIP(v4) === 4) {
+    const [a, b] = v4.split(".").map(Number) as [number, number];
+    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 192 && b === 0) || (a === 198 && (b === 18 || b === 19));
+  }
+  const h = ip.toLowerCase();
+  return h === "::" || h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("ff") || h.startsWith("64:ff9b:") || h.startsWith("2001:db8:");
 }
 
 const UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36";
@@ -17,19 +24,10 @@ async function getPublic(url: string, accept: string, signal: AbortSignal): Prom
   let at = url;
   for (let hop = 0; hop < 5; hop++) {
     if (!shoppingUrl(at)) return null;
-    let res: Response;
-    try {
-      res = await pinnedFetch(at, {
-        redirect: "manual",
-        signal,
-        allowlist: [],
-        protocols: ["https:"],
-        headers: { "user-agent": UA, accept, "accept-language": "en-US,en;q=0.9" },
-      });
-    } catch (error) {
-      if (signal.aborted) throw error;
-      return null;
-    }
+    const host = new URL(at).hostname;
+    const addresses = await lookup(host, { all: true }).catch(() => []);
+    if (!addresses.length || addresses.some((a) => privateAddress(a.address))) return null;
+    const res = await fetch(at, { redirect: "manual", signal, headers: { "user-agent": UA, accept, "accept-language": "en-US,en;q=0.9" } });
     const next = res.headers.get("location");
     if (res.status >= 300 && res.status < 400 && next) {
       await res.body?.cancel().catch(() => undefined);

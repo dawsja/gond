@@ -36,60 +36,8 @@ import { shoppingRoutes } from "./routes/shopping.ts";
 
 export type Env = { Variables: { session: Session; profile?: string } };
 
-const BINARY_CONTENT_TYPE = /^(?:multipart\/|application\/octet-stream|image\/|audio\/|video\/|application\/pdf|application\/zip|application\/vnd\.)/i;
-
-function containsNullByte(value: unknown): boolean {
-  const pending: unknown[] = [value];
-  while (pending.length) {
-    const current = pending.pop();
-    if (typeof current === "string") {
-      if (current.includes("\0")) return true;
-    } else if (Array.isArray(current)) {
-      for (const item of current) pending.push(item);
-    } else if (current && typeof current === "object" && !ArrayBuffer.isView(current)) {
-      for (const [key, item] of Object.entries(current)) {
-        pending.push(key, item);
-      }
-    }
-  }
-  return false;
-}
-
-function hasUrlNullByte(rawUrl: string): boolean {
-  if (rawUrl.includes("\0") || /%00/i.test(rawUrl)) return true;
-  try {
-    const parsed = new URL(rawUrl);
-    if (decodeURIComponent(parsed.pathname).includes("\0")) return true;
-    for (const [key, value] of parsed.searchParams.entries()) {
-      if (key.includes("\0") || value.includes("\0")) return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
-
 export function createApp() {
   const app = new Hono<Env>();
-
-  app.use("*", async (c, next) => {
-    if (hasUrlNullByte(c.req.url)) return c.json({ error: "That request couldn't be read." }, 400);
-    const method = c.req.method.toUpperCase();
-    const contentType = (c.req.header("content-type") ?? "").trim();
-    if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS" && !BINARY_CONTENT_TYPE.test(contentType)) {
-      const raw = await c.req.raw.clone().text().catch(() => "");
-      if (raw.includes("\0") || (contentType.includes("application/x-www-form-urlencoded") && /%00/i.test(raw))) {
-        return c.json({ error: "That request couldn't be read." }, 400);
-      }
-      if (/\\u0000/i.test(raw)) {
-        try {
-          if (containsNullByte(JSON.parse(raw))) return c.json({ error: "That request couldn't be read." }, 400);
-        } catch {
-        }
-      }
-    }
-    await next();
-  });
 
   app.get("/api/health", (c) => c.json({ ok: true }));
 

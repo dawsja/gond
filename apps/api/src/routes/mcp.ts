@@ -1,11 +1,10 @@
-import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
-import { mcpServerInputSchema, wrapUntrusted } from "@gond/shared";
+import { mcpServerInputSchema } from "@gond/shared";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { ownsThread, userId } from "../access.ts";
 import type { Env } from "../app.ts";
 import { createMcpServer, deleteMcpServer, getMcpServer, listMcpServers, markMcpRefreshed, mcpProxyToken, mcpServerOwner, setMcpAuthStatus, updateMcpServer } from "../data/mcp.ts";
-import { getSecuritySettings, recordSecurityEvent } from "../data/security.ts";
-import { redactPrivateEmails } from "../mail-check.ts";
+import { getSecuritySettings } from "../data/security.ts";
+import { protectEmailResult } from "../mail-check.ts";
 import { completeMcpLogin, completeMcpLoginFrom, mcpLoginHandBack, probeMcpServer, signOutMcp, startMcpLogin } from "../mcp-oauth.ts";
 import { McpSession, forwardMcp } from "../mcp-client.ts";
 import { resolveMcpIcon } from "../mcp-icon.ts";
@@ -155,20 +154,22 @@ export function mcpRoutes() {
 
 const MAX_MCP_PROXY_BYTES = 2 * 1024 * 1024;
 
-function extractToolCallMeta(bodyText: string | null): { isToolCall: boolean; rpcId: unknown } {
-  if (!bodyText) return { isToolCall: false, rpcId: null };
+function toolCallsFrom(bodyText: string | null): Map<unknown, string | undefined> {
+  const calls = new Map<unknown, string | undefined>();
+  if (!bodyText) return calls;
   try {
     const parsed = JSON.parse(bodyText) as unknown;
     const list = Array.isArray(parsed) ? parsed : [parsed];
     for (const item of list) {
       if (item && typeof item === "object" && (item as { method?: unknown }).method === "tools/call") {
-        return { isToolCall: true, rpcId: (item as { id?: unknown }).id ?? null };
+        const call = item as { id?: unknown; params?: { name?: unknown } };
+        calls.set(call.id ?? null, typeof call.params?.name === "string" ? call.params.name : undefined);
       }
     }
   } catch {
-    return { isToolCall: false, rpcId: null };
+    return calls;
   }
-  return { isToolCall: false, rpcId: null };
+  return calls;
 }
 
 async function readBoundedBytes(res: Response, limit: number): Promise<Buffer | null> {
@@ -190,101 +191,17 @@ async function readBoundedBytes(res: Response, limit: number): Promise<Buffer | 
   return Buffer.concat(chunks);
 }
 
-function decompressBody(raw: Buffer, encoding: string | null, limit: number): Buffer | null {
-  const enc = (encoding ?? "").trim().toLowerCase();
-  if (!enc || enc === "identity") return raw;
-  try {
-    let out: Buffer;
-    if (enc === "gzip" || enc === "x-gzip") out = gunzipSync(raw, { maxOutputLength: limit + 1 });
-    else if (enc === "br") out = brotliDecompressSync(raw, { maxOutputLength: limit + 1 });
-    else if (enc === "deflate") out = inflateSync(raw, { maxOutputLength: limit + 1 });
-    else return null;
-    return out.byteLength <= limit ? out : null;
-  } catch {
-    return null;
-  }
-}
-
-function explainMailReasons(reasons: readonly string[]): string {
-  const phrases: string[] = [];
-  const add = (text: string) => {
-    if (!phrases.includes(text)) phrases.push(text);
-  };
-  for (const code of reasons) {
-    if (code === "access_secret") add("it contained a sign-in code or reset link");
-    else if (code === "no_model") add("no security model was available to check it");
-    else if (code === "timeout") add("the privacy check timed out");
-    else if (code === "aborted") add("the privacy check was cancelled");
-    else if (code === "oversized") add("it was too large to inspect safely");
-    else if (code === "invalid_response" || code === "model_mismatch") add("the privacy check returned an unexpected answer");
-    else if (code === "oauth_blocked") add("the privacy check couldn't use this sign-in");
-    else add("it couldn't be verified as safe to show");
-  }
-  return phrases.length ? phrases.join("; ") : "it couldn't be verified as safe to show";
-}
-
 async function sanitizeMcpRpcMessage(
   payload: unknown,
-  opts: { userId: string; serverName: string; mailPrivacy: boolean; signal?: AbortSignal },
+  opts: Parameters<typeof protectEmailResult>[1] & { serverName: string; calls: ReadonlyMap<unknown, string | undefined> },
 ): Promise<unknown> {
-  if (Array.isArray(payload)) {
-    return Promise.all(payload.map((entry) => sanitizeMcpRpcMessage(entry, opts)));
-  }
-  if (!payload || typeof payload !== "object") return payload;
-  const msg = payload as Record<string, unknown>;
-  if (!msg.result || typeof msg.result !== "object" || Array.isArray(msg.result)) return payload;
-  const checked = opts.userId
-    ? await redactPrivateEmails(msg.result, { userId: opts.userId, enabled: opts.mailPrivacy, signal: opts.signal })
-    : { value: msg.result, withheldCount: 0, reasons: [] };
-  const source = `mcp:${opts.serverName}`;
-  if (checked.withheldCount > 0 && opts.userId) {
-    const noun = checked.withheldCount === 1 ? "email" : "emails";
-    recordSecurityEvent({
-      userId: opts.userId,
-      category: "mail_privacy",
-      tool: source,
-      source,
-      verdict: "withheld",
-      reason: `Hid ${checked.withheldCount} ${noun} from ${opts.serverName} because ${explainMailReasons(checked.reasons)}.`,
-    });
-  }
-  const result = { ...(checked.value as Record<string, unknown>) };
-  let wrappedText = false;
-  if (Array.isArray(result.content)) {
-    result.content = result.content.map((entry) => {
-      if (!entry || typeof entry !== "object") return entry;
-      const item = entry as Record<string, unknown>;
-      if (item.type === "text" && typeof item.text === "string") {
-        wrappedText = true;
-        return { ...item, text: wrapUntrusted(source, item.text) };
-      }
-      if (item.type === "resource" && item.resource && typeof item.resource === "object") {
-        const resObj = item.resource as Record<string, unknown>;
-        if (typeof resObj.text === "string") {
-          wrappedText = true;
-          return { ...item, resource: { ...resObj, text: wrapUntrusted(source, resObj.text) } };
-        }
-      }
-      return entry;
-    });
-  }
-  if (!wrappedText && result.structuredContent !== undefined) {
-    const existing = Array.isArray(result.content) ? result.content : [];
-    result.content = [{ type: "text", text: wrapUntrusted(source, JSON.stringify(result.structuredContent)) }, ...existing];
-  }
-  return { ...msg, result };
+  if (Array.isArray(payload)) return Promise.all(payload.map((entry) => sanitizeMcpRpcMessage(entry, opts)));
+  if (!payload || typeof payload !== "object" || !("result" in payload)) return payload;
+  const tool = "id" in payload ? opts.calls.get(payload.id) : undefined;
+  return { ...payload, result: await protectEmailResult(payload.result, { ...opts, tool: tool ? `mcp__${opts.serverName}__${tool}` : opts.tool }) };
 }
 
 type ResponseBody = NonNullable<Response["body"]>;
-
-function decodeEventStream(body: ResponseBody, encoding: string | null): ResponseBody {
-  const enc = (encoding ?? "").trim().toLowerCase();
-  if (!enc || enc === "identity") return body;
-  if (enc === "gzip" || enc === "x-gzip") return body.pipeThrough(new DecompressionStream("gzip"));
-  if (enc === "deflate") return body.pipeThrough(new DecompressionStream("deflate"));
-  if (enc === "br") return body.pipeThrough(new DecompressionStream("brotli" as CompressionFormat));
-  throw new Error("Unsupported event stream encoding.");
-}
 
 function inspectEventStream(
   body: ResponseBody,
@@ -347,7 +264,7 @@ function inspectEventStream(
 
 export function mcpProxyRoutes() {
   const app = new Hono();
-  const HOP = new Set(["host", "connection", "content-length", "transfer-encoding", "x-gond-mcp-token", "x-gond-mcp-auth", "cookie", "accept-encoding"]);
+  const HOP = new Set(["host", "connection", "content-length", "transfer-encoding", "x-gond-mcp-token", "x-gond-mcp-auth", "cookie"]);
 
   app.all("/mcp/:id/*", async (c) => {
     const server = getMcpServer(c.req.param("id"));
@@ -361,50 +278,38 @@ export function mcpProxyRoutes() {
     const suffix = c.req.path.replace(/^\/api\/mcp\/[^/]+(\/mcp)?\/?/, "");
     const headers = new Headers();
     for (const [key, value] of c.req.raw.headers) if (!HOP.has(key.toLowerCase())) headers.set(key, value);
+    const owner = mcpServerOwner(server.id);
+    const security = owner ? getSecuritySettings(owner) : null;
+    const inspectMail = security && (security.mailPrivacy || security.hideHiddenEmailText);
     const hasRequestBody = c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.raw.body != null;
-    const requestText = hasRequestBody ? await c.req.raw.text() : null;
-    const { isToolCall, rpcId } = extractToolCallMeta(requestText);
-    const upstream = await forwardMcp(server, { method: c.req.method, suffix, search: new URL(c.req.url).search, headers, body: requestText, signal: c.req.raw.signal });
+    const requestText = inspectMail && hasRequestBody ? await c.req.raw.text() : null;
+    const calls = toolCallsFrom(requestText);
+    const isToolCall = calls.size > 0;
+    const rpcId = calls.keys().next().value ?? null;
+    const upstream = await forwardMcp(server, {
+      method: c.req.method, suffix, search: new URL(c.req.url).search, headers,
+      body: requestText ?? c.req.raw.body, signal: c.req.raw.signal, preserveEncoding: !isToolCall,
+    });
     const out = new Headers();
     for (const [key, value] of upstream.headers) if (!HOP.has(key.toLowerCase()) && key.toLowerCase() !== "set-cookie") out.set(key, value);
-    if (!isToolCall || !upstream.ok) {
-      return new Response(upstream.body, { status: upstream.status, headers: out });
-    }
-    const owner = mcpServerOwner(server.id) ?? "";
-    const settings = owner ? getSecuritySettings(owner) : null;
-    const inspectOpts = { userId: owner, serverName: server.name, mailPrivacy: settings?.mailPrivacy ?? true, signal: c.req.raw.signal };
+    if (isToolCall) out.delete("content-encoding");
+    if (!owner || !isToolCall || !upstream.ok) return new Response(upstream.body, { status: upstream.status, headers: out });
+
+    const name = `mcp:${server.name}`;
+    const inspectOpts = { userId: owner, tool: name, source: name, signal: c.req.raw.signal, serverName: server.name, calls };
     const contentType = (upstream.headers.get("content-type") ?? "").toLowerCase();
-    const encoding = upstream.headers.get("content-encoding");
-    out.delete("content-encoding");
-    out.delete("content-length");
     if (contentType.includes("text/event-stream") && upstream.body) {
-      try {
-        const body = decodeEventStream(upstream.body, encoding);
-        return new Response(inspectEventStream(body, inspectOpts, rpcId), { status: upstream.status, headers: out });
-      } catch {
-        void upstream.body.cancel().catch(() => undefined);
-        return Response.json(
-          { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response could not be safely decoded for inspection." } },
-          { status: 502 },
-        );
-      }
+      return new Response(inspectEventStream(upstream.body, inspectOpts, rpcId), { status: upstream.status, headers: out });
     }
     const rawBytes = await readBoundedBytes(upstream, MAX_MCP_PROXY_BYTES);
     if (!rawBytes) {
       return Response.json(
-        { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response exceeded the inspection size limit and was blocked." } },
-        { status: 502 },
-      );
-    }
-    const decoded = decompressBody(rawBytes, encoding, MAX_MCP_PROXY_BYTES);
-    if (!decoded) {
-      return Response.json(
-        { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response could not be safely decoded for inspection." } },
+        { jsonrpc: "2.0", id: rpcId, error: { code: -32000, message: "MCP tool response exceeded the email privacy inspection size limit." } },
         { status: 502 },
       );
     }
     try {
-      const text = decoded.toString("utf8");
+      const text = rawBytes.toString("utf8");
       const parsed = JSON.parse(text) as unknown;
       const safeJson = await sanitizeMcpRpcMessage(parsed, inspectOpts);
       out.set("content-type", "application/json");

@@ -3,7 +3,7 @@
 import { bareToolName, emailDraftOf, isPaused, physicalAccess, ruleLabel, type Approval, type ApprovalAnswer, type Bot, type Message } from "@gond/shared";
 import { BookUser, CreditCard, FilePen, Globe, KeyRound, LogIn, Monitor, Plug, Send, ShieldQuestion, SquareTerminal, Trash2 } from "lucide-react";
 import { useState, type ReactNode } from "react";
-import { ActionCard, ActionCardDone, ActionCode, ActionRows, ApprovalContextNotice, cheerOnFold, INTERRUPTED_NOTE, pausedLine, type ActionItem, type ActionRow, NOBODY_ANSWERED, SET_ASIDE } from "@/components/action-card";
+import { ActionCard, ActionCardDone, ActionCode, ActionRows, cheerOnFold, pausedLine, type ActionItem, type ActionRow, NOBODY_ANSWERED, SET_ASIDE } from "@/components/action-card";
 import { EmailApprovalCard } from "@/components/email-card";
 import { UndoAlways } from "@/components/saved-rules";
 import { Button } from "@/components/ui/button";
@@ -68,17 +68,6 @@ function shapeOf(message: Message, approval: Approval | null, name: string): Sha
     }
     case "Bash":
       return { ...base, icon: <SquareTerminal aria-hidden="true" />, title: "Run a command?", by: `${name} · on the computer`, body: <ActionCode>{text(input.command) ?? message.body}</ActionCode> };
-    case "run_with_secrets": {
-      const secrets = Array.isArray(input.secrets) ? input.secrets.filter((s): s is string => typeof s === "string" && Boolean(s.trim())) : [];
-      return {
-        ...base,
-        icon: <KeyRound aria-hidden="true" />,
-        title: "Run a command with saved secrets?",
-        by: secrets.length ? `${name} · ${secrets.join(", ")}` : `${name} · on the computer`,
-        body: <ActionCode>{text(input.command) ?? message.body}</ActionCode>,
-        always: false,
-      };
-    }
     case "Edit":
     case "MultiEdit":
     case "NotebookEdit":
@@ -163,16 +152,14 @@ function ToolApprovalCard({ message, approval, bot, noticed, onDecide }: { messa
   if (status !== "pending" && !paused) {
     const custom = approval.tool === "ask_approval";
     const rule = undo === "done" ? null : (approval.rule ?? null);
-    const uncertain = approval.executionState === "uncertain";
-    const done = uncertain
-      ? { status: "Interrupted", tone: "warn" as const }
-      : status === "allowed"
+    const done =
+      status === "allowed"
         ? { status: rule ? "Always" : (shape.allowed ?? (custom ? shape.allow : "Allowed")), tone: "ok" as const }
         : status === "denied"
           ? { status: shape.denied ?? (custom ? shape.deny : "Denied"), tone: shape.denied ? ("neutral" as const) : ("bad" as const) }
           : { status: approval.outcome === "aside" ? SET_ASIDE.status : "Expired", tone: "neutral" as const };
     const title = shape.title;
-    const by = uncertain ? INTERRUPTED_NOTE : rule ? `From now on: ${ruleLabel(rule)}` : approval.outcome === "aside" ? SET_ASIDE.by : status === "expired" ? NOBODY_ANSWERED : shape.by;
+    const by = rule ? `From now on: ${ruleLabel(rule)}` : approval.outcome === "aside" ? SET_ASIDE.by : status === "expired" ? NOBODY_ANSWERED : shape.by;
     const card = <ActionCardDone id={message.id} bot={bot} icon={shape.icon} title={title} by={by} status={done.status} tone={done.tone} />;
     if (undo !== "offered" || !rule) return card;
     return (
@@ -182,22 +169,12 @@ function ToolApprovalCard({ message, approval, bot, noticed, onDecide }: { messa
       </div>
     );
   }
-  const hasContextNotice = Boolean(approval.taintSources?.length || approval.checkReason || approval.executionState === "uncertain");
   return (
     <ActionCard
       noticed={noticed}
       icon={shape.icon}
       title={shape.title}
       by={shape.by}
-      warning={
-        hasContextNotice ? (
-          <ApprovalContextNotice
-            taintSources={approval.taintSources}
-            checkReason={approval.checkReason}
-            uncertain={approval.executionState === "uncertain"}
-          />
-        ) : undefined
-      }
       note={shape.note}
       paused={paused ? pausedLine(bot?.name ?? "the bot") : undefined}
       actions={

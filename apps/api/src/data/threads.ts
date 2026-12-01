@@ -34,10 +34,6 @@ type MessageRow = {
   reply_to: string | null;
   answering: string | null;
   check_in: number;
-  tainted: number;
-  withdrawn_at: string | null;
-  from_check_in: number;
-  approval_answer: number;
   created_at: string;
 };
 
@@ -82,10 +78,6 @@ function messageFrom(row: MessageRow, reactions: Reaction[], quote: Quote | null
     answering: row.answering,
     waiting: isUnread(row),
     ...(row.check_in === 1 ? { checkIn: true } : {}),
-    ...(row.tainted === 1 ? { tainted: true } : {}),
-    ...(row.from_check_in === 1 ? { fromCheckIn: true } : {}),
-    ...(row.approval_answer === 1 ? { approvalAnswer: true } : {}),
-    ...(row.withdrawn_at ? { withdrawnAt: row.withdrawn_at } : {}),
     createdAt: row.created_at,
   };
 }
@@ -327,9 +319,6 @@ type NewMessage = {
   answering?: string | null;
   routing?: boolean;
   checkIn?: boolean;
-  tainted?: boolean;
-  fromCheckIn?: boolean;
-  approvalAnswer?: boolean;
 };
 
 export function postMessage(input: NewMessage): Message {
@@ -339,30 +328,9 @@ export function postMessage(input: NewMessage): Message {
   const needsAnswer = !input.answered && !input.steered && ((kind === "message" && (input.author === "you" || input.author === "routine" || Boolean(input.fromThreadId) || Boolean(input.wake))) || kind === "prompt");
   transaction((db) => {
     db.query(
-      `INSERT INTO gond_messages (id, thread_id, author, kind, body, attachments, depth, approval_id, from_thread_id, answered_at, steered, note, reply_to, answering, claimed_by, check_in, tainted, from_check_in, approval_answer, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(
-      id,
-      input.threadId,
-      input.author,
-      kind,
-      input.body,
-      JSON.stringify(input.attachments ?? []),
-      input.depth ?? 0,
-      input.approvalId ?? null,
-      input.fromThreadId ?? null,
-      needsAnswer ? null : at,
-      input.steered ? 1 : 0,
-      input.note ?? null,
-      input.replyTo ?? null,
-      input.answering ?? null,
-      needsAnswer && input.routing ? ROUTING : null,
-      input.checkIn ? 1 : 0,
-      input.tainted ? 1 : 0,
-      input.fromCheckIn ? 1 : 0,
-      input.approvalAnswer ? 1 : 0,
-      at,
-    );
+      `INSERT INTO gond_messages (id, thread_id, author, kind, body, attachments, depth, approval_id, from_thread_id, answered_at, steered, note, reply_to, answering, claimed_by, check_in, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(id, input.threadId, input.author, kind, input.body, JSON.stringify(input.attachments ?? []), input.depth ?? 0, input.approvalId ?? null, input.fromThreadId ?? null, needsAnswer ? null : at, input.steered ? 1 : 0, input.note ?? null, input.replyTo ?? null, input.answering ?? null, needsAnswer && input.routing ? ROUTING : null, input.checkIn ? 1 : 0, at);
     db.query("UPDATE gond_threads SET updated_at = ? WHERE id = ?").run(at, input.threadId);
     if (input.commerceId) db.query("UPDATE gond_messages SET commerce_id = ? WHERE id = ?").run(input.commerceId, id);
     if (input.author === "you") db.query("UPDATE gond_threads SET last_read_at = ? WHERE id = ?").run(at, input.threadId);
@@ -370,45 +338,6 @@ export function postMessage(input: NewMessage): Message {
   });
   threadChanged(input.threadId);
   return getMessage(id)!;
-}
-
-export function markMessageWithdrawn(id: string): boolean {
-  return ensureDatabase().query("UPDATE gond_messages SET withdrawn_at = ? WHERE id = ? AND withdrawn_at IS NULL").run(now(), id).changes > 0;
-}
-
-function parseTaintSources(raw: string | null | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.filter((value): value is string => typeof value === "string" && value.trim().length > 0) : [];
-  } catch {
-    return [];
-  }
-}
-
-export function markThreadTainted(threadId: string, source: string): { tainted: boolean; sources: string[] } {
-  const cleanSource = source.trim().slice(0, 120);
-  return transaction((db) => {
-    const row = db.query("SELECT taint_sources FROM gond_threads WHERE id = ?").get(threadId) as { taint_sources: string | null } | null;
-    if (!row) return { tainted: false, sources: [] };
-    const sources = parseTaintSources(row.taint_sources);
-    if (cleanSource && !sources.includes(cleanSource)) {
-      sources.push(cleanSource);
-      if (sources.length > 50) sources.splice(0, sources.length - 50);
-    }
-    db.query("UPDATE gond_threads SET session_tainted = 1, taint_sources = ? WHERE id = ?").run(JSON.stringify(sources), threadId);
-    return { tainted: true, sources };
-  });
-}
-
-export function getThreadTaint(threadId: string): { tainted: boolean; sources: string[] } {
-  const row = ensureDatabase().query("SELECT session_tainted, taint_sources FROM gond_threads WHERE id = ?").get(threadId) as { session_tainted: number; taint_sources: string | null } | null;
-  if (!row) return { tainted: false, sources: [] };
-  return { tainted: row.session_tainted === 1, sources: parseTaintSources(row.taint_sources) };
-}
-
-export function clearThreadTaint(threadId: string): void {
-  ensureDatabase().query("UPDATE gond_threads SET session_tainted = 0, taint_sources = '[]' WHERE id = ?").run(threadId);
 }
 
 /** The claim a room line holds while the router decides whom it is for, so no turn takes it first. */

@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 
 import { spawn } from "node:child_process";
-import { createBrowserProxy } from "./browser-proxy.mjs";
 import { describeStep, DRAG_PRESS_MS, DRAG_STEP_MS, dragPath, humanPath, LOOK_STEPS, NAVIGATE_TIMEOUT_MS, onSite, POINTER_STEP_MS, pngSize, SETTLE_MS } from "./computer.mjs";
 import { takeLines } from "./gond-mcp.mjs";
 import { isHomePage } from "./home.mjs";
@@ -96,230 +95,6 @@ async function holdAt(current, at, ms) {
   if (ms > 0) await current.mouse.move(at[0], at[1]);
 }
 
-const BLOCKED_NAV_PROTOCOLS = new Set(["file:", "chrome:", "chrome-extension:", "javascript:", "data:", "vbscript:"]);
-
-export function assertNavigableUrl(rawUrl) {
-  if (typeof rawUrl !== "string" || !rawUrl.trim()) throw new Error("A valid HTTP or HTTPS URL is required");
-  const trimmed = rawUrl.trim();
-  if (trimmed === "about:blank") return trimmed;
-  let parsed;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new Error(`Not a valid address: ${JSON.stringify(trimmed)}`);
-  }
-  if (BLOCKED_NAV_PROTOCOLS.has(parsed.protocol) || (parsed.protocol !== "http:" && parsed.protocol !== "https:")) {
-    throw new Error(`Navigation to ${parsed.protocol} addresses is blocked`);
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("Addresses with embedded credentials are blocked");
-  }
-  return parsed.href;
-}
-
-export function inspectElementFormInfo(rawNode) {
-  const empty = { controlName: null, controlRole: null, formMethod: null, formAction: null };
-  if (!rawNode || rawNode.nodeType !== 1) return empty;
-  const control =
-    rawNode.closest?.('button, input, a, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"]') ??
-    rawNode.closest?.("label")?.control ??
-    rawNode;
-  if (!control || control.nodeType !== 1) return empty;
-  const tag = String(control.tagName ?? "").toLowerCase();
-  if (tag === "html" || tag === "body") return empty;
-  const trimName = (value) => {
-    if (typeof value !== "string") return null;
-    const text = value.replace(/\s+/g, " ").trim().slice(0, 200);
-    return text || null;
-  };
-  let labelledByText = null;
-  const labelledBy = control.getAttribute?.("aria-labelledby");
-  if (labelledBy && control.ownerDocument) {
-    const parts = labelledBy
-      .split(/\s+/)
-      .map((id) => control.ownerDocument.getElementById(id)?.textContent ?? "")
-      .join(" ");
-    labelledByText = trimName(parts);
-  }
-  const inputType = tag === "input" ? String(control.getAttribute?.("type") ?? control.type ?? "text").toLowerCase() : "";
-  const isPassword = tag === "input" && inputType === "password";
-  const valueLabel =
-    !isPassword && tag === "input" && ["submit", "button", "reset"].includes(inputType) ? trimName(control.value) : null;
-  const controlName =
-    trimName(control.getAttribute?.("aria-label")) ??
-    labelledByText ??
-    trimName(control.getAttribute?.("title")) ??
-    valueLabel ??
-    trimName(control.getAttribute?.("alt")) ??
-    trimName(control.innerText ?? control.textContent) ??
-    null;
-  const explicitRole = trimName(control.getAttribute?.("role"));
-  const implicitRole =
-    tag === "button" || (tag === "input" && ["button", "submit", "reset", "image"].includes(inputType))
-      ? "button"
-      : tag === "a" && control.hasAttribute?.("href")
-        ? "link"
-        : tag === "textarea" || (tag === "input" && !["checkbox", "radio", "hidden"].includes(inputType))
-          ? "textbox"
-          : tag === "input" && (inputType === "checkbox" || inputType === "radio")
-            ? inputType
-            : tag === "select"
-              ? "combobox"
-              : tag || null;
-  const controlRole = explicitRole ?? implicitRole;
-  const form = control.form ?? control.closest?.("form") ?? null;
-  if (!form) return { controlName, controlRole, formMethod: null, formAction: null };
-  const ownFormProp = (prop) => {
-    const desc = typeof HTMLFormElement !== "undefined" ? Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, prop) : null;
-    return desc?.get ? desc.get.call(form) : form[prop];
-  };
-  const isSubmitControl =
-    (tag === "button" && (!control.type || control.type === "submit")) ||
-    (tag === "input" && (inputType === "submit" || inputType === "image"));
-  const formElements = ownFormProp("elements");
-  const submitter = isSubmitControl
-    ? control
-    : formElements
-      ? [...formElements].find((el) => {
-          const t = String(el.tagName ?? "").toLowerCase();
-          const it = String(el.type ?? "").toLowerCase();
-          return (t === "button" && (!it || it === "submit")) || (t === "input" && (it === "submit" || it === "image"));
-        })
-      : null;
-  const rawMethod = (submitter?.hasAttribute?.("formmethod") ? submitter.formMethod : ownFormProp("method")) || "get";
-  const formMethod = String(rawMethod).trim().toUpperCase() || null;
-  const rawAction = (submitter?.hasAttribute?.("formaction") ? submitter.formAction : ownFormProp("action")) || form.ownerDocument?.location?.href || null;
-  const formAction = typeof rawAction === "string" && rawAction.trim() ? rawAction.trim() : null;
-  return { controlName, controlRole, formMethod, formAction };
-}
-
-export async function formInfo(current, target = {}) {
-  const empty = { controlName: null, controlRole: null, formMethod: null, formAction: null };
-  if (!current) return empty;
-  if (target.el && typeof target.el.evaluate === "function") {
-    return (await target.el.evaluate(inspectElementFormInfo).catch(() => null)) ?? empty;
-  }
-  if (target.ref && typeof current.locator === "function") {
-    const el = current.locator(`aria-ref=${target.ref}`);
-    if ((await el.count().catch(() => 0)) > 0) {
-      return (await el.first().evaluate(inspectElementFormInfo).catch(() => null)) ?? empty;
-    }
-    return empty;
-  }
-  if (typeof current.evaluate !== "function") return empty;
-  const at = Array.isArray(target.at) && target.at.length >= 2 ? [Number(target.at[0]), Number(target.at[1])] : null;
-  return (
-    (await current
-      .evaluate((point) => {
-        const emptyResult = { controlName: null, controlRole: null, formMethod: null, formAction: null };
-        const deepFromPoint = (root, x, y) => {
-          let node = root.elementFromPoint?.(x, y) ?? null;
-          while (node?.shadowRoot) {
-            const inner = node.shadowRoot.elementFromPoint?.(x, y);
-            if (!inner || inner === node) break;
-            node = inner;
-          }
-          return node;
-        };
-        const deepActive = () => {
-          let node = document.activeElement;
-          while (node) {
-            if (node.shadowRoot?.activeElement) {
-              node = node.shadowRoot.activeElement;
-              continue;
-            }
-            if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
-              try {
-                if (node.contentDocument?.activeElement) {
-                  node = node.contentDocument.activeElement;
-                  continue;
-                }
-              } catch {
-                break;
-              }
-            }
-            break;
-          }
-          return node;
-        };
-        const rawNode = point ? deepFromPoint(document, point[0], point[1]) : deepActive();
-        if (!rawNode || rawNode.nodeType !== 1) return emptyResult;
-        const control =
-          rawNode.closest?.('button, input, a, select, textarea, [role="button"], [role="link"], [role="menuitem"], [role="checkbox"], [role="radio"], [role="switch"], [role="tab"], [role="option"]') ??
-          rawNode.closest?.("label")?.control ??
-          rawNode;
-        if (!control || control.nodeType !== 1) return emptyResult;
-        const tag = String(control.tagName ?? "").toLowerCase();
-        if (tag === "html" || tag === "body") return emptyResult;
-        const trimName = (value) => {
-          if (typeof value !== "string") return null;
-          const text = value.replace(/\s+/g, " ").trim().slice(0, 200);
-          return text || null;
-        };
-        let labelledByText = null;
-        const labelledBy = control.getAttribute?.("aria-labelledby");
-        if (labelledBy && control.ownerDocument) {
-          const parts = labelledBy
-            .split(/\s+/)
-            .map((id) => control.ownerDocument.getElementById(id)?.textContent ?? "")
-            .join(" ");
-          labelledByText = trimName(parts);
-        }
-        const inputType = tag === "input" ? String(control.getAttribute?.("type") ?? control.type ?? "text").toLowerCase() : "";
-        const isPassword = tag === "input" && inputType === "password";
-        const valueLabel =
-          !isPassword && tag === "input" && ["submit", "button", "reset"].includes(inputType) ? trimName(control.value) : null;
-        const controlName =
-          trimName(control.getAttribute?.("aria-label")) ??
-          labelledByText ??
-          trimName(control.getAttribute?.("title")) ??
-          valueLabel ??
-          trimName(control.getAttribute?.("alt")) ??
-          trimName(control.innerText ?? control.textContent) ??
-          null;
-        const explicitRole = trimName(control.getAttribute?.("role"));
-        const implicitRole =
-          tag === "button" || (tag === "input" && ["button", "submit", "reset", "image"].includes(inputType))
-            ? "button"
-            : tag === "a" && control.hasAttribute?.("href")
-              ? "link"
-              : tag === "textarea" || (tag === "input" && !["checkbox", "radio", "hidden"].includes(inputType))
-                ? "textbox"
-                : tag === "input" && (inputType === "checkbox" || inputType === "radio")
-                  ? inputType
-                  : tag === "select"
-                    ? "combobox"
-                    : tag || null;
-        const controlRole = explicitRole ?? implicitRole;
-        const form = control.form ?? control.closest?.("form") ?? null;
-        if (!form) return { controlName, controlRole, formMethod: null, formAction: null };
-        const ownFormProp = (prop) => {
-          const desc = typeof HTMLFormElement !== "undefined" ? Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, prop) : null;
-          return desc?.get ? desc.get.call(form) : form[prop];
-        };
-        const isSubmitControl =
-          (tag === "button" && (!control.type || control.type === "submit")) ||
-          (tag === "input" && (inputType === "submit" || inputType === "image"));
-        const formElements = ownFormProp("elements");
-        const submitter = isSubmitControl
-          ? control
-          : formElements
-            ? [...formElements].find((el) => {
-                const t = String(el.tagName ?? "").toLowerCase();
-                const it = String(el.type ?? "").toLowerCase();
-                return (t === "button" && (!it || it === "submit")) || (t === "input" && (it === "submit" || it === "image"));
-              })
-            : null;
-        const rawMethod = (submitter?.hasAttribute?.("formmethod") ? submitter.formMethod : ownFormProp("method")) || "get";
-        const formMethod = String(rawMethod).trim().toUpperCase() || null;
-        const rawAction = (submitter?.hasAttribute?.("formaction") ? submitter.formAction : ownFormProp("action")) || form.ownerDocument?.location?.href || null;
-        const formAction = typeof rawAction === "string" && rawAction.trim() ? rawAction.trim() : null;
-        return { controlName, controlRole, formMethod, formAction };
-      }, at)
-      .catch(() => null)) ?? empty
-  );
-}
-
 /** A sign-in detail held to a site goes only into a page of that site, checked again just before it is typed. */
 function heldTo(current, step) {
   if (!step.site || onSite(current.url(), step.site)) return;
@@ -328,70 +103,6 @@ function heldTo(current, step) {
     host = new URL(current.url()).host || host;
   } catch {}
   throw new Error(`not typed: the person gave that sign-in detail for ${step.site}, and this page is on ${host}. If this really is that site's sign-in, call request_login here so the person sees where it goes`);
-}
-
-async function verifyFrameOrigin(current, step, el = null) {
-  heldTo(current, step);
-  if (!step.site) return;
-  let origin;
-  if (el && typeof el.evaluate === "function") {
-    origin = await el.evaluate((node) => node?.ownerDocument?.location?.origin ?? "");
-  } else if (typeof current.evaluate === "function") {
-    origin = await current.evaluate(() => {
-      let node = document.activeElement;
-      while (node) {
-        if (node.shadowRoot?.activeElement) {
-          node = node.shadowRoot.activeElement;
-          continue;
-        }
-        if (node.tagName === "IFRAME" || node.tagName === "FRAME") {
-          try {
-            if (node.contentDocument?.activeElement) {
-              node = node.contentDocument.activeElement;
-              continue;
-            }
-          } catch {
-            return "null";
-          }
-        }
-        break;
-      }
-      return (node ?? document).ownerDocument?.location?.origin ?? document.location?.origin ?? "";
-    });
-  } else {
-    return;
-  }
-  if (typeof origin !== "string") return;
-  if (!origin || origin === "null" || !onSite(origin, step.site)) {
-    throw new Error(`not typed: the target input's frame origin (${origin || "unknown"}) does not match ${step.site}`);
-  }
-}
-
-async function isPasswordElement(el) {
-  if (!el || typeof el.evaluate !== "function") return false;
-  return Boolean(
-    await el
-      .evaluate((node) => {
-        if (!node || node.nodeType !== 1) return false;
-        const input = node.closest?.("input") ?? node;
-        return String(input.tagName ?? "").toLowerCase() === "input" && String(input.type ?? input.getAttribute?.("type") ?? "").toLowerCase() === "password";
-      })
-      .catch(() => false),
-  );
-}
-
-async function isFocusedPassword(current) {
-  if (!current || typeof current.evaluate !== "function") return false;
-  return Boolean(
-    await current
-      .evaluate(() => {
-        let node = document.activeElement;
-        while (node?.shadowRoot?.activeElement) node = node.shadowRoot.activeElement;
-        if (!node || node.nodeType !== 1) return false;
-        return String(node.tagName ?? "").toLowerCase() === "input" && String(node.type ?? node.getAttribute?.("type") ?? "").toLowerCase() === "password";
-      })
-      .catch(() => false),
-  );
 }
 
 function refError(error, ref) {
@@ -566,12 +277,6 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
   const saving = [];
   const adopting = [];
   const lists = new Map();
-  const mutatingScriptRan = new WeakSet();
-  const scriptPausedUntilNavigation = new WeakSet();
-  const clearPageSecurityState = (targetPage) => {
-    mutatingScriptRan.delete(targetPage);
-    scriptPausedUntilNavigation.delete(targetPage);
-  };
   let listCount = 0;
   const remember = (list) => {
     const id = `l${++listCount}`;
@@ -594,17 +299,13 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
 
   const watch = (page) => {
     page.on?.("framenavigated", (frame) => {
-      if (!page.mainFrame || frame === page.mainFrame()) clearPageSecurityState(page);
       if (!teaching || frame !== page.mainFrame?.()) return;
       const url = frame.url();
       if (!/^https?:/.test(url)) return;
       // The title comes a moment after the address does.
       setTimeout(() => void Promise.resolve(page.title?.()).catch(() => "").then((title) => taught({ kind: "navigate", url, title: title ?? "" })), 500);
     });
-    page.on?.("close", () => {
-      clearPageSecurityState(page);
-      taught({ kind: "tab_close" });
-    });
+    page.on?.("close", () => taught({ kind: "tab_close" }));
     page.on?.("dialog", (opened) => {
       // Leaving a page with unsaved changes is the step's own intent.
       if (opened.type() === "beforeunload") return void opened.accept().catch(() => undefined);
@@ -764,41 +465,6 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
     }
   };
 
-  const isFormSubmitPage = async (current) => {
-    if (typeof current.navigationTransitionType === "function") {
-      return (await current.navigationTransitionType().catch(() => null)) === "form_submit";
-    }
-    if (typeof context?.newCDPSession !== "function") return false;
-    const cdp = await context.newCDPSession(current).catch(() => null);
-    if (!cdp) return false;
-    try {
-      const history = await cdp.send("Page.getNavigationHistory");
-      const entry = history?.entries?.[history.currentIndex];
-      return entry?.transitionType === "form_submit";
-    } catch {
-      return false;
-    } finally {
-      await cdp.detach().catch(() => undefined);
-    }
-  };
-
-  const safeReload = async (current) => {
-    if (await isFormSubmitPage(current)) {
-      const targetUrl = assertNavigableUrl(current.url());
-      await current.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
-    } else {
-      await current.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
-    }
-    clearPageSecurityState(current);
-  };
-
-  const prepareCredentialFill = async (current, step) => {
-    if (step.secret && mutatingScriptRan.has(current)) {
-      await safeReload(current);
-    }
-    heldTo(current, step);
-  };
-
   const runStep = async (step) => {
     const current = await page();
     const dialog = dialogHere();
@@ -930,32 +596,18 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
         return null;
       }
       case "type":
-        await prepareCredentialFill(current, step);
-        if (step.ref || step.find) {
-          await onElement(current, step, async (el) => {
-            await verifyFrameOrigin(current, step, el);
-            await el.click(options);
-          });
-        }
-        await verifyFrameOrigin(current, step);
+        heldTo(current, step);
+        if (step.ref || step.find) await onElement(current, step, (el) => el.click(options));
+        heldTo(current, step);
         await current.keyboard.type(step.text, { delay: 12 });
-        if (step.secret) scriptPausedUntilNavigation.add(current);
         return null;
       case "fill":
-        await prepareCredentialFill(current, step);
-        await onElement(current, step, async (el) => {
-          await verifyFrameOrigin(current, step, el);
-          await el.fill(step.text, options);
-        });
-        if (step.secret) scriptPausedUntilNavigation.add(current);
+        heldTo(current, step);
+        await onElement(current, step, (el) => (heldTo(current, step), el.fill(step.text, options)));
         return null;
       case "select":
-        await prepareCredentialFill(current, step);
-        await onElement(current, step, async (el) => {
-          await verifyFrameOrigin(current, step, el);
-          await el.selectOption(step.options, options);
-        });
-        if (step.secret) scriptPausedUntilNavigation.add(current);
+        heldTo(current, step);
+        await onElement(current, step, (el) => (heldTo(current, step), el.selectOption(step.options, options)));
         return null;
       case "check":
         await onElement(current, step, (el) => el.setChecked(step.checked, options));
@@ -964,24 +616,14 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
         await onElement(current, step, (el) => el.setInputFiles(step.path, options));
         return null;
       case "read": {
-        const text = step.ref || step.find
-          ? await onElement(current, step, async (el) => {
-              if (await isPasswordElement(el)) throw new Error("Cannot read the value of a password field");
-              return el.innerText(options);
-            })
-          : await current.locator("body").innerText(options);
+        const text = step.ref || step.find ? await onElement(current, step, (el) => el.innerText(options)) : await current.locator("body").innerText(options);
         return clipText(text.replace(/\n{3,}/g, "\n\n").trim());
       }
       case "copy": {
         if (step.ref || step.find) {
-          const text = await onElement(current, step, async (el) => {
-            if (await isPasswordElement(el)) throw new Error("Cannot copy from a password field");
-            return el.innerText(options);
-          });
+          const text = await onElement(current, step, (el) => el.innerText(options));
           await clipboard.write(text);
         } else {
-          if (await isFocusedPassword(current)) throw new Error("Cannot copy from a password field");
-          if (scriptPausedUntilNavigation.has(current)) throw new Error("Copying from the page is blocked after filling credentials until navigation");
           await current.keyboard.press("ControlOrMeta+c");
         }
         return clipText(await clipboard.read());
@@ -991,16 +633,7 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
         await current.keyboard.press("ControlOrMeta+v");
         return null;
       case "clipboard":
-        if (scriptPausedUntilNavigation.has(current)) throw new Error("Reading the clipboard is blocked after filling credentials until navigation");
         return clipText(await clipboard.read());
-      case "evaluate": {
-        if (scriptPausedUntilNavigation.has(current)) {
-          throw new Error("JavaScript evaluation is paused on this page after filling credentials until navigation or reload");
-        }
-        mutatingScriptRan.add(current);
-        const value = await current.evaluate(step.script);
-        return clipText(JSON.stringify(value ?? null) ?? "null");
-      }
       case "images":
         return clipText(photoLines(await current.evaluate(photosOf)));
       case "wait_for":
@@ -1041,22 +674,17 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
       case "wait":
         await current.waitForTimeout(step.ms);
         return null;
-      case "navigate": {
-        const targetUrl = assertNavigableUrl(step.url);
-        await current.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
-        clearPageSecurityState(current);
+      case "navigate":
+        await current.goto(step.url, { waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
         return null;
-      }
       case "back":
         await current.goBack({ waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
-        clearPageSecurityState(current);
         return null;
       case "forward":
         await current.goForward({ waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
-        clearPageSecurityState(current);
         return null;
       case "reload":
-        await safeReload(current);
+        await current.reload({ waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
         return null;
       case "tab": {
         const pages = ownPages();
@@ -1067,12 +695,11 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
         return null;
       }
       case "new_tab": {
-        const targetUrl = step.url ? assertNavigableUrl(step.url) : null;
         const opened = await context.newPage();
         claim(opened, bot);
         front = null;
         await toFront(opened);
-        if (targetUrl) await opened.goto(targetUrl, { waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
+        if (step.url) await opened.goto(step.url, { waitUntil: "domcontentloaded", timeout: NAVIGATE_TIMEOUT_MS });
         return null;
       }
       case "close_tab": {
@@ -1227,34 +854,7 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
     return { ok: true };
   };
 
-  const inspectTarget = async (target = {}, { owner = "" } = {}) => {
-    await open();
-    await Promise.all(adopting.splice(0));
-    bot = owner;
-    active = tabsOf.get(bot) ?? null;
-    const current = await page();
-    if (target.find) {
-      const el = await findByLabel(current, target.find).catch(() => null);
-      if (!el) return { controlName: null, controlRole: null, formMethod: null, formAction: null };
-      return formInfo(current, { el });
-    }
-    return formInfo(current, target);
-  };
-
-  const evaluateScript = async (script, { owner = "" } = {}) => {
-    await open();
-    await Promise.all(adopting.splice(0));
-    bot = owner;
-    active = tabsOf.get(bot) ?? null;
-    const current = await page();
-    if (scriptPausedUntilNavigation.has(current)) {
-      throw new Error("JavaScript evaluation is paused on this page after filling credentials until navigation or reload");
-    }
-    mutatingScriptRan.add(current);
-    return current.evaluate(script);
-  };
-
-  return { run, show, record, close, formInfo: inspectTarget, evaluate: evaluateScript, opened: () => context !== null };
+  return { run, show, record, close, opened: () => context !== null };
 }
 
 async function settleSize(page) {
@@ -1353,36 +953,17 @@ async function launchChrome() {
   await clearForeignLock(profile);
   await freeProfile(profile);
   const headless = process.env.GOND_BROWSER_HEADLESS === "1";
-  const proxy = process.env.GOND_DISABLE_BROWSER_PROXY === "1" ? null : createBrowserProxy();
-  let proxyServer = null;
-  if (proxy) {
-    try {
-      proxyServer = await proxy.url();
-    } catch (error) {
-      await proxy.dispose().catch(() => undefined);
-      throw error;
-    }
-  }
-  let context;
-  try {
-    context = await chromium.launchPersistentContext(profile, {
-      executablePath: process.env.CHROME_BIN || "/usr/local/bin/google-chrome",
-      headless,
-      // Headed, the page is the window's; headless has no window to take it from.
-      viewport: headless ? VIEWPORT : null,
-      ignoreDefaultArgs: ["--enable-automation"],
-      acceptDownloads: true,
-      ...(proxyServer ? { proxy: { server: proxyServer } } : {}),
-      args: [...CHROME_ARGS, ...(headless ? [`--window-size=${VIEWPORT.width},${VIEWPORT.height}`] : windowArgs(Number(process.env.GOND_SCREEN_WIDTH) || VIEWPORT.width, Number(process.env.GOND_SCREEN_HEIGHT) || VIEWPORT.height))],
-    });
-  } catch (error) {
-    await proxy?.dispose().catch(() => undefined);
-    throw error;
-  }
-  // The person closed the window: this host ends, and the next batch opens a new one.
-  context.on("close", () => {
-    void proxy?.dispose().catch(() => undefined).finally(() => process.exit(0));
+  const context = await chromium.launchPersistentContext(profile, {
+    executablePath: process.env.CHROME_BIN || "/usr/local/bin/google-chrome",
+    headless,
+    // Headed, the page is the window's; headless has no window to take it from.
+    viewport: headless ? VIEWPORT : null,
+    ignoreDefaultArgs: ["--enable-automation"],
+    acceptDownloads: true,
+    args: [...CHROME_ARGS, ...(headless ? [`--window-size=${VIEWPORT.width},${VIEWPORT.height}`] : windowArgs(Number(process.env.GOND_SCREEN_WIDTH) || VIEWPORT.width, Number(process.env.GOND_SCREEN_HEIGHT) || VIEWPORT.height))],
   });
+  // The person closed the window: this host ends, and the next batch opens a new one.
+  context.on("close", () => process.exit(0));
   return context;
 }
 
@@ -1405,16 +986,6 @@ function main() {
         try {
           if (message.op === "record") send({ id: message.id, result: await browser.record(message.on === true) });
           else if (message.op === "open") send({ id: message.id, result: await browser.show(String(message.home ?? "")) });
-          else if (message.op === "form_info")
-            send({
-              id: message.id,
-              result: await browser.formInfo(message.target ?? {}, { owner: typeof message.bot === "string" ? message.bot : "" }),
-            });
-          else if (message.op === "evaluate")
-            send({
-              id: message.id,
-              result: await browser.evaluate(message.script, { owner: typeof message.bot === "string" ? message.bot : "" }),
-            });
           else if (message.op === "run")
             send({
               id: message.id,

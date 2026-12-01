@@ -1,4 +1,4 @@
-import type { Routine, RoutineInput, RoutineMode, RoutineTrigger } from "@gond/shared";
+import type { Routine, RoutineInput, RoutineTrigger } from "@gond/shared";
 import { Cron } from "croner";
 import { ensureDatabase } from "../db/init.ts";
 import { settingsChanged } from "../events.ts";
@@ -18,8 +18,6 @@ type Row = {
   skill_id: string | null;
   event: string | null;
   event_id: string | null;
-  owner_approved: number;
-  mode: string;
   last_run_at: string | null;
   next_run_at: string | null;
   created_at: string;
@@ -35,10 +33,6 @@ function eventOf(raw: string | null): RoutineTrigger | null {
   }
 }
 
-function toMode(value: string | null | undefined): RoutineMode {
-  return value === "act" ? "act" : "observer";
-}
-
 function toRoutine(row: Row): Routine {
   return {
     id: row.id,
@@ -52,8 +46,6 @@ function toRoutine(row: Row): Routine {
     once: row.once === 1,
     trigger: eventOf(row.event),
     skillId: row.skill_id,
-    ownerApproved: row.owner_approved === 1,
-    mode: toMode(row.mode),
     lastRunAt: row.last_run_at,
     nextRunAt: row.next_run_at,
     createdAt: row.created_at,
@@ -91,69 +83,25 @@ function nextRunAt(routine: { enabled: boolean; cron: string; timezone: string; 
   return routine.enabled && !routine.trigger ? (nextRun(routine.cron, routine.timezone)?.toISOString() ?? null) : null;
 }
 
-export function createRoutine(
-  botId: string,
-  input: Omit<RoutineInput, "skillId" | "watch"> & {
-    skillId?: string | null;
-    watch?: boolean;
-    once?: boolean;
-    trigger?: RoutineTrigger | null;
-    ownerApproved?: boolean;
-    mode?: RoutineMode;
-  },
-): Routine {
+export function createRoutine(botId: string, input: Omit<RoutineInput, "skillId" | "watch"> & { skillId?: string | null; watch?: boolean; once?: boolean; trigger?: RoutineTrigger | null }): Routine {
   const id = newId("r");
   const at = now();
   const trigger = input.trigger ?? null;
   const cron = trigger ? "" : input.cron;
-  const ownerApproved = input.ownerApproved === true ? 1 : 0;
-  const mode = toMode(input.mode);
   ensureDatabase()
-    .query(
-      "INSERT INTO gond_routines (id, bot_id, name, cron, timezone, prompt, enabled, watch, once, skill_id, event, owner_approved, mode, next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .run(
-      id,
-      botId,
-      input.name,
-      cron,
-      input.timezone,
-      input.prompt,
-      input.enabled ? 1 : 0,
-      input.watch ? 1 : 0,
-      input.once && !trigger ? 1 : 0,
-      input.skillId ?? null,
-      trigger ? JSON.stringify(trigger) : null,
-      ownerApproved,
-      mode,
-      nextRunAt({ ...input, cron, trigger }),
-      at,
-      at,
-    );
+    .query("INSERT INTO gond_routines (id, bot_id, name, cron, timezone, prompt, enabled, watch, once, skill_id, event, next_run_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .run(id, botId, input.name, cron, input.timezone, input.prompt, input.enabled ? 1 : 0, input.watch ? 1 : 0, input.once && !trigger ? 1 : 0, input.skillId ?? null, trigger ? JSON.stringify(trigger) : null, nextRunAt({ ...input, cron, trigger }), at, at);
   settingsChanged(botOwner(botId));
   return getRoutine(id)!;
 }
 
-export function updateRoutine(id: string, patch: Partial<RoutineInput> & { ownerApproved?: boolean; mode?: RoutineMode }): Routine | null {
+export function updateRoutine(id: string, patch: Partial<RoutineInput>): Routine | null {
   const current = getRoutine(id);
   if (!current) return null;
   const next = { ...current, ...patch };
   ensureDatabase()
-    .query("UPDATE gond_routines SET name = ?, cron = ?, timezone = ?, prompt = ?, enabled = ?, watch = ?, skill_id = ?, owner_approved = ?, mode = ?, next_run_at = ?, updated_at = ? WHERE id = ?")
-    .run(
-      next.name,
-      next.cron,
-      next.timezone,
-      next.prompt,
-      next.enabled ? 1 : 0,
-      next.watch ? 1 : 0,
-      next.skillId ?? null,
-      next.ownerApproved ? 1 : 0,
-      toMode(next.mode),
-      nextRunAt(next),
-      now(),
-      id,
-    );
+    .query("UPDATE gond_routines SET name = ?, cron = ?, timezone = ?, prompt = ?, enabled = ?, watch = ?, skill_id = ?, next_run_at = ?, updated_at = ? WHERE id = ?")
+    .run(next.name, next.cron, next.timezone, next.prompt, next.enabled ? 1 : 0, next.watch ? 1 : 0, next.skillId ?? null, nextRunAt(next), now(), id);
   settingsChanged(routineOwner(id));
   return getRoutine(id);
 }

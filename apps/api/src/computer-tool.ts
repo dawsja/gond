@@ -1,8 +1,7 @@
-import { BROWSER_ONLY_STEPS, fromNativeAction, isCardField, LOOK_STEPS, MAX_SCREEN_STEPS, SCREEN_STEP_TYPES, wrapUntrusted, type Bot, type DesktopDriver, type Message, type ScreenStepType, type ScreenTarget, type Thread } from "@gond/shared";
-import { askApproval, expiredText, requestApproval, runApprovedAction, setAsideText, type Decision } from "./approvals.ts";
+import { BROWSER_ONLY_STEPS, fromNativeAction, isCardField, LOOK_STEPS, MAX_SCREEN_STEPS, SCREEN_STEP_TYPES, type Bot, type DesktopDriver, type Message, type ScreenStepType, type ScreenTarget, type Thread } from "@gond/shared";
+import { askApproval, expiredText, requestApproval, setAsideText, type Decision } from "./approvals.ts";
 import { BoxError, desktopControl, personHasControl, readBoxFileBytes, screenBatch, type BoxConfig, type ScreenBatch, type ScreenResult, type ScreenStep, type ScreenView } from "./box.ts";
 import { getBot } from "./data/bots.ts";
-import { getSecuritySettings } from "./data/security.ts";
 import { storeAttachment, postMessage } from "./data/threads.ts";
 import { cardNumberForms, hideSecrets, readLogin, readSecret } from "./data/secrets.ts";
 import { emitDesktop, markDriving, tookControl, untilHandedBack, waitForScreen } from "./desktop.ts";
@@ -14,8 +13,6 @@ import { sendPush } from "./push.ts";
 import { cardFieldValue, quoteSchema, shoppingPrice } from "@gond/shared";
 import { activeCheckout, approvedCard, checkoutRecord, claimSubmission, liveItemsMatch, liveTotalMatches, prepareCheckout, shoppingCardValues, unknownSubmission } from "./data/shopping.ts";
 import { shoppingPreviewOnly } from "./config.ts";
-import { markTurnTaint } from "./taint.ts";
-import type { TurnOriginKind } from "./trust.ts";
 
 const DISPLAY = { width: 1024, height: 640 };
 const MAX_ACTIONS = 300;
@@ -292,95 +289,7 @@ type Context = {
   message?: Pick<Message, "depth">;
   signal?: AbortSignal;
   imageResults?: boolean;
-  origin?: TurnOriginKind;
-  routineId?: string | null;
 };
-
-const BROWSER_COMMIT_TYPES = new Set(["upload", "submit", "click", "fill", "type", "select"]);
-
-function isBrowserCommitStep(step: ScreenStep): boolean {
-  const type = String(step.type);
-  if (type === "upload" || type === "submit") return true;
-  if ((type === "key" || type === "press") && /^(?:enter|return)$/i.test(String(step.key ?? ""))) return true;
-  if (type === "click") return true;
-  return false;
-}
-
-function isUnidentifiedCoordinateClick(step: ScreenStep): boolean {
-  if (step.type !== "click") return false;
-  const hasRef = typeof step.ref === "string" && step.ref.trim().length > 0;
-  const hasLabel = typeof step.label === "string" && step.label.trim().length > 0;
-  return !hasRef && !hasLabel && step.x !== undefined && step.y !== undefined;
-}
-
-type BrowserControlMeta = {
-  controlName: string | null;
-  controlRole: string | null;
-  formMethod: string | null;
-  formAction: string | null;
-};
-
-function controlMetaFromSnapshot(step: ScreenStep, elementsText: string): BrowserControlMeta {
-  const ref = typeof step.ref === "string" ? step.ref.trim() : "";
-  const label = typeof step.label === "string" ? step.label.trim() : "";
-  let controlName: string | null = label || null;
-  let controlRole: string | null = typeof step.role === "string" && step.role.trim() ? step.role.trim() : null;
-  if (ref && elementsText) {
-    const line = elementsText.split("\n").find((entry) => entry.trim().startsWith(`${ref} `));
-    if (line) {
-      const parsed = /^\S+\s+(\S+)\s+"([^"]*)"/.exec(line.trim());
-      if (parsed) {
-        controlRole = parsed[1] ?? controlRole;
-        controlName = parsed[2] ?? controlName;
-      }
-    }
-  }
-  const stepType = String(step.type);
-  const formMethod =
-    stepType === "submit" || stepType === "upload"
-      ? "POST"
-      : controlName && /\b(submit|send|post|publish|delete|remove|confirm|order|pay|book|buy|save|upload)\b/i.test(controlName)
-        ? "POST"
-        : null;
-  return { controlName, controlRole, formMethod, formAction: null };
-}
-
-async function queryBoxFormInfo(
-  box: BoxConfig,
-  botId: string,
-  step: ScreenStep,
-  signal?: AbortSignal,
-): Promise<BrowserControlMeta | null> {
-  const target: Record<string, unknown> = {};
-  if (typeof step.ref === "string" && step.ref.trim()) target.ref = step.ref.trim();
-  if (typeof step.label === "string" && step.label.trim()) target.label = step.label.trim();
-  if (typeof step.role === "string" && step.role.trim()) target.role = step.role.trim();
-  if (!Object.keys(target).length) return null;
-  try {
-    const res = await fetch(`${box.url}/browser/form-info`, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${box.token}`,
-        "Content-Type": "application/json",
-        ...(box.user ? { "X-Gond-User": box.user } : {}),
-      },
-      body: JSON.stringify({ bot: botId, target }),
-      redirect: "error",
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(2_000)]) : AbortSignal.timeout(2_000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!data || typeof data !== "object") return null;
-    return {
-      controlName: typeof data.controlName === "string" ? data.controlName : null,
-      controlRole: typeof data.controlRole === "string" ? data.controlRole : null,
-      formMethod: typeof data.formMethod === "string" ? data.formMethod : null,
-      formAction: typeof data.formAction === "string" ? data.formAction : null,
-    };
-  } catch {
-    return null;
-  }
-}
 
 /**
  * The bot's two hands on its owner's screen, the same on every engine: the
@@ -436,16 +345,12 @@ export function computerTool(context: Context): { computer: DriverTool; browser:
       lastUrl = result.url;
       notePage(bot.id, result.url);
     }
-    if (target === "browser") {
-      markTurnTaint(context.signal, "browser", thread.id);
-    }
     return result;
   };
 
   const answer = (result: ScreenResult, steps: number, view?: ScreenView): ToolPart[] | string => {
     // What this conversation holds (a card, a sign-in) never comes back as text, whatever the page shows in its fields.
-    const redacted = createRedactor([...heldIn(thread.id), ...shoppingCardValues()].flatMap((value) => [value, ...cardNumberForms(value).slice(1)]), Infinity, { short: 3 })(screenSummary(result, steps));
-    const text = result.target === "browser" ? wrapUntrusted("browser", redacted) : redacted;
+    const text = createRedactor([...heldIn(thread.id), ...shoppingCardValues()].flatMap((value) => [value, ...cardNumberForms(value).slice(1)]), Infinity, { short: 3 })(screenSummary(result, steps));
     const checkout = activeCheckout(bot.id, bot.userId!);
     if (checkout && ["approved", "submitting", "unknown"].includes(checkout.state)) return text;
     if (result.image) return [{ type: "text", text }, { type: "image", data: result.image, mimeType: result.mime ?? "image/png" }];
@@ -455,7 +360,7 @@ export function computerTool(context: Context): { computer: DriverTool; browser:
   const mayUseInput = async (target: ScreenTarget): Promise<string | null> => {
     if (asked === null) {
       const summary = target === "browser" ? `Use the computer (the browser on ${bot.name}'s screen)` : `Use the computer (the mouse and keyboard on ${bot.name}'s screen)`;
-      const answer = await askApproval({ bot, threadId: thread.id, tool: "computer", input: { target }, summary, signal: context.signal, origin: context.origin, routineId: context.routineId });
+      const answer = await askApproval({ bot, threadId: thread.id, tool: "computer", input: { target }, summary, signal: context.signal });
       // Set aside isn't a no for the rest of the reply: the next batch asks again.
       if (answer.aside) return setAsideText("to use the computer");
       asked = answer.decision;
@@ -641,77 +546,7 @@ export function computerTool(context: Context): { computer: DriverTool; browser:
       const { steps } = parsed;
       actions += steps.length;
       if (actions > MAX_ACTIONS) return TOO_MANY_TEXT;
-      const approvedCheckoutFill =
-        target === "browser" &&
-        checkout?.state === "approved" &&
-        steps.every((step) => LOOK_STEPS.includes(step.type) || step.secret === true);
-
-      let commitApprovalId: string | undefined;
-      let checkedCommit = false;
-      if (target === "browser" && !approvedCheckoutFill) {
-        const settings = getSecuritySettings(bot.userId);
-        if (settings.strictness !== "off") {
-          if (steps.some(isUnidentifiedCoordinateClick)) {
-            return "NOT run: coordinate-only browser clicks cannot be verified. Use an element ref or visible label instead.";
-          }
-          const commitSteps = steps.filter(
-            (step) => isBrowserCommitStep(step) || (settings.strictness === "strict" && BROWSER_COMMIT_TYPES.has(String(step.type))),
-          );
-          if (commitSteps.length > 0) {
-            checkedCommit = true;
-            const liveBefore = await send("browser", [{ type: "read" }], "text").catch(() => null);
-            const liveUrlBefore = liveBefore?.url ?? lastUrl;
-            const elementsText = liveBefore?.elements?.text ?? "";
-            const described = await Promise.all(
-              commitSteps.map(async (step) => {
-                const liveInfo = await queryBoxFormInfo(box, bot.id, step, context.signal);
-                const meta = liveInfo ?? controlMetaFromSnapshot(step, elementsText);
-                return {
-                  type: step.type,
-                  ...(typeof step.ref === "string" ? { ref: step.ref } : {}),
-                  ...(typeof step.label === "string" ? { label: step.label } : {}),
-                  ...(typeof step.key === "string" ? { key: step.key } : {}),
-                  ...(step.secret ? { secret: true } : {}),
-                  ...(meta.controlName ? { controlName: meta.controlName } : {}),
-                  ...(meta.controlRole ? { controlRole: meta.controlRole } : {}),
-                  ...(meta.formMethod ? { formMethod: meta.formMethod } : {}),
-                  ...(meta.formAction ? { formAction: meta.formAction } : {}),
-                };
-              }),
-            );
-            const commitCheck = await askApproval({
-              bot,
-              threadId: thread.id,
-              tool: "browser",
-              input: {
-                url: liveUrlBefore,
-                actions: described,
-                formCommit: commitSteps.some(isBrowserCommitStep) || described.some((item) => item.formMethod === "POST"),
-              },
-              summary: `Run browser action on ${hostOf(liveUrlBefore) ?? "the open page"}`,
-              signal: context.signal,
-              origin: context.origin,
-              routineId: context.routineId,
-              forceCheck: true,
-            });
-            if (commitCheck.aside) return setAsideText("for the browser action");
-            if (commitCheck.decision === "expired") return expiredText("for the browser action");
-            if (commitCheck.decision !== "allow" && commitCheck.decision !== "always") {
-              return commitCheck.blocked
-                ? `NOT run: ${commitCheck.reason ?? "blocked by security check"}.`
-                : "NOT run: the person denied this browser action.";
-            }
-            const liveAfter = liveUrlBefore ? await send("browser", [{ type: "read" }], "text").catch(() => null) : null;
-            const liveUrlAfter = liveAfter?.url ?? lastUrl;
-            if (liveUrlBefore && liveUrlAfter && liveUrlBefore !== liveUrlAfter) {
-              return "NOT run: the browser page changed while waiting for approval. Read the current page first.";
-            }
-            if (markDriving(thread.userId, { botId: bot.id, threadId: thread.id })) void emitDesktop(thread.userId);
-            commitApprovalId = commitCheck.approvalId;
-          }
-        }
-      }
-      if (usesInput(steps) && !approvedCheckoutFill && !checkedCommit) {
+      if (usesInput(steps)) {
         const refused = await mayUseInput(target);
         if (refused) return refused;
       }
@@ -722,11 +557,7 @@ export function computerTool(context: Context): { computer: DriverTool; browser:
       try {
         // A screenshot the person will see is shared without the refs' labels.
         const since = target === "browser" && raw.full_list !== true && lastList ? lastList : undefined;
-        const ran = await runApprovedAction(commitApprovalId, () =>
-          send(target, steps, view, zoom, { ...(since ? { since } : {}), ...(caption ? { marks: false } : {}) }),
-        );
-        if (!ran.ok) return ran.message;
-        const result = ran.value;
+        const result = await send(target, steps, view, zoom, { ...(since ? { since } : {}), ...(caption ? { marks: false } : {}) });
         if (target === "browser" && result.elements?.id) lastList = result.elements.id;
         const shown = answer(usesInput(steps) ? sent(result) : result, steps.length, view);
         if (!caption) return shown;
@@ -766,11 +597,11 @@ export function computerTool(context: Context): { computer: DriverTool; browser:
       try {
         const checkout = checkoutRecord(id, bot.userId!);
         if (checkout.botId !== bot.id || checkout.threadId !== thread.id || !checkout.quote) return "Use the checkout in this conversation.";
-        if (checkout.state !== "approved") claimSubmission(id, bot.userId!, Number(raw.revision));
         const observed = await send("browser", [{ type: "read" }], "text");
         const text = screenSummary(observed, 1).replaceAll(",", "");
         if (observed.error || observed.url !== checkout.quote.url || !liveTotalMatches(text, checkout.quote.total) || !liveItemsMatch(text, checkout)) return "The live checkout no longer matches the approved quote. Recheck every line item and call prepare_checkout for fresh approval.";
-        if (markDriving(thread.userId, { botId: bot.id, threadId: thread.id })) void emitDesktop(thread.userId);
+        const refused = await mayUseInput("browser");
+        if (refused) return refused;
         claimSubmission(id, bot.userId!, Number(raw.revision)); claimed = true;
         const result = await send("browser", [{ type: "click", label: checkout.quote.submitLabel, role: "button" }], "text");
         unknownSubmission(id, bot.userId!);

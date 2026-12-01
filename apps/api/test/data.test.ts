@@ -253,87 +253,76 @@ describe("data", () => {
 
   test("an approval reads the bot's level now, not as the turn started", async () => {
     const { listBots, updateBot } = await import("../src/data/bots.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
     const { listMessages } = await import("../src/data/threads.ts");
     const { requestApproval } = await import("../src/approvals.ts");
     const stale = listBots()[0]!;
     const before = listMessages(stale.threadId).length;
-    updateSecuritySettings(stale.userId, { strictness: "off" });
-    try {
-      updateBot(stale.id, { approval: "full" });
 
-      const decision = await requestApproval({ bot: { ...stale, approval: "ask" }, threadId: stale.threadId, tool: "Bash", input: { command: "ls" } });
-      expect(decision).toBe("allow");
+    updateBot(stale.id, { approval: "full" });
 
-      expect(listMessages(stale.threadId)).toHaveLength(before);
+    const decision = await requestApproval({ bot: { ...stale, approval: "ask" }, threadId: stale.threadId, tool: "Bash", input: { command: "ls" } });
+    expect(decision).toBe("allow");
 
-      updateBot(stale.id, { approval: "auto" });
-      expect(await requestApproval({ bot: { ...stale, approval: "ask" }, threadId: stale.threadId, tool: "Bash", input: { command: "ls" } })).toBe("allow");
-      expect(listMessages(stale.threadId)).toHaveLength(before);
-    } finally {
-      updateBot(stale.id, { approval: stale.approval });
-      updateSecuritySettings(stale.userId, { strictness: "balanced" });
-    }
+    expect(listMessages(stale.threadId)).toHaveLength(before);
+
+    updateBot(stale.id, { approval: "auto" });
+    expect(await requestApproval({ bot: { ...stale, approval: "ask" }, threadId: stale.threadId, tool: "Bash", input: { command: "ls" } })).toBe("allow");
+    expect(listMessages(stale.threadId)).toHaveLength(before);
+    updateBot(stale.id, { approval: stale.approval });
   });
 
   test("a bot is made on Auto, which asks only for the hard list and ask_approval", async () => {
     const { createBot, deleteBot, getBot, updateBot } = await import("../src/data/bots.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
     const { listMessages } = await import("../src/data/threads.ts");
     const { listRules } = await import("../src/data/approvals.ts");
     const { requestApproval, decide } = await import("../src/approvals.ts");
     const { botInputSchema } = await import("@gond/shared");
-    updateSecuritySettings("u-admin", { strictness: "off" });
     const bot = createBot(botInputSchema.parse({ name: "Runner", approval: "auto" }), "u-admin");
-    try {
-      expect(getBot(bot.id)?.approval).toBe("auto");
-      const ask = (tool: string, input: Record<string, unknown>, summary?: string) => requestApproval({ bot, threadId: bot.threadId, tool, input, summary });
-      const count = () => listMessages(bot.threadId).length;
-      const before = count();
-      expect(await ask("Bash", { command: "ls -la" })).toBe("allow");
-      expect(await ask("Write", { file_path: "/home/agent/notes.md" })).toBe("allow");
-      expect(await ask("NOTION_UPDATE_PAGE", { title: "x" })).toBe("allow");
-      expect(count()).toBe(before);
-      const carded: Array<[string, Record<string, unknown>, string | undefined]> = [
-        ["Bash", { command: "sudo apt install x" }, undefined],
-        ["GMAIL_SEND_EMAIL", { to: "a@b.c" }, "Gmail: send"],
-        ["ask_approval", { summary: "Send the invoice to Ada" }, "Send the invoice to Ada"],
-      ];
-      for (const [tool, input, summary] of carded) {
-        const pending = ask(tool, input, summary);
-        const card = listMessages(bot.threadId).at(-1)!;
-        expect(card.kind).toBe("approval");
-        decide(card.approvalId!, { decision: "deny" });
-        expect(await pending).toBe("deny");
-      }
-      expect(count()).toBe(before + carded.length);
-
-      const rulesBefore = listRules(bot.id);
-      const pending = ask("ask_approval", { summary: "Pay the invoice" }, "Pay the invoice");
+    expect(getBot(bot.id)?.approval).toBe("auto");
+    const ask = (tool: string, input: Record<string, unknown>, summary?: string) => requestApproval({ bot, threadId: bot.threadId, tool, input, summary });
+    const count = () => listMessages(bot.threadId).length;
+    const before = count();
+    expect(await ask("Bash", { command: "ls -la" })).toBe("allow");
+    expect(await ask("Write", { file_path: "/home/agent/notes.md" })).toBe("allow");
+    expect(await ask("GITHUB_CREATE_ISSUE", { title: "x" })).toBe("allow");
+    expect(count()).toBe(before);
+    const carded: Array<[string, Record<string, unknown>, string | undefined]> = [
+      ["Bash", { command: "sudo apt install x" }, undefined],
+      ["GMAIL_SEND_EMAIL", { to: "a@b.c" }, "Gmail: send"],
+      ["ask_approval", { summary: "Send the invoice to Ada" }, "Send the invoice to Ada"],
+    ];
+    for (const [tool, input, summary] of carded) {
+      const pending = ask(tool, input, summary);
       const card = listMessages(bot.threadId).at(-1)!;
-      expect(decide(card.approvalId!, { decision: "always" })?.rule).toBeNull();
-      expect(await pending).toBe("always");
-      expect(listRules(bot.id)).toEqual(rulesBefore);
-
-      updateBot(bot.id, { approval: "full" });
-      const after = count();
-      expect(await ask("ask_approval", { summary: "Pay the invoice" }, "Pay the invoice")).toBe("allow");
-      expect(count()).toBe(after);
-      for (const tool of ["GMAIL_SEND_EMAIL", "mcp__gmail__reply_to_thread"]) {
-        const sending = ask(tool, { recipient_email: "a@b.co", subject: "s", body: "b" }, "Send it");
-        const card = listMessages(bot.threadId).at(-1)!;
-        expect(card.kind).toBe("approval");
-        decide(card.approvalId!, { decision: "deny" });
-        expect(await sending).toBe("deny");
-      }
-      const cards = count();
-      expect(await ask("GMAIL_CREATE_EMAIL_DRAFT", { recipient_email: "a@b.co", subject: "s", body: "b" })).toBe("allow");
-      expect(await ask("mcp__toad__delete_app", { id: "x" })).toBe("allow");
-      expect(count()).toBe(cards);
-    } finally {
-      deleteBot(bot.id);
-      updateSecuritySettings("u-admin", { strictness: "balanced" });
+      expect(card.kind).toBe("approval");
+      decide(card.approvalId!, { decision: "deny" });
+      expect(await pending).toBe("deny");
     }
+    expect(count()).toBe(before + carded.length);
+
+    const rulesBefore = listRules(bot.id);
+    const pending = ask("ask_approval", { summary: "Pay the invoice" }, "Pay the invoice");
+    const card = listMessages(bot.threadId).at(-1)!;
+    expect(decide(card.approvalId!, { decision: "always" })?.rule).toBeNull();
+    expect(await pending).toBe("always");
+    expect(listRules(bot.id)).toEqual(rulesBefore);
+
+    updateBot(bot.id, { approval: "full" });
+    const after = count();
+    expect(await ask("ask_approval", { summary: "Pay the invoice" }, "Pay the invoice")).toBe("allow");
+    expect(count()).toBe(after);
+    for (const tool of ["GMAIL_SEND_EMAIL", "mcp__gmail__reply_to_thread"]) {
+      const sending = ask(tool, { recipient_email: "a@b.co", subject: "s", body: "b" }, "Send it");
+      const card = listMessages(bot.threadId).at(-1)!;
+      expect(card.kind).toBe("approval");
+      decide(card.approvalId!, { decision: "deny" });
+      expect(await sending).toBe("deny");
+    }
+    const cards = count();
+    expect(await ask("GMAIL_CREATE_EMAIL_DRAFT", { recipient_email: "a@b.co", subject: "s", body: "b" })).toBe("allow");
+    expect(await ask("mcp__toad__delete_app", { id: "x" })).toBe("allow");
+    expect(count()).toBe(cards);
+    deleteBot(bot.id);
   });
 
   test("a card the person writes past is set aside: nothing runs, and only that bot's card in that chat closes", async () => {
@@ -409,7 +398,7 @@ describe("data", () => {
     decide(card().id, { decision: "allow", send: true, edit: { to: ["Dana Ruiz <dana@ruizdesign.co>", "leo@park.io"], cc: [], bcc: [], subject: "VM for the staging site", body: "Hey Dana! you can deploy today." } });
     const sent = await second;
     expect(sent).toMatchObject({ decision: "allow", send: true, edited: true, input: { ...redraft, extra_recipients: ["leo@park.io"] } });
-    expect(card()).toMatchObject({ status: "allowed", outcome: "send_requested", edited: true, input: { ...redraft, extra_recipients: ["leo@park.io"] } });
+    expect(card()).toMatchObject({ status: "allowed", outcome: "sent", edited: true, input: { ...redraft, extra_recipients: ["leo@park.io"] } });
 
     ensureDatabase().query("UPDATE gond_approvals SET created_at = ? WHERE id = ?").run(card().createdAt, firstId);
     const third = askApproval({ bot, threadId: bot.threadId, tool: "GMAIL_SEND_EMAIL", input: letter });
@@ -1379,9 +1368,6 @@ describe("data", () => {
       },
     });
     try {
-      const { updateSecuritySettings } = await import("../src/data/security.ts");
-      updateSecuritySettings("u-admin", { allowPrivateNetworkHosts: ["127.0.0.1"] });
-      updateSecuritySettings("u-other", { allowPrivateNetworkHosts: ["127.0.0.1"] });
       saveProvider("u-admin", "openai", { baseUrl: `http://127.0.0.1:${upstream.port}/v1`, apiKey: "sk-real-key-123456" });
       saveProvider("u-admin", "anthropic", { baseUrl: `http://127.0.0.1:${upstream.port}`, apiKey: "ant-real-key-123456" });
       saveProvider("u-other", "openai", { baseUrl: `http://127.0.0.1:${upstream.port}/other`, apiKey: "sk-other-key-123456" });
@@ -1407,9 +1393,6 @@ describe("data", () => {
       expect(other.status).toBe(200);
       expect(seen[2]).toMatchObject({ path: "/other/responses", auth: "Bearer sk-other-key-123456" });
     } finally {
-      const { updateSecuritySettings } = await import("../src/data/security.ts");
-      updateSecuritySettings("u-admin", { allowPrivateNetworkHosts: [] });
-      updateSecuritySettings("u-other", { allowPrivateNetworkHosts: [] });
       upstream.stop(true);
       deleteProvider("u-admin", "openai");
       deleteProvider("u-admin", "anthropic");
@@ -1470,8 +1453,6 @@ describe("data", () => {
         return Response.json({ jsonrpc: "2.0", id: 1, result: { protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "cura", version: "1" } } });
       },
     });
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-bearer", { strictness: "off", allowPrivateNetworkHosts: ["127.0.0.1"] });
     try {
       const bot = updateBot(createBot(botInputSchema.parse({ name: "Curator" }), "u-bearer").id, { approval: "full" })!;
       const context = { box: { url: "http://box.invalid", token: "t", user: "u-bearer" }, bot, thread: getThread(bot.threadId)!, message: { depth: 0 } as never, askBot: async () => "", syncSoul: async () => undefined, stopWork: async () => false, isWorking: () => false };
@@ -1501,7 +1482,6 @@ describe("data", () => {
       deleteSecret("u-bearer", "CURA_TOKEN");
       expect((await probeMcpServer(server.id)).detail).toContain("CURA_TOKEN");
     } finally {
-      updateSecuritySettings("u-bearer", { strictness: "balanced", allowPrivateNetworkHosts: [] });
       fake.stop(true);
     }
   });
@@ -1530,8 +1510,6 @@ describe("data", () => {
       },
     });
     port = fake.port ?? 0;
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-admin", { strictness: "off", allowPrivateNetworkHosts: ["127.0.0.1"] });
     try {
       const bot = updateBot(createBot(botInputSchema.parse({ name: "Trader" }), "u-admin").id, { approval: "full" })!;
       const context = { box: { url: "http://box.invalid", token: "t", user: "u-admin" }, bot, thread: getThread(bot.threadId)!, message: { depth: 0 } as never, askBot: async () => "", syncSoul: async () => undefined, stopWork: async () => false, isWorking: () => false };
@@ -1604,7 +1582,6 @@ describe("data", () => {
       expect(boxMcpServers(getBot(bot.id)!)).toEqual([]);
       expect(boxMcpServers(other)).toEqual([]);
     } finally {
-      updateSecuritySettings("u-admin", { strictness: "balanced", allowPrivateNetworkHosts: [] });
       fake.stop(true);
     }
   });
@@ -1614,14 +1591,12 @@ describe("data", () => {
     const { getThread } = await import("../src/data/threads.ts");
     const { listMcpServers, deleteMcpServer } = await import("../src/data/mcp.ts");
     const { setSecret } = await import("../src/data/secrets.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
     const { boxMcpServers } = await import("../src/mcp.ts");
     const { baseTools } = await import("../src/tools.ts");
     const { botInputSchema } = await import("@gond/shared");
     const bot = updateBot(createBot(botInputSchema.parse({ name: "Painter" }), "u-admin").id, { approval: "full" })!;
     const context = { box: { url: "http://box.invalid", token: "t", user: "u-admin" }, bot, thread: getThread(bot.threadId)!, message: { depth: 0 } as never, askBot: async () => "", syncSoul: async () => undefined, stopWork: async () => false, isWorking: () => false };
     const tool = baseTools(context).add_mcp_server!;
-    updateSecuritySettings("u-admin", { strictness: "off" });
     try {
       expect(await tool.execute({ name: "x" }, "c")).toContain("NOT added");
       expect(await tool.execute({ name: "x", url: "https://example.com/mcp", command: "uv" }, "c")).toContain("NOT added");
@@ -1639,7 +1614,6 @@ describe("data", () => {
       expect(String(await tool.execute({ name: "sprites", command: "/home/agent/.local/bin/uv", args }, "c"))).toContain("already attached");
       expect(listMcpServers("u-admin").filter((m) => m.transport === "stdio")).toHaveLength(1);
     } finally {
-      updateSecuritySettings("u-admin", { strictness: "balanced" });
       for (const m of listMcpServers("u-admin")) deleteMcpServer(m.id);
     }
   });
@@ -1647,7 +1621,6 @@ describe("data", () => {
   test("the api engine talks to the person's MCP servers itself, under the CLI's tool names", async () => {
     const { createMcpServer, deleteMcpServer, listMcpServers, setMcpAuthStatus } = await import("../src/data/mcp.ts");
     const { createBot, updateBot } = await import("../src/data/bots.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
     const { getThread } = await import("../src/data/threads.ts");
     const { nativeMcpTools } = await import("../src/mcp-client.ts");
     const { systemPromptFor } = await import("../src/souls.ts");
@@ -1666,7 +1639,6 @@ describe("data", () => {
         return new Response(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: {} })}\n\nevent: message\ndata: ${JSON.stringify(reply)}\n\n`, { headers: { "content-type": "text/event-stream" } });
       },
     });
-    updateSecuritySettings("u-native", { strictness: "off", allowPrivateNetworkHosts: ["127.0.0.1"] });
     try {
       createMcpServer({ name: "toad", transport: "http", url: `http://127.0.0.1:${fake.port}/mcp`, headers: { "X-Team": "t-1" }, args: [], env: {}, enabled: true }, "u-native");
       const waiting = createMcpServer({ name: "notion", transport: "http", url: `http://127.0.0.1:${fake.port}/mcp`, headers: {}, args: [], env: {}, enabled: true }, "u-native");
@@ -1677,9 +1649,7 @@ describe("data", () => {
 
       const { tools, servers } = await nativeMcpTools({ bot, thread });
       expect(Object.keys(tools)).toEqual(["mcp__toad__search"]);
-      const searched = String(await tools.mcp__toad__search!.execute({ q: "roadmap" }, "c1"));
-      expect(searched).toContain('<untrusted_tool_result source="mcp:toad">');
-      expect(searched).toContain("found roadmap");
+      expect(await tools.mcp__toad__search!.execute({ q: "roadmap" }, "c1")).toBe("found roadmap");
       expect(sessions.slice(1)).toEqual(["s-1", "s-1", "s-1"]);
       expect(servers.find((m) => m.name === "toad")).toEqual({ name: "toad" });
       expect(servers.find((m) => m.name === "notion")?.note).toContain("sign in");
@@ -1689,7 +1659,6 @@ describe("data", () => {
       expect(system).toContain("- toad: tools named mcp__toad__…");
       expect(system).toContain("- notion: not attached yet");
     } finally {
-      updateSecuritySettings("u-native", { strictness: "balanced", allowPrivateNetworkHosts: [] });
       for (const m of listMcpServers("u-native")) deleteMcpServer(m.id);
       fake.stop(true);
     }
@@ -1697,7 +1666,6 @@ describe("data", () => {
 
   test("the proxy sends the box's call to the server's own URL, path and all", async () => {
     const { createMcpServer, deleteMcpServer, mcpProxyToken } = await import("../src/data/mcp.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
     const { boxMcpServers } = await import("../src/mcp.ts");
     const { mcpProxyRoutes } = await import("../src/routes/mcp.ts");
     const { Hono } = await import("hono");
@@ -1711,11 +1679,8 @@ describe("data", () => {
         return new Response("nope", { status: 404 });
       },
     });
-    updateSecuritySettings("u-admin", { allowPrivateNetworkHosts: ["127.0.0.1"] });
-    let serverId: string | undefined;
     try {
       const server = createMcpServer({ name: "robinhood", transport: "http", url: `http://127.0.0.1:${fake.port}/mcp/trading`, headers: { "X-Gond-Test": "1" }, args: [], env: {}, enabled: true }, "u-admin");
-      serverId = server.id;
       const [given] = boxMcpServers({ userId: "u-admin" });
       expect(given?.type).toBe("http");
       if (given?.type !== "http") throw new Error("expected an http server");
@@ -1728,23 +1693,20 @@ describe("data", () => {
       expect(res.headers.get("x-upstream")).toBe("yes");
       expect(seen).toEqual(["/mcp/trading?a=1"]);
       expect(mcpProxyToken(server.id)).toBe(given.headers["X-Gond-Mcp-Token"]);
+      deleteMcpServer(server.id);
     } finally {
-      if (serverId) deleteMcpServer(serverId);
-      updateSecuritySettings("u-admin", { allowPrivateNetworkHosts: [] });
       fake.stop(true);
     }
   });
 
   test("a server that doesn't answer is waited on once, then told not now, and never relaunches a session by failing", async () => {
     const { createMcpServer, deleteMcpServer, setMcpAuthStatus } = await import("../src/data/mcp.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
     const { boxMcpServers } = await import("../src/mcp.ts");
     const { mcpProxyRoutes } = await import("../src/routes/mcp.ts");
     const { Hono } = await import("hono");
     const gone = Bun.serve({ port: 0, fetch: () => new Response() });
     const port = gone.port;
     gone.stop(true);
-    updateSecuritySettings("u-gone", { allowPrivateNetworkHosts: ["127.0.0.1"] });
     const server = createMcpServer({ name: "gone", transport: "http", url: `http://127.0.0.1:${port}/mcp`, headers: {}, args: [], env: {}, enabled: true }, "u-gone");
     try {
       const [given] = boxMcpServers({ userId: "u-gone" });
@@ -1759,7 +1721,6 @@ describe("data", () => {
       expect(boxMcpServers({ userId: "u-gone" })[0]).toEqual(given);
     } finally {
       deleteMcpServer(server.id);
-      updateSecuritySettings("u-gone", { allowPrivateNetworkHosts: [] });
     }
   });
 
@@ -1840,12 +1801,8 @@ describe("data", () => {
       },
     });
     port = fake.port ?? 0;
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-admin", { allowPrivateNetworkHosts: ["127.0.0.1"] });
-    let serverId: string | undefined;
     try {
       const server = createMcpServer({ name: "local-only", transport: "http", url: `http://127.0.0.1:${port}/mcp`, headers: {}, args: [], env: {}, enabled: true, oauthRedirect: "localhost" }, "u-admin");
-      serverId = server.id;
       expect(server.oauthRedirect).toBe("localhost");
       const { mcpRoutes } = await import("../src/routes/mcp.ts");
       const { Hono } = await import("hono");
@@ -1868,9 +1825,8 @@ describe("data", () => {
       await app.request(`/api/mcp-servers/${server.id}/login`, { method: "POST", body: "{}" });
       expect(registered).toHaveLength(2);
       expect(registered[1]?.[0]).toEndWith("/api/mcp-servers/oauth/callback");
+      deleteMcpServer(server.id);
     } finally {
-      if (serverId) deleteMcpServer(serverId);
-      updateSecuritySettings("u-admin", { allowPrivateNetworkHosts: [] });
       fake.stop(true);
     }
   });
@@ -2116,61 +2072,55 @@ describe("data", () => {
     const { Hono } = await import("hono");
     const { botsRoutes } = await import("../src/routes/bots.ts");
     const { createBot, deleteBot } = await import("../src/data/bots.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
     const { listMessages } = await import("../src/data/threads.ts");
     const { getApproval, listRules } = await import("../src/data/approvals.ts");
     const { askApproval, decide } = await import("../src/approvals.ts");
     const { botInputSchema } = await import("@gond/shared");
-    updateSecuritySettings("u-rules", { strictness: "off" });
     const bot = createBot(botInputSchema.parse({ name: "Ruled", approval: "ask" }), "u-rules");
-    try {
-      const open = (person: string, profile?: string) => {
-        const app = new Hono<{ Variables: { session: unknown; profile?: string } }>();
-        app.use("*", async (c, next) => {
-          c.set("session", { user: { id: person } });
-          if (profile) c.set("profile", profile);
-          await next();
-        });
-        return app.route("/api", botsRoutes() as never);
-      };
-      const mine = open("u-rules");
-      const otherProfile = open("u-rules", "u-rules-work");
-      const someoneElse = open("u-rules-other");
-      const forget = (app: ReturnType<typeof open>, rule: string) => app.request(`/api/bots/${bot.id}/rules`, { method: "DELETE", body: JSON.stringify({ rule }) });
-      const lastCard = () => listMessages(bot.threadId).at(-1)!;
+    const open = (person: string, profile?: string) => {
+      const app = new Hono<{ Variables: { session: unknown; profile?: string } }>();
+      app.use("*", async (c, next) => {
+        c.set("session", { user: { id: person } });
+        if (profile) c.set("profile", profile);
+        await next();
+      });
+      return app.route("/api", botsRoutes() as never);
+    };
+    const mine = open("u-rules");
+    const otherProfile = open("u-rules", "u-rules-work");
+    const someoneElse = open("u-rules-other");
+    const forget = (app: ReturnType<typeof open>, rule: string) => app.request(`/api/bots/${bot.id}/rules`, { method: "DELETE", body: JSON.stringify({ rule }) });
+    const lastCard = () => listMessages(bot.threadId).at(-1)!;
 
-      const asked = askApproval({ bot, threadId: bot.threadId, tool: "Bash", input: { command: "git status" } });
-      const card = lastCard();
-      decide(card.approvalId!, { decision: "always" });
-      expect((await asked).decision).toBe("always");
-      expect(listRules(bot.id)).toEqual(["Bash(git:*)"]);
-      expect(getApproval(card.approvalId!)!.rule).toBe("Bash(git:*)");
-      expect((await askApproval({ bot, threadId: bot.threadId, tool: "Bash", input: { command: "git log" } })).decision).toBe("allow");
-      expect(lastCard().id).toBe(card.id);
+    const asked = askApproval({ bot, threadId: bot.threadId, tool: "Bash", input: { command: "git status" } });
+    const card = lastCard();
+    decide(card.approvalId!, { decision: "always" });
+    expect((await asked).decision).toBe("always");
+    expect(listRules(bot.id)).toEqual(["Bash(git:*)"]);
+    expect(getApproval(card.approvalId!)!.rule).toBe("Bash(git:*)");
+    expect((await askApproval({ bot, threadId: bot.threadId, tool: "Bash", input: { command: "git log" } })).decision).toBe("allow");
+    expect(lastCard().id).toBe(card.id);
 
-      for (const app of [otherProfile, someoneElse]) {
-        expect((await app.request(`/api/bots/${bot.id}/rules`)).status).toBe(404);
-        expect((await app.request(`/api/bots/${bot.id}`)).status).toBe(404);
-        expect((await forget(app, "Bash(git:*)")).status).toBe(404);
-      }
-      expect(listRules(bot.id)).toEqual(["Bash(git:*)"]);
-
-      expect(await (await mine.request(`/api/bots/${bot.id}/rules`)).json()).toEqual({ rules: ["Bash(git:*)"] });
-      expect((await forget(mine, "")).status).toBe(400);
-      expect((await forget(mine, "Bash(git:*)")).status).toBe(204);
-      expect(listRules(bot.id)).toEqual([]);
-      expect(getApproval(card.approvalId!)).toMatchObject({ status: "allowed", rule: null });
-
-      const again = askApproval({ bot, threadId: bot.threadId, tool: "Bash", input: { command: "git log" } });
-      const next = lastCard();
-      expect(next.id).not.toBe(card.id);
-      expect(next.kind).toBe("approval");
-      decide(next.approvalId!, { decision: "deny" });
-      expect((await again).decision).toBe("deny");
-    } finally {
-      deleteBot(bot.id);
-      updateSecuritySettings("u-rules", { strictness: "balanced" });
+    for (const app of [otherProfile, someoneElse]) {
+      expect((await app.request(`/api/bots/${bot.id}/rules`)).status).toBe(404);
+      expect((await app.request(`/api/bots/${bot.id}`)).status).toBe(404);
+      expect((await forget(app, "Bash(git:*)")).status).toBe(404);
     }
+    expect(listRules(bot.id)).toEqual(["Bash(git:*)"]);
+
+    expect(await (await mine.request(`/api/bots/${bot.id}/rules`)).json()).toEqual({ rules: ["Bash(git:*)"] });
+    expect((await forget(mine, "")).status).toBe(400);
+    expect((await forget(mine, "Bash(git:*)")).status).toBe(204);
+    expect(listRules(bot.id)).toEqual([]);
+    expect(getApproval(card.approvalId!)).toMatchObject({ status: "allowed", rule: null });
+
+    const again = askApproval({ bot, threadId: bot.threadId, tool: "Bash", input: { command: "git log" } });
+    const next = lastCard();
+    expect(next.id).not.toBe(card.id);
+    expect(next.kind).toBe("approval");
+    decide(next.approvalId!, { decision: "deny" });
+    expect((await again).decision).toBe("deny");
+    deleteBot(bot.id);
   });
 
   test("a bot is a cog unless it is given another shape", async () => {
@@ -2596,73 +2546,6 @@ describe("data", () => {
 });
 
 describe("connections that keep working", () => {
-  test("Send now keeps the draft and its send in one approval execution", async () => {
-    const { mock } = await import("bun:test");
-    const { Composio } = await import("@composio/core");
-    const { setComposioKey } = await import("../src/data/composio-keys.ts");
-    const { saveConnection } = await import("../src/data/settings.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    const { createBot } = await import("../src/data/bots.ts");
-    const { getThread, listMessages, postMessage } = await import("../src/data/threads.ts");
-    const { getApproval } = await import("../src/data/approvals.ts");
-    const { decide } = await import("../src/approvals.ts");
-    const { appTools } = await import("../src/tools.ts");
-    const { botInputSchema } = await import("@gond/shared");
-    const user = "u-send-now";
-    await seedUsers([user, "user"]);
-    setComposioKey(user, "ak_send_now_test");
-    saveConnection(user, { toolkit: "gmail", name: "Gmail", accountId: "acc-mail", status: "active" });
-    updateSecuritySettings(user, { mailPrivacy: false });
-
-    let draft: Record<string, unknown> = { id: "draft-1" };
-    let sending = Promise.withResolvers<Record<string, unknown>>();
-    let sent = Promise.withResolvers<{ successful: boolean; error?: string }>();
-    const fake = { tools: {
-      getRawComposioTools: async () => [{ slug: "GMAIL_CREATE_EMAIL_DRAFT", name: "Draft email", toolkit: { slug: "gmail", name: "Gmail" } }],
-      execute: async (slug: string, options: { arguments: Record<string, unknown> }) => {
-        if (slug === "GMAIL_CREATE_EMAIL_DRAFT") return { successful: true, data: draft };
-        expect(slug).toBe("GMAIL_SEND_DRAFT");
-        sending.resolve(options.arguments);
-        return sent.promise;
-      },
-    } };
-    mock.module("@composio/core", () => ({ Composio: function () { return fake; } }));
-    try {
-      const bot = createBot(botInputSchema.parse({ name: "Send Now", approval: "ask" }), user);
-      const thread = getThread(bot.threadId)!;
-      const message = postMessage({ threadId: thread.id, author: "you", body: "Draft an update", answered: true });
-      const tools = await appTools({ box: null, bot, thread, message, askBot: async () => "", syncSoul: async () => undefined, stopWork: async () => false, isWorking: () => false });
-      const start = () => {
-        const work = tools.GMAIL_CREATE_EMAIL_DRAFT!.execute({ recipient_email: "mail@example.test", subject: "Update", body: "All caught up." }, "mail");
-        const id = listMessages(thread.id).at(-1)!.approvalId!;
-        expect(decide(id, { decision: "allow", send: true })).toMatchObject({ status: "allowed", outcome: "send_requested" });
-        return { id, work };
-      };
-
-      const first = start();
-      expect(await sending.promise).toEqual({ draft_id: "draft-1" });
-      expect(getApproval(first.id)).toMatchObject({ executionState: "executing", outcome: "send_requested" });
-      sent.resolve({ successful: true });
-      expect(await first.work).toContain("Sent:");
-      expect(getApproval(first.id)).toMatchObject({ executionState: "done", outcome: "sent" });
-
-      sending = Promise.withResolvers();
-      sent = Promise.withResolvers();
-      const failed = start();
-      await sending.promise;
-      sent.resolve({ successful: false, error: "Send unavailable" });
-      await expect(failed.work).rejects.toThrow("Send unavailable");
-      expect(getApproval(failed.id)).toMatchObject({ executionState: "uncertain", outcome: "send_requested" });
-
-      draft = {};
-      const missingId = start();
-      expect(await missingId.work).toContain("the draft was only saved");
-      expect(getApproval(missingId.id)).toMatchObject({ executionState: "done", outcome: "saved" });
-    } finally {
-      mock.module("@composio/core", () => ({ Composio }));
-    }
-  });
-
   test("asking again for a working app keeps it, and a stale row heals before an action fails", async () => {
     const { mock } = await import("bun:test");
     const accounts: { id: string; status: string; toolkit: string }[] = [{ id: "acc-live", status: "ACTIVE", toolkit: "notion" }];
@@ -2715,8 +2598,6 @@ describe("connections that keep working", () => {
         return Response.json({ access_token: "at-2", refresh_token: "rt-2", expires_in: 3600 });
       },
     });
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-renew", { allowPrivateNetworkHosts: ["127.0.0.1"] });
     const server = createMcpServer({ name: "toad", transport: "http", url: "https://toad.example/mcp", headers: {}, args: [], env: {}, enabled: true }, "u-renew");
     try {
       const state = { authorizationEndpoint: "https://toad.example/authorize", tokenEndpoint: `http://127.0.0.1:${issuer.port}/token`, resource: "https://toad.example/mcp", clientId: "c", accessToken: "at-1", refreshToken: "rt-1", expiresAt: Date.now() + 10_000 };
@@ -2735,7 +2616,6 @@ describe("connections that keep working", () => {
       expect(await bearerFor(server.id)).toBeNull();
       expect(getMcpServer(server.id)!.authStatus).toBe("needed");
     } finally {
-      updateSecuritySettings("u-renew", { allowPrivateNetworkHosts: [] });
       issuer.stop(true);
       deleteMcpServer(server.id);
     }
@@ -3737,26 +3617,18 @@ describe("tools for running the work", () => {
 
   test("routines can be changed, run now and deleted, only the bot's own", async () => {
     const { listRoutines } = await import("../src/data/routines.ts");
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
     const { listMessages } = await import("../src/data/threads.ts");
-    updateSecuritySettings("u-routines", { strictness: "off" });
-    updateSecuritySettings("u-routines-other", { strictness: "off" });
-    try {
-      const { primary, run } = await setup("u-routines");
-      await run("create_routine", { name: "Standup", cron: "0 9 * * *", prompt: "Say what moved" });
-      expect(await run("update_routine", { routine: "standup", cron: "not a cron" })).toContain("bad cron");
-      expect(await run("update_routine", { routine: "Standup", cron: "30 9 * * 1-5", enabled: true })).toContain("on, next run");
-      expect(listRoutines(primary.id)[0]).toMatchObject({ cron: "30 9 * * 1-5", enabled: true });
-      expect(await run("run_routine", { routine: "Standup" })).toContain("queued");
-      expect(listMessages(primary.threadId).some((m) => m.author === "routine" && m.body.includes("Say what moved"))).toBe(true);
-      const other = await setup("u-routines-other");
-      expect(await other.run("delete_routine", { routine: listRoutines(primary.id)[0]!.id })).toContain("NOT deleted");
-      expect(await run("delete_routine", { routine: "Standup" })).toContain("Deleted");
-      expect(listRoutines(primary.id)).toHaveLength(0);
-    } finally {
-      updateSecuritySettings("u-routines", { strictness: "balanced" });
-      updateSecuritySettings("u-routines-other", { strictness: "balanced" });
-    }
+    const { primary, run } = await setup("u-routines");
+    await run("create_routine", { name: "Standup", cron: "0 9 * * *", prompt: "Say what moved" });
+    expect(await run("update_routine", { routine: "standup", cron: "not a cron" })).toContain("bad cron");
+    expect(await run("update_routine", { routine: "Standup", cron: "30 9 * * 1-5", enabled: true })).toContain("on, next run");
+    expect(listRoutines(primary.id)[0]).toMatchObject({ cron: "30 9 * * 1-5", enabled: true });
+    expect(await run("run_routine", { routine: "Standup" })).toContain("queued");
+    expect(listMessages(primary.threadId).some((m) => m.author === "routine" && m.body.includes("Say what moved"))).toBe(true);
+    const other = await setup("u-routines-other");
+    expect(await other.run("delete_routine", { routine: listRoutines(primary.id)[0]!.id })).toContain("NOT deleted");
+    expect(await run("delete_routine", { routine: "Standup" })).toContain("Deleted");
+    expect(listRoutines(primary.id)).toHaveLength(0);
   });
 
   test("a bot reads and searches only its own person's conversations", async () => {
@@ -4092,390 +3964,360 @@ describe("the computer", () => {
   });
 
   test("a login card types what the person gave without the bot seeing it, and only a remembered sign-in is stored, encrypted", async () => {
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-admin", { strictness: "off" });
-    try {
-      await withBox(async ({ state }) => {
-        const { createBot } = await import("../src/data/bots.ts");
-        const { getThread, listMessages } = await import("../src/data/threads.ts");
-        const { decide } = await import("../src/approvals.ts");
-        const { boxConfig } = await import("../src/box.ts");
-        const { computerTool } = await import("../src/computer-tool.ts");
-        const { baseTools } = await import("../src/tools.ts");
-        const { listSecrets, readLogin, setSecret, allSecretValues } = await import("../src/data/secrets.ts");
-        const { secretsRoutes } = await import("../src/routes/secrets.ts");
-        const { ensureDatabase } = await import("../src/db/init.ts");
-        const { releaseComputer } = await import("../src/desktop.ts");
-        const { botInputSchema } = await import("@gond/shared");
-        const { Hono } = await import("hono");
-        const bot = createBot(botInputSchema.parse({ name: "Courier", approval: "auto" }), "u-admin");
-        const thread = getThread(bot.threadId)!;
-        const box = boxConfig("u-admin")!;
-        const context = { box, bot, thread, message: { depth: 0 } as never, askBot: async () => "", syncSoul: async () => undefined, stopWork: async () => false, isWorking: () => false };
-        const routes = asPerson(new Hono(), "u-admin").route("/api", secretsRoutes());
-        const raw = () => JSON.stringify(ensureDatabase().query("SELECT * FROM gond_secrets").all()) + JSON.stringify(ensureDatabase().query("SELECT * FROM gond_secret_requests").all());
+    await withBox(async ({ state }) => {
+      const { createBot } = await import("../src/data/bots.ts");
+      const { getThread, listMessages } = await import("../src/data/threads.ts");
+      const { decide } = await import("../src/approvals.ts");
+      const { boxConfig } = await import("../src/box.ts");
+      const { computerTool } = await import("../src/computer-tool.ts");
+      const { baseTools } = await import("../src/tools.ts");
+      const { listSecrets, readLogin, setSecret, allSecretValues } = await import("../src/data/secrets.ts");
+      const { secretsRoutes } = await import("../src/routes/secrets.ts");
+      const { ensureDatabase } = await import("../src/db/init.ts");
+      const { releaseComputer } = await import("../src/desktop.ts");
+      const { botInputSchema } = await import("@gond/shared");
+      const { Hono } = await import("hono");
+      const bot = createBot(botInputSchema.parse({ name: "Courier", approval: "auto" }), "u-admin");
+      const thread = getThread(bot.threadId)!;
+      const box = boxConfig("u-admin")!;
+      const context = { box, bot, thread, message: { depth: 0 } as never, askBot: async () => "", syncSoul: async () => undefined, stopWork: async () => false, isWorking: () => false };
+      const routes = asPerson(new Hono(), "u-admin").route("/api", secretsRoutes());
+      const raw = () => JSON.stringify(ensureDatabase().query("SELECT * FROM gond_secrets").all()) + JSON.stringify(ensureDatabase().query("SELECT * FROM gond_secret_requests").all());
 
-        const asking = baseTools(context).request_login!.execute({ site: "Uber Eats", fields: [{ kind: "email" }, { kind: "password" }, { kind: "code", label: "The 4-digit code" }], reason: "to order your Dr Pepper" }, "c1");
-        await until(() => listMessages(thread.id).at(-1)?.kind === "secret");
-        const card = listMessages(thread.id).at(-1)!;
-        expect(card.kind).toBe("secret");
-        expect(card.body).toBe("Sign in to Uber Eats: to order your Dr Pepper");
-        const shown = (await (await routes.request(`/api/secret-requests/${card.approvalId}`)).json()) as { request: { target: string; site: string; fields: { name: string; label: string; kind: string }[] } };
-        expect(shown.request.target).toBe("login");
-        expect(shown.request.fields.map((f) => f.name)).toEqual(["UBER_EATS_EMAIL", "UBER_EATS_PASSWORD", "UBER_EATS_CODE"]);
-        expect((await routes.request(`/api/secret-requests/${card.approvalId}`, { method: "POST", body: JSON.stringify({ values: { UBER_EATS_EMAIL: "me@example.com" } }) })).status).toBe(400);
-        const values = { UBER_EATS_EMAIL: "me@example.com", UBER_EATS_PASSWORD: "pw-plain-1234", UBER_EATS_CODE: "4821" };
-        expect((await routes.request(`/api/secret-requests/${card.approvalId}`, { method: "POST", body: JSON.stringify({ values, remember: true }) })).status).toBe(200);
-        const told = String(await asking);
-        expect(told).toContain("UBER_EATS_PASSWORD");
-        for (const value of Object.values(values)) expect(told).not.toContain(value);
+      const asking = baseTools(context).request_login!.execute({ site: "Uber Eats", fields: [{ kind: "email" }, { kind: "password" }, { kind: "code", label: "The 4-digit code" }], reason: "to order your Dr Pepper" }, "c1");
+      await until(() => listMessages(thread.id).at(-1)?.kind === "secret");
+      const card = listMessages(thread.id).at(-1)!;
+      expect(card.kind).toBe("secret");
+      expect(card.body).toBe("Sign in to Uber Eats: to order your Dr Pepper");
+      const shown = (await (await routes.request(`/api/secret-requests/${card.approvalId}`)).json()) as { request: { target: string; site: string; fields: { name: string; label: string; kind: string }[] } };
+      expect(shown.request.target).toBe("login");
+      expect(shown.request.fields.map((f) => f.name)).toEqual(["UBER_EATS_EMAIL", "UBER_EATS_PASSWORD", "UBER_EATS_CODE"]);
+      expect((await routes.request(`/api/secret-requests/${card.approvalId}`, { method: "POST", body: JSON.stringify({ values: { UBER_EATS_EMAIL: "me@example.com" } }) })).status).toBe(400);
+      const values = { UBER_EATS_EMAIL: "me@example.com", UBER_EATS_PASSWORD: "pw-plain-1234", UBER_EATS_CODE: "4821" };
+      expect((await routes.request(`/api/secret-requests/${card.approvalId}`, { method: "POST", body: JSON.stringify({ values, remember: true }) })).status).toBe(200);
+      const told = String(await asking);
+      expect(told).toContain("UBER_EATS_PASSWORD");
+      for (const value of Object.values(values)) expect(told).not.toContain(value);
 
-        for (const value of Object.values(values)) expect(raw()).not.toContain(value);
-        expect(listSecrets("u-admin").filter((s) => s.site === "Uber Eats").map((s) => s.name)).toEqual(["UBER_EATS_EMAIL", "UBER_EATS_PASSWORD"]);
-        expect(readLogin("u-admin", "UBER_EATS_PASSWORD")).toBe("pw-plain-1234");
-        expect(allSecretValues()).toContain("4821");
+      for (const value of Object.values(values)) expect(raw()).not.toContain(value);
+      expect(listSecrets("u-admin").filter((s) => s.site === "Uber Eats").map((s) => s.name)).toEqual(["UBER_EATS_EMAIL", "UBER_EATS_PASSWORD"]);
+      expect(readLogin("u-admin", "UBER_EATS_PASSWORD")).toBe("pw-plain-1234");
+      expect(allSecretValues()).toContain("4821");
 
-        const tools = computerTool({ box, bot, thread });
-        expect(String(await tools.browser.execute({ actions: [{ type: "type_login", name: "STRIPE_KEY" }] }, "t0"))).toContain("NOT typed");
-        const typed = await tools.browser.execute({ actions: [{ type: "click", x: 5, y: 5 }, { type: "type_login", name: "uber_eats_password", submit: true }] }, "t1");
-        expect(JSON.stringify(typed)).not.toContain("pw-plain-1234");
-        expect(state.batches.at(-1)).toEqual({ bot: bot.id, name: bot.name, color: bot.color, target: "browser", steps: [{ type: "click", x: 5, y: 5 }, { type: "type", text: "pw-plain-1234", secret: true }, { type: "key", key: "Enter" }] });
+      const tools = computerTool({ box, bot, thread });
+      expect(String(await tools.browser.execute({ actions: [{ type: "type_login", name: "STRIPE_KEY" }] }, "t0"))).toContain("NOT typed");
+      const typed = await tools.browser.execute({ actions: [{ type: "click", x: 5, y: 5 }, { type: "type_login", name: "uber_eats_password", submit: true }] }, "t1");
+      expect(JSON.stringify(typed)).not.toContain("pw-plain-1234");
+      expect(state.batches.at(-1)).toEqual({ bot: bot.id, name: bot.name, color: bot.color, target: "browser", steps: [{ type: "click", x: 5, y: 5 }, { type: "type", text: "pw-plain-1234", secret: true }, { type: "key", key: "Enter" }] });
 
-        setSecret("u-admin", "STRIPE_KEY", "sk_not_a_login");
-        expect(readLogin("u-admin", "STRIPE_KEY")).toBeNull();
+      setSecret("u-admin", "STRIPE_KEY", "sk_not_a_login");
+      expect(readLogin("u-admin", "STRIPE_KEY")).toBeNull();
 
-        const other = createBot(botInputSchema.parse({ name: "Runner", approval: "auto" }), "u-admin");
-        const otherThread = getThread(other.threadId)!;
-        expect(String(await computerTool({ box, bot: other, thread: otherThread }).browser.execute({ actions: [{ type: "type_login", name: "UBER_EATS_PASSWORD" }] }, "t2"))).toContain("NOT typed");
-        const again = baseTools({ ...context, bot: other, thread: otherThread }).request_login!.execute({ site: "Uber Eats", fields: ["email", "password"] }, "c2");
-        await openCard(otherThread.id);
-        const approval = listMessages(otherThread.id).at(-1)!;
-        expect(approval.kind).toBe("approval");
-        expect(approval.body).toBe("Sign in to Uber Eats with your saved details");
-        decide(approval.approvalId!, { decision: "allow" });
-        expect(String(await again)).toContain("saved details for Uber Eats are ready");
-        await computerTool({ box, bot: other, thread: otherThread }).browser.execute({ actions: [{ type: "type_login", name: "UBER_EATS_EMAIL" }] }, "t3");
-        expect(state.actions.at(-1)).toEqual({ type: "type", text: "me@example.com", secret: true });
+      const other = createBot(botInputSchema.parse({ name: "Runner", approval: "auto" }), "u-admin");
+      const otherThread = getThread(other.threadId)!;
+      expect(String(await computerTool({ box, bot: other, thread: otherThread }).browser.execute({ actions: [{ type: "type_login", name: "UBER_EATS_PASSWORD" }] }, "t2"))).toContain("NOT typed");
+      const again = baseTools({ ...context, bot: other, thread: otherThread }).request_login!.execute({ site: "Uber Eats", fields: ["email", "password"] }, "c2");
+      await openCard(otherThread.id);
+      const approval = listMessages(otherThread.id).at(-1)!;
+      expect(approval.kind).toBe("approval");
+      expect(approval.body).toBe("Sign in to Uber Eats with your saved details");
+      decide(approval.approvalId!, { decision: "allow" });
+      expect(String(await again)).toContain("saved details for Uber Eats are ready");
+      await computerTool({ box, bot: other, thread: otherThread }).browser.execute({ actions: [{ type: "type_login", name: "UBER_EATS_EMAIL" }] }, "t3");
+      expect(state.actions.at(-1)).toEqual({ type: "type", text: "me@example.com", secret: true });
 
-        const picked = baseTools({ ...context, bot: other, thread: otherThread }).request_login!.execute({ site: "Grubhub", fields: ["username", "password", "code"] }, "c3");
-        await until(() => listMessages(otherThread.id).at(-1)?.kind === "secret");
-        const pickCard = listMessages(otherThread.id).at(-1)!;
-        expect(pickCard.body).toStartWith("Sign in to Grubhub (example.com):");
-        const pick = (body: object) => routes.request(`/api/secret-requests/${pickCard.approvalId}`, { method: "POST", body: JSON.stringify(body) });
-        expect((await pick({ saved: "Doordash", values: { GRUBHUB_CODE: "1111" } })).status).toBe(404);
-        expect((await pick({ saved: "Uber Eats", values: {} })).status).toBe(400);
-        expect((await pick({ saved: "Uber Eats", values: { GRUBHUB_CODE: "1111" }, remember: true })).status).toBe(200);
-        expect(String(await picked)).toContain("GRUBHUB_USERNAME");
-        expect(listSecrets("u-admin").some((s) => s.name.startsWith("GRUBHUB"))).toBe(false);
-        await computerTool({ box, bot: other, thread: otherThread }).browser.execute({ actions: [{ type: "type_login", name: "GRUBHUB_USERNAME" }, { type: "type_login", name: "GRUBHUB_PASSWORD" }] }, "t4");
-        expect(state.batches.at(-1)?.steps).toEqual([{ type: "type", text: "me@example.com", secret: true, site: "example.com" }, { type: "type", text: "pw-plain-1234", secret: true, site: "example.com" }]);
+      const picked = baseTools({ ...context, bot: other, thread: otherThread }).request_login!.execute({ site: "Grubhub", fields: ["username", "password", "code"] }, "c3");
+      await until(() => listMessages(otherThread.id).at(-1)?.kind === "secret");
+      const pickCard = listMessages(otherThread.id).at(-1)!;
+      expect(pickCard.body).toStartWith("Sign in to Grubhub (example.com):");
+      const pick = (body: object) => routes.request(`/api/secret-requests/${pickCard.approvalId}`, { method: "POST", body: JSON.stringify(body) });
+      expect((await pick({ saved: "Doordash", values: { GRUBHUB_CODE: "1111" } })).status).toBe(404);
+      expect((await pick({ saved: "Uber Eats", values: {} })).status).toBe(400);
+      expect((await pick({ saved: "Uber Eats", values: { GRUBHUB_CODE: "1111" }, remember: true })).status).toBe(200);
+      expect(String(await picked)).toContain("GRUBHUB_USERNAME");
+      expect(listSecrets("u-admin").some((s) => s.name.startsWith("GRUBHUB"))).toBe(false);
+      await computerTool({ box, bot: other, thread: otherThread }).browser.execute({ actions: [{ type: "type_login", name: "GRUBHUB_USERNAME" }, { type: "type_login", name: "GRUBHUB_PASSWORD" }] }, "t4");
+      expect(state.batches.at(-1)?.steps).toEqual([{ type: "type", text: "me@example.com", secret: true, site: "example.com" }, { type: "type", text: "pw-plain-1234", secret: true, site: "example.com" }]);
 
-        expect((await routes.request("/api/secrets/UBER_EATS_PASSWORD", { method: "DELETE" })).status).toBe(200);
-        expect(readLogin("u-admin", "UBER_EATS_PASSWORD")).toBeNull();
-        expect((await asPerson(new Hono(), "u-other").route("/api", secretsRoutes()).request("/api/secrets/UBER_EATS_EMAIL", { method: "DELETE" })).status).toBe(404);
-        await releaseComputer("u-admin", thread.id, { botId: bot.id });
-        await releaseComputer("u-admin", otherThread.id, { botId: other.id });
-      });
-    } finally {
-      updateSecuritySettings("u-admin", { strictness: "balanced" });
-    }
+      expect((await routes.request("/api/secrets/UBER_EATS_PASSWORD", { method: "DELETE" })).status).toBe(200);
+      expect(readLogin("u-admin", "UBER_EATS_PASSWORD")).toBeNull();
+      expect((await asPerson(new Hono(), "u-other").route("/api", secretsRoutes()).request("/api/secrets/UBER_EATS_EMAIL", { method: "DELETE" })).status).toBe(404);
+      await releaseComputer("u-admin", thread.id, { botId: bot.id });
+      await releaseComputer("u-admin", otherThread.id, { botId: other.id });
+    });
   });
 
   test("a saved card pays on any site: picked on a card, typed by generic names, held ten minutes, and never seen or reused as a secret", async () => {
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    const me = "u-cards";
-    updateSecuritySettings(me, { strictness: "off" });
-    try {
-      await withBox(async ({ state }) => {
-        const { createBot } = await import("../src/data/bots.ts");
-        const { getThread, listMessages } = await import("../src/data/threads.ts");
-        const { boxConfig } = await import("../src/box.ts");
-        const { computerTool } = await import("../src/computer-tool.ts");
-        const { baseTools } = await import("../src/tools.ts");
-        const { allSecretValues, listSecrets, readSecret, setSecret, injectSecrets } = await import("../src/data/secrets.ts");
-        const { secretsRoutes } = await import("../src/routes/secrets.ts");
-        const { ensureDatabase } = await import("../src/db/init.ts");
-        const { releaseComputer } = await import("../src/desktop.ts");
-        const { botInputSchema } = await import("@gond/shared");
-        const { Hono } = await import("hono");
-        const bot = createBot(botInputSchema.parse({ name: "Carhop", approval: "full" }), me);
-        const thread = getThread(bot.threadId)!;
-        const box = boxConfig(me) ?? boxConfig("u-admin")!;
-        const context = { box, bot, thread, message: { depth: 0 } as never, askBot: async () => "", syncSoul: async () => undefined, stopWork: async () => false, isWorking: () => false };
-        const routes = asPerson(new Hono(), me).route("/api", secretsRoutes());
-        const send = (method: string, path: string, body?: object) => routes.request(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
+    await withBox(async ({ state }) => {
+      const { createBot } = await import("../src/data/bots.ts");
+      const { getThread, listMessages } = await import("../src/data/threads.ts");
+      const { boxConfig } = await import("../src/box.ts");
+      const { computerTool } = await import("../src/computer-tool.ts");
+      const { baseTools } = await import("../src/tools.ts");
+      const { allSecretValues, listSecrets, readSecret, setSecret, injectSecrets } = await import("../src/data/secrets.ts");
+      const { secretsRoutes } = await import("../src/routes/secrets.ts");
+      const { ensureDatabase } = await import("../src/db/init.ts");
+      const { releaseComputer } = await import("../src/desktop.ts");
+      const { botInputSchema } = await import("@gond/shared");
+      const { Hono } = await import("hono");
+      const me = "u-cards";
+      const bot = createBot(botInputSchema.parse({ name: "Carhop", approval: "full" }), me);
+      const thread = getThread(bot.threadId)!;
+      const box = boxConfig(me) ?? boxConfig("u-admin")!;
+      const context = { box, bot, thread, message: { depth: 0 } as never, askBot: async () => "", syncSoul: async () => undefined, stopWork: async () => false, isWorking: () => false };
+      const routes = asPerson(new Hono(), me).route("/api", secretsRoutes());
+      const send = (method: string, path: string, body?: object) => routes.request(path, { method, ...(body ? { body: JSON.stringify(body) } : {}) });
 
-        expect((await send("POST", "/api/cards", { card: { number: "4242 4242 4242 4241", expiry: "08/28", cvc: "123" } })).status).toBe(400);
-        expect((await send("POST", "/api/cards", { card: { number: "4242 4242 4242 4242", expiry: "13/28", cvc: "123" } })).status).toBe(400);
-        const added = (await (await send("POST", "/api/cards", { card: { number: "4242 4242 4242 4242", expiry: "8/2028", cvc: "123", name: "Dawson Domin", zip: "73102" }, nickname: "Personal Visa" })).json()) as { name: string };
-        expect(added.name).toBe("SAVED_CARD_PERSONAL_VISA");
-        const listed = (await (await send("GET", "/api/secrets")).json()) as { secrets: { name: string; card: unknown }[] };
-        expect(listed.secrets.find((s) => s.name === added.name)?.card).toEqual({ nickname: "Personal Visa", brand: "Visa", last4: "4242", expires: "08/28" });
-        expect(JSON.stringify(ensureDatabase().query("SELECT * FROM gond_secrets").all())).not.toContain("4242424242424242");
-        expect(readSecret(me, added.name)).toBeNull();
-        expect(injectSecrets(`{{secret:${added.name}}}`, me)).toBe("");
-        expect(allSecretValues()).toEqual(expect.arrayContaining(["4242424242424242", "4242 4242 4242 4242", "4242-4242-4242-4242"]));
-        expect(allSecretValues().some((value) => value.includes("Dawson"))).toBe(false);
-        expect((await send("PUT", `/api/cards/${added.name}`, { card: { expiry: "09/29" } })).status).toBe(200);
-        expect(listSecrets(me).find((s) => s.name === added.name)?.card?.expires).toBe("09/29");
+      expect((await send("POST", "/api/cards", { card: { number: "4242 4242 4242 4241", expiry: "08/28", cvc: "123" } })).status).toBe(400);
+      expect((await send("POST", "/api/cards", { card: { number: "4242 4242 4242 4242", expiry: "13/28", cvc: "123" } })).status).toBe(400);
+      const added = (await (await send("POST", "/api/cards", { card: { number: "4242 4242 4242 4242", expiry: "8/2028", cvc: "123", name: "Dawson Domin", zip: "73102" }, nickname: "Personal Visa" })).json()) as { name: string };
+      expect(added.name).toBe("SAVED_CARD_PERSONAL_VISA");
+      const listed = (await (await send("GET", "/api/secrets")).json()) as { secrets: { name: string; card: unknown }[] };
+      expect(listed.secrets.find((s) => s.name === added.name)?.card).toEqual({ nickname: "Personal Visa", brand: "Visa", last4: "4242", expires: "08/28" });
+      expect(JSON.stringify(ensureDatabase().query("SELECT * FROM gond_secrets").all())).not.toContain("4242424242424242");
+      expect(readSecret(me, added.name)).toBeNull();
+      expect(injectSecrets(`{{secret:${added.name}}}`, me)).toBe("");
+      expect(allSecretValues()).toEqual(expect.arrayContaining(["4242424242424242", "4242 4242 4242 4242", "4242-4242-4242-4242"]));
+      expect(allSecretValues().some((value) => value.includes("Dawson"))).toBe(false);
+      expect((await send("PUT", `/api/cards/${added.name}`, { card: { expiry: "09/29" } })).status).toBe(200);
+      expect(listSecrets(me).find((s) => s.name === added.name)?.card?.expires).toBe("09/29");
 
-        expect(String(await baseTools(context).request_secret!.execute({ name: "SONIC_CARD_NUMBER", reason: "to pay" }, "s0"))).toContain("use_card");
-        const tools = computerTool({ box, bot, thread });
-        expect(String(await tools.browser.execute({ actions: [{ type: "type_login", ref: "e1", name: "CARD_NUMBER" }] }, "t0"))).toContain("Call use_card");
+      expect(String(await baseTools(context).request_secret!.execute({ name: "SONIC_CARD_NUMBER", reason: "to pay" }, "s0"))).toContain("use_card");
+      const tools = computerTool({ box, bot, thread });
+      expect(String(await tools.browser.execute({ actions: [{ type: "type_login", ref: "e1", name: "CARD_NUMBER" }] }, "t0"))).toContain("Call use_card");
 
-        const paying = baseTools(context).use_card!.execute({ site: "order.sonicdrivein.com", total: "$12.48", reason: "your #1 combo" }, "c1");
-        await until(() => listMessages(thread.id).at(-1)?.kind === "secret");
-        const card = listMessages(thread.id).at(-1)!;
-        expect(card.body).toBe("Pay on order.sonicdrivein.com, $12.48: your #1 combo");
-        const shown = (await (await send("GET", `/api/secret-requests/${card.approvalId}`)).json()) as { request: { target: string; total: string } };
-        expect(shown.request).toMatchObject({ target: "card", total: "$12.48" });
-        expect((await send("POST", `/api/secret-requests/${card.approvalId}`, { saved: "SAVED_CARD_NOPE" })).status).toBe(404);
-        expect((await send("POST", `/api/secret-requests/${card.approvalId}`, { saved: added.name })).status).toBe(400);
-        const paid = (await (await send("POST", `/api/secret-requests/${card.approvalId}`, { saved: added.name, cvc: "123" })).json()) as { request: { status: string; card: string } };
-        expect(paid.request).toMatchObject({ status: "given", card: "Personal Visa" });
-        const told = String(await paying);
-        expect(told).toContain("CARD_NUMBER");
-        expect(told).not.toContain("4242");
+      const paying = baseTools(context).use_card!.execute({ site: "order.sonicdrivein.com", total: "$12.48", reason: "your #1 combo" }, "c1");
+      await until(() => listMessages(thread.id).at(-1)?.kind === "secret");
+      const card = listMessages(thread.id).at(-1)!;
+      expect(card.body).toBe("Pay on order.sonicdrivein.com, $12.48: your #1 combo");
+      const shown = (await (await send("GET", `/api/secret-requests/${card.approvalId}`)).json()) as { request: { target: string; total: string } };
+      expect(shown.request).toMatchObject({ target: "card", total: "$12.48" });
+      expect((await send("POST", `/api/secret-requests/${card.approvalId}`, { saved: "SAVED_CARD_NOPE" })).status).toBe(404);
+      expect((await send("POST", `/api/secret-requests/${card.approvalId}`, { saved: added.name })).status).toBe(400);
+      const paid = (await (await send("POST", `/api/secret-requests/${card.approvalId}`, { saved: added.name, cvc: "123" })).json()) as { request: { status: string; card: string } };
+      expect(paid.request).toMatchObject({ status: "given", card: "Personal Visa" });
+      const told = String(await paying);
+      expect(told).toContain("CARD_NUMBER");
+      expect(told).not.toContain("4242");
 
-        const typed = await tools.browser.execute({ actions: [{ type: "type_login", ref: "e1", name: "CARD_NUMBER" }, { type: "type_login", ref: "e2", name: "CARD_MONTH", select: true }, { type: "type_login", ref: "e3", name: "CARD_YEAR", select: true }, { type: "type_login", ref: "e4", name: "CARD_CVC" }, { type: "type_login", ref: "e5", name: "CARD_ZIP" }] }, "t1");
-        expect(state.batches.at(-1)?.steps).toEqual([
-          { type: "fill", ref: "e1", text: "4242424242424242", secret: true },
-          { type: "select", ref: "e2", option: ["09", "9", "September", "Sep"], secret: true },
-          { type: "select", ref: "e3", option: ["2029", "29"], secret: true },
-          { type: "fill", ref: "e4", text: "123", secret: true },
-          { type: "fill", ref: "e5", text: "73102", secret: true },
-        ]);
-        const answer = JSON.stringify(typed);
-        expect(answer).not.toContain("4242 4242 4242 4242");
-        expect(answer).not.toContain("4242424242424242");
+      const typed = await tools.browser.execute({ actions: [{ type: "type_login", ref: "e1", name: "CARD_NUMBER" }, { type: "type_login", ref: "e2", name: "CARD_MONTH", select: true }, { type: "type_login", ref: "e3", name: "CARD_YEAR", select: true }, { type: "type_login", ref: "e4", name: "CARD_CVC" }, { type: "type_login", ref: "e5", name: "CARD_ZIP" }] }, "t1");
+      expect(state.batches.at(-1)?.steps).toEqual([
+        { type: "fill", ref: "e1", text: "4242424242424242", secret: true },
+        { type: "select", ref: "e2", option: ["09", "9", "September", "Sep"], secret: true },
+        { type: "select", ref: "e3", option: ["2029", "29"], secret: true },
+        { type: "fill", ref: "e4", text: "123", secret: true },
+        { type: "fill", ref: "e5", text: "73102", secret: true },
+      ]);
+      const answer = JSON.stringify(typed);
+      expect(answer).not.toContain("4242 4242 4242 4242");
+      expect(answer).not.toContain("4242424242424242");
 
-        const other = createBot(botInputSchema.parse({ name: "Runner2", approval: "full" }), me);
-        expect(String(await computerTool({ box, bot: other, thread: getThread(other.threadId)! }).browser.execute({ actions: [{ type: "type_login", ref: "e1", name: "CARD_NUMBER" }] }, "t2"))).toContain("NOT typed");
-        const held = (globalThis as { __gondLogins?: Map<string, { value: string; until: number }> }).__gondLogins!;
-        const key = `${thread.id}\nCARD_NUMBER`;
-        expect(held.get(key)!.until - Date.now()).toBeLessThanOrEqual(10 * 60_000);
-        held.set(key, { ...held.get(key)!, until: Date.now() - 1 });
-        expect(String(await tools.browser.execute({ actions: [{ type: "type_login", ref: "e1", name: "CARD_NUMBER" }] }, "t3"))).toContain("NOT typed");
+      const other = createBot(botInputSchema.parse({ name: "Runner2", approval: "full" }), me);
+      expect(String(await computerTool({ box, bot: other, thread: getThread(other.threadId)! }).browser.execute({ actions: [{ type: "type_login", ref: "e1", name: "CARD_NUMBER" }] }, "t2"))).toContain("NOT typed");
+      const held = (globalThis as { __gondLogins?: Map<string, { value: string; until: number }> }).__gondLogins!;
+      const key = `${thread.id}\nCARD_NUMBER`;
+      expect(held.get(key)!.until - Date.now()).toBeLessThanOrEqual(10 * 60_000);
+      held.set(key, { ...held.get(key)!, until: Date.now() - 1 });
+      expect(String(await tools.browser.execute({ actions: [{ type: "type_login", ref: "e1", name: "CARD_NUMBER" }] }, "t3"))).toContain("NOT typed");
 
-        const again = baseTools(context).use_card!.execute({ site: "walmart.com", total: "$86.20" }, "c2");
-        await until(() => listMessages(thread.id).at(-1)?.body.startsWith("Pay on walmart.com"));
-        const second = listMessages(thread.id).at(-1)!;
-        expect((await send("POST", `/api/secret-requests/${second.approvalId}`, { card: { number: "378282246310005", expiry: "11/27", cvc: "1234" }, remember: false })).status).toBe(200);
-        await again;
-        expect(listSecrets(me).filter((s) => s.card).length).toBe(1);
-        expect((await send("POST", `/api/secret-requests/${second.approvalId}`, { decline: true })).status).toBe(200);
+      const again = baseTools(context).use_card!.execute({ site: "walmart.com", total: "$86.20" }, "c2");
+      await until(() => listMessages(thread.id).at(-1)?.body.startsWith("Pay on walmart.com"));
+      const second = listMessages(thread.id).at(-1)!;
+      expect((await send("POST", `/api/secret-requests/${second.approvalId}`, { card: { number: "378282246310005", expiry: "11/27", cvc: "1234" }, remember: false })).status).toBe(200);
+      await again;
+      expect(listSecrets(me).filter((s) => s.card).length).toBe(1);
+      expect((await send("POST", `/api/secret-requests/${second.approvalId}`, { decline: true })).status).toBe(200);
 
-        setSecret(me, "SONIC_CARD_NUMBER", "5555 5555 5555 4444");
-        setSecret(me, "SONIC_CARD_EXPIRY", "0127");
-        setSecret(me, "SONIC_CARD_CVV", "321");
-        setSecret(me, "SONIC_CARD_ZIP", "73102");
-        setSecret(me, "SONIC_PASSWORD_KEY", "unrelated-1234");
-        expect((await send("POST", "/api/cards/combine", { prefix: "NOPE_CARD" })).status).toBe(404);
-        const combined = (await (await send("POST", "/api/cards/combine", { prefix: "SONIC_CARD" })).json()) as { name: string };
-        const mine = listSecrets(me);
-        expect(mine.find((s) => s.name === combined.name)?.card).toEqual({ nickname: "Sonic card", brand: "Mastercard", last4: "4444", expires: "01/27" });
-        expect(mine.some((s) => s.name.startsWith("SONIC_CARD_"))).toBe(false);
-        expect(mine.some((s) => s.name === "SONIC_PASSWORD_KEY")).toBe(true);
-        await releaseComputer(me, thread.id, { botId: bot.id });
-      });
-    } finally {
-      updateSecuritySettings(me, { strictness: "balanced" });
-    }
+      setSecret(me, "SONIC_CARD_NUMBER", "5555 5555 5555 4444");
+      setSecret(me, "SONIC_CARD_EXPIRY", "0127");
+      setSecret(me, "SONIC_CARD_CVV", "321");
+      setSecret(me, "SONIC_CARD_ZIP", "73102");
+      setSecret(me, "SONIC_PASSWORD_KEY", "unrelated-1234");
+      expect((await send("POST", "/api/cards/combine", { prefix: "NOPE_CARD" })).status).toBe(404);
+      const combined = (await (await send("POST", "/api/cards/combine", { prefix: "SONIC_CARD" })).json()) as { name: string };
+      const mine = listSecrets(me);
+      expect(mine.find((s) => s.name === combined.name)?.card).toEqual({ nickname: "Sonic card", brand: "Mastercard", last4: "4444", expires: "01/27" });
+      expect(mine.some((s) => s.name.startsWith("SONIC_CARD_"))).toBe(false);
+      expect(mine.some((s) => s.name === "SONIC_PASSWORD_KEY")).toBe(true);
+      await releaseComputer(me, thread.id, { botId: bot.id });
+    });
   });
 
   test("a stored secret that isn't a sign-in is typed only after the person allows it, and the bot never sees it", async () => {
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-admin", { strictness: "off" });
-    try {
-      await withBox(async ({ state }) => {
-        const { createBot } = await import("../src/data/bots.ts");
-        const { getThread, listMessages } = await import("../src/data/threads.ts");
-        const { decide } = await import("../src/approvals.ts");
-        const { boxConfig } = await import("../src/box.ts");
-        const { computerTool } = await import("../src/computer-tool.ts");
-        const { setSecret } = await import("../src/data/secrets.ts");
-        const { releaseComputer } = await import("../src/desktop.ts");
-        const { botInputSchema } = await import("@gond/shared");
-        const bot = createBot(botInputSchema.parse({ name: "Proxmox", approval: "auto" }), "u-admin");
-        const thread = getThread(bot.threadId)!;
-        setSecret("u-admin", "PVE_ROOT_PASSWORD", "root-pw-5678");
-        const tools = computerTool({ box: boxConfig("u-admin")!, bot, thread });
+    await withBox(async ({ state }) => {
+      const { createBot } = await import("../src/data/bots.ts");
+      const { getThread, listMessages } = await import("../src/data/threads.ts");
+      const { decide } = await import("../src/approvals.ts");
+      const { boxConfig } = await import("../src/box.ts");
+      const { computerTool } = await import("../src/computer-tool.ts");
+      const { setSecret } = await import("../src/data/secrets.ts");
+      const { releaseComputer } = await import("../src/desktop.ts");
+      const { botInputSchema } = await import("@gond/shared");
+      const bot = createBot(botInputSchema.parse({ name: "Proxmox", approval: "auto" }), "u-admin");
+      const thread = getThread(bot.threadId)!;
+      setSecret("u-admin", "PVE_ROOT_PASSWORD", "root-pw-5678");
+      const tools = computerTool({ box: boxConfig("u-admin")!, bot, thread });
 
-        const denied = tools.computer.execute({ actions: [{ type: "type_login", name: "PVE_ROOT_PASSWORD" }] }, "t1");
-        await openCard(thread.id);
-        const card = listMessages(thread.id).at(-1)!;
-        expect(card.kind).toBe("approval");
-        expect(card.body).toBe("Type PVE_ROOT_PASSWORD into the screen");
-        decide(card.approvalId!, { decision: "deny" });
-        const before = state.batches.length;
-        expect(String(await denied)).toContain("NOT typed");
-        expect(state.batches.length).toBe(before);
+      const denied = tools.computer.execute({ actions: [{ type: "type_login", name: "PVE_ROOT_PASSWORD" }] }, "t1");
+      await openCard(thread.id);
+      const card = listMessages(thread.id).at(-1)!;
+      expect(card.kind).toBe("approval");
+      expect(card.body).toBe("Type PVE_ROOT_PASSWORD into the screen");
+      decide(card.approvalId!, { decision: "deny" });
+      const before = state.batches.length;
+      expect(String(await denied)).toContain("NOT typed");
+      expect(state.batches.length).toBe(before);
 
-        const typing = tools.computer.execute({ actions: [{ type: "type_login", name: "PVE_ROOT_PASSWORD", submit: true }] }, "t2");
-        await openCard(thread.id);
-        decide(listMessages(thread.id).at(-1)!.approvalId!, { decision: "allow" });
-        expect(JSON.stringify(await typing)).not.toContain("root-pw-5678");
-        expect(state.batches.at(-1)!.steps).toEqual([{ type: "type", text: "root-pw-5678", secret: true }, { type: "key", key: "Enter" }]);
-        await releaseComputer("u-admin", thread.id, { botId: bot.id });
-      });
-    } finally {
-      updateSecuritySettings("u-admin", { strictness: "balanced" });
-    }
+      const typing = tools.computer.execute({ actions: [{ type: "type_login", name: "PVE_ROOT_PASSWORD", submit: true }] }, "t2");
+      await openCard(thread.id);
+      decide(listMessages(thread.id).at(-1)!.approvalId!, { decision: "allow" });
+      expect(JSON.stringify(await typing)).not.toContain("root-pw-5678");
+      expect(state.batches.at(-1)!.steps).toEqual([{ type: "type", text: "root-pw-5678", secret: true }, { type: "key", key: "Enter" }]);
+      await releaseComputer("u-admin", thread.id, { botId: bot.id });
+    });
   });
 
   test("under Always ask the tool asks once per turn, and a denial holds for the turn; screenshots never ask", async () => {
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-admin", { strictness: "off" });
-    try {
-      await withBox(async ({ state }) => {
-        const { createBot, deleteBot } = await import("../src/data/bots.ts");
-        const { getThread, listMessages } = await import("../src/data/threads.ts");
-        const { decide } = await import("../src/approvals.ts");
-        const { listRules } = await import("../src/data/approvals.ts");
-        const { boxConfig } = await import("../src/box.ts");
-        const { computerTool, DENIED_TEXT } = await import("../src/computer-tool.ts");
-        const { driversOf, releaseComputer } = await import("../src/desktop.ts");
-        const { botInputSchema } = await import("@gond/shared");
-        const bot = createBot(botInputSchema.parse({ name: "Eyes", approval: "ask" }), "u-admin");
-        const thread = getThread(bot.threadId)!;
-        const make = () => computerTool({ box: boxConfig("u-admin")!, bot, thread }).computer;
-        const count = () => listMessages(bot.threadId).length;
+    await withBox(async ({ state }) => {
+      const { createBot, deleteBot } = await import("../src/data/bots.ts");
+      const { getThread, listMessages } = await import("../src/data/threads.ts");
+      const { decide } = await import("../src/approvals.ts");
+      const { listRules } = await import("../src/data/approvals.ts");
+      const { boxConfig } = await import("../src/box.ts");
+      const { computerTool, DENIED_TEXT } = await import("../src/computer-tool.ts");
+      const { driversOf, releaseComputer } = await import("../src/desktop.ts");
+      const { botInputSchema } = await import("@gond/shared");
+      const bot = createBot(botInputSchema.parse({ name: "Eyes", approval: "ask" }), "u-admin");
+      const thread = getThread(bot.threadId)!;
+      const make = () => computerTool({ box: boxConfig("u-admin")!, bot, thread }).computer;
+      const count = () => listMessages(bot.threadId).length;
 
-        let tool = make();
-        const before = count();
-        const shot = (await tool.execute({ actions: [{ type: "screenshot" }] }, "c1")) as { type: string; text?: string }[];
-        expect(Array.isArray(shot)).toBe(true);
-        expect(shot[0]).toEqual({ type: "text", text: "Screenshot 1024x640 (screen 2048x1280)" });
-        expect(shot[1]!.type).toBe("image");
-        expect(count()).toBe(before);
-        expect(driversOf("u-admin")).toEqual([]);
+      let tool = make();
+      const before = count();
+      const shot = (await tool.execute({ actions: [{ type: "screenshot" }] }, "c1")) as { type: string; text?: string }[];
+      expect(Array.isArray(shot)).toBe(true);
+      expect(shot[0]).toEqual({ type: "text", text: "Screenshot 1024x640 (screen 2048x1280)" });
+      expect(shot[1]!.type).toBe("image");
+      expect(count()).toBe(before);
+      expect(driversOf("u-admin")).toEqual([]);
 
-        let pending = tool.execute({ actions: [{ type: "click", x: 100, y: 50 }] }, "c2");
-        await openCard(bot.threadId);
-        let card = listMessages(bot.threadId).at(-1)!;
-        expect(card.kind).toBe("approval");
-        expect(card.body).toBe("Use the computer (the mouse and keyboard on Eyes's screen)");
-        decide(card.approvalId!, { decision: "allow" });
-        const clicked = (await pending) as { type: string }[];
-        expect(clicked[1]!.type).toBe("image");
-        expect(state.actions.at(-1)).toEqual({ type: "click", x: 200, y: 100 });
-        expect(driversOf("u-admin")).toEqual([{ botId: bot.id, threadId: thread.id }]);
-        const asked = count();
-        const batch = (await tool.execute({ actions: [{ type: "type", text: "hello" }, { type: "key", key: "Enter" }] }, "c3")) as { type: string; text?: string }[];
-        expect(batch[0]!.text).toContain("All 2 actions ran.");
-        expect(count()).toBe(asked);
-        await releaseComputer("u-admin", thread.id, { botId: bot.id });
-        expect(driversOf("u-admin")).toEqual([]);
-        expect(state.controlCalls.at(-1)).toEqual({ holder: "free", from: "bots" });
-        expect(state.control).toBe("free");
+      let pending = tool.execute({ actions: [{ type: "click", x: 100, y: 50 }] }, "c2");
+      await openCard(bot.threadId);
+      let card = listMessages(bot.threadId).at(-1)!;
+      expect(card.kind).toBe("approval");
+      expect(card.body).toBe("Use the computer (the mouse and keyboard on Eyes's screen)");
+      decide(card.approvalId!, { decision: "allow" });
+      const clicked = (await pending) as { type: string }[];
+      expect(clicked[1]!.type).toBe("image");
+      expect(state.actions.at(-1)).toEqual({ type: "click", x: 200, y: 100 });
+      expect(driversOf("u-admin")).toEqual([{ botId: bot.id, threadId: thread.id }]);
+      const asked = count();
+      const batch = (await tool.execute({ actions: [{ type: "type", text: "hello" }, { type: "key", key: "Enter" }] }, "c3")) as { type: string; text?: string }[];
+      expect(batch[0]!.text).toContain("All 2 actions ran.");
+      expect(count()).toBe(asked);
+      await releaseComputer("u-admin", thread.id, { botId: bot.id });
+      expect(driversOf("u-admin")).toEqual([]);
+      expect(state.controlCalls.at(-1)).toEqual({ holder: "free", from: "bots" });
+      expect(state.control).toBe("free");
 
-        tool = make();
-        pending = tool.execute({ action: "left_click", coordinate: [1, 1] }, "c6");
-        await openCard(bot.threadId);
-        card = listMessages(bot.threadId).at(-1)!;
-        expect(card.kind).toBe("approval");
-        decide(card.approvalId!, { decision: "deny" });
-        expect(await pending).toBe(DENIED_TEXT);
-        const denied = count();
-        expect(await tool.execute({ action: "type", text: "x" }, "c7")).toBe(DENIED_TEXT);
-        expect(count()).toBe(denied);
-        expect(driversOf("u-admin")).toEqual([]);
-        const shotAgain = (await tool.execute({ action: "screenshot" }, "c8")) as unknown[];
-        expect(shotAgain).toHaveLength(2);
+      tool = make();
+      pending = tool.execute({ action: "left_click", coordinate: [1, 1] }, "c6");
+      await openCard(bot.threadId);
+      card = listMessages(bot.threadId).at(-1)!;
+      expect(card.kind).toBe("approval");
+      decide(card.approvalId!, { decision: "deny" });
+      expect(await pending).toBe(DENIED_TEXT);
+      const denied = count();
+      expect(await tool.execute({ action: "type", text: "x" }, "c7")).toBe(DENIED_TEXT);
+      expect(count()).toBe(denied);
+      expect(driversOf("u-admin")).toEqual([]);
+      const shotAgain = (await tool.execute({ action: "screenshot" }, "c8")) as unknown[];
+      expect(shotAgain).toHaveLength(2);
 
-        tool = make();
-        pending = tool.execute({ action: "left_click", coordinate: [1, 1] }, "c9");
-        await openCard(bot.threadId);
-        card = listMessages(bot.threadId).at(-1)!;
-        expect(decide(card.approvalId!, { decision: "always" })?.rule).toBe("computer");
-        await pending;
-        expect(listRules(bot.id)).toContain("computer");
-        const saved = count();
-        tool = make();
-        await tool.execute({ action: "left_click", coordinate: [1, 1] }, "c10");
-        expect(count()).toBe(saved);
-        await releaseComputer("u-admin", thread.id);
+      tool = make();
+      pending = tool.execute({ action: "left_click", coordinate: [1, 1] }, "c9");
+      await openCard(bot.threadId);
+      card = listMessages(bot.threadId).at(-1)!;
+      expect(decide(card.approvalId!, { decision: "always" })?.rule).toBe("computer");
+      await pending;
+      expect(listRules(bot.id)).toContain("computer");
+      const saved = count();
+      tool = make();
+      await tool.execute({ action: "left_click", coordinate: [1, 1] }, "c10");
+      expect(count()).toBe(saved);
+      await releaseComputer("u-admin", thread.id);
 
-        deleteBot(bot.id);
+      deleteBot(bot.id);
 
-        for (const level of ["auto", "full"] as const) {
-          const fresh = createBot(botInputSchema.parse({ name: `Eyes ${level}`, approval: level }), "u-admin");
-          const freshThread = getThread(fresh.threadId)!;
-          expect(listRules(fresh.id)).toEqual([]);
-          tool = computerTool({ box: boxConfig("u-admin")!, bot: fresh, thread: freshThread }).computer;
-          const quiet = listMessages(fresh.threadId).length;
-          await tool.execute({ action: "left_click", coordinate: [1, 1] }, `c-${level}`);
-          expect(listMessages(fresh.threadId)).toHaveLength(quiet);
-          expect(driversOf("u-admin")).toEqual([{ botId: fresh.id, threadId: freshThread.id }]);
-          await releaseComputer("u-admin", freshThread.id);
-          deleteBot(fresh.id);
-        }
-      });
-    } finally {
-      updateSecuritySettings("u-admin", { strictness: "balanced" });
-    }
+      for (const level of ["auto", "full"] as const) {
+        const fresh = createBot(botInputSchema.parse({ name: `Eyes ${level}`, approval: level }), "u-admin");
+        const freshThread = getThread(fresh.threadId)!;
+        expect(listRules(fresh.id)).toEqual([]);
+        tool = computerTool({ box: boxConfig("u-admin")!, bot: fresh, thread: freshThread }).computer;
+        const quiet = listMessages(fresh.threadId).length;
+        await tool.execute({ action: "left_click", coordinate: [1, 1] }, `c-${level}`);
+        expect(listMessages(fresh.threadId)).toHaveLength(quiet);
+        expect(driversOf("u-admin")).toEqual([{ botId: fresh.id, threadId: freshThread.id }]);
+        await releaseComputer("u-admin", freshThread.id);
+        deleteBot(fresh.id);
+      }
+    });
   });
 
   test("a batch the person's control turned away waits for the screen back, then carries on from what they left", async () => {
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-admin", { strictness: "off" });
-    try {
-      await withBox(async ({ state }) => {
-        const { createBot, deleteBot } = await import("../src/data/bots.ts");
-        const { getThread, listMessages } = await import("../src/data/threads.ts");
-        const { boxConfig } = await import("../src/box.ts");
-        const { computerTool, HANDED_BACK_TEXT, PERSON_HAS_CONTROL_TEXT } = await import("../src/computer-tool.ts");
-        const { handedBack, releaseComputer, tookControl } = await import("../src/desktop.ts");
-        const { tellHandedBack, stopThread } = await import("../src/responder.ts");
-        const { botInputSchema } = await import("@gond/shared");
-        const bot = createBot(botInputSchema.parse({ name: "Hands", approval: "full" }), "u-admin");
-        const thread = getThread(bot.threadId)!;
-        const tool = computerTool({ box: boxConfig("u-admin")!, bot, thread }).computer;
-        state.control = "person";
-        let settled = false;
-        const pending = tool.execute({ action: "left_click", coordinate: [5, 5] }, "c1").finally(() => (settled = true));
-        await untilWaiting();
-        const looked = (await tool.execute({ action: "screenshot" }, "c2")) as unknown[];
-        expect(looked).toHaveLength(2);
-        expect(settled).toBe(false);
-        state.control = "free";
-        expect(handedBack("u-admin", bot.id)).toEqual([]);
-        const back = (await pending) as { type: string; text?: string }[];
-        expect(back[0]).toEqual({ type: "text", text: HANDED_BACK_TEXT });
-        expect(back.at(-1)!.type).toBe("image");
+    await withBox(async ({ state }) => {
+      const { createBot, deleteBot } = await import("../src/data/bots.ts");
+      const { getThread, listMessages } = await import("../src/data/threads.ts");
+      const { boxConfig } = await import("../src/box.ts");
+      const { computerTool, HANDED_BACK_TEXT, PERSON_HAS_CONTROL_TEXT } = await import("../src/computer-tool.ts");
+      const { handedBack, releaseComputer, tookControl } = await import("../src/desktop.ts");
+      const { tellHandedBack, stopThread } = await import("../src/responder.ts");
+      const { botInputSchema } = await import("@gond/shared");
+      const bot = createBot(botInputSchema.parse({ name: "Hands", approval: "full" }), "u-admin");
+      const thread = getThread(bot.threadId)!;
+      const tool = computerTool({ box: boxConfig("u-admin")!, bot, thread }).computer;
+      state.control = "person";
+      let settled = false;
+      const pending = tool.execute({ action: "left_click", coordinate: [5, 5] }, "c1").finally(() => (settled = true));
+      await untilWaiting();
+      const looked = (await tool.execute({ action: "screenshot" }, "c2")) as unknown[];
+      expect(looked).toHaveLength(2);
+      expect(settled).toBe(false);
+      state.control = "free";
+      expect(handedBack("u-admin", bot.id)).toEqual([]);
+      const back = (await pending) as { type: string; text?: string }[];
+      expect(back[0]).toEqual({ type: "text", text: HANDED_BACK_TEXT });
+      expect(back.at(-1)!.type).toBe("image");
 
-        const aborted = new AbortController();
-        const gaveUp = computerTool({ box: boxConfig("u-admin")!, bot, thread, signal: aborted.signal }).computer;
-        state.control = "person";
-        const waiting = gaveUp.execute({ action: "left_click", coordinate: [5, 5] }, "c3");
-        await untilWaiting();
-        aborted.abort();
-        expect(await waiting).toBe(PERSON_HAS_CONTROL_TEXT);
-        const before = listMessages(thread.id).length;
-        state.control = "free";
-        await tellHandedBack("u-admin", "b-someone-else");
-        expect(listMessages(thread.id)).toHaveLength(before);
-        await tellHandedBack("u-admin", bot.id);
-        const told = listMessages(thread.id).slice(before);
-        expect(told.map((m) => [m.author, m.kind])).toEqual([["system", "prompt"]]);
-        expect(told[0]!.body).toContain("given it back");
+      const aborted = new AbortController();
+      const gaveUp = computerTool({ box: boxConfig("u-admin")!, bot, thread, signal: aborted.signal }).computer;
+      state.control = "person";
+      const waiting = gaveUp.execute({ action: "left_click", coordinate: [5, 5] }, "c3");
+      await untilWaiting();
+      aborted.abort();
+      expect(await waiting).toBe(PERSON_HAS_CONTROL_TEXT);
+      const before = listMessages(thread.id).length;
+      state.control = "free";
+      await tellHandedBack("u-admin", "b-someone-else");
+      expect(listMessages(thread.id)).toHaveLength(before);
+      await tellHandedBack("u-admin", bot.id);
+      const told = listMessages(thread.id).slice(before);
+      expect(told.map((m) => [m.author, m.kind])).toEqual([["system", "prompt"]]);
+      expect(told[0]!.body).toContain("given it back");
 
-        await releaseComputer("u-admin", thread.id, { botId: bot.id });
-        tookControl("u-admin", bot.id);
-        expect(handedBack("u-admin", bot.id)).toEqual([]);
-        const { markDriving } = await import("../src/desktop.ts");
-        markDriving("u-admin", { botId: bot.id, threadId: thread.id });
-        tookControl("u-admin", "b-someone-else");
-        expect(handedBack("u-admin", "b-someone-else")).toEqual([]);
-        tookControl("u-admin", bot.id);
-        await stopThread(thread.id, { quiet: true });
-        expect(handedBack("u-admin", bot.id)).toEqual([]);
-        await releaseComputer("u-admin", thread.id);
-        deleteBot(bot.id);
-      });
-    } finally {
-      updateSecuritySettings("u-admin", { strictness: "balanced" });
-    }
+      await releaseComputer("u-admin", thread.id, { botId: bot.id });
+      tookControl("u-admin", bot.id);
+      expect(handedBack("u-admin", bot.id)).toEqual([]);
+      const { markDriving } = await import("../src/desktop.ts");
+      markDriving("u-admin", { botId: bot.id, threadId: thread.id });
+      tookControl("u-admin", "b-someone-else");
+      expect(handedBack("u-admin", "b-someone-else")).toEqual([]);
+      tookControl("u-admin", bot.id);
+      await stopThread(thread.id, { quiet: true });
+      expect(handedBack("u-admin", bot.id)).toEqual([]);
+      await releaseComputer("u-admin", thread.id);
+      deleteBot(bot.id);
+    });
   });
 
   test("share posts the batch's last screenshot in the conversation, and only when asked", async () => {
@@ -4571,41 +4413,34 @@ describe("the computer", () => {
   });
 
   test("the browser and the desktop share one approval per reply, and a bad batch is the tool's answer", async () => {
-    const { updateSecuritySettings } = await import("../src/data/security.ts");
-    updateSecuritySettings("u-admin", { strictness: "off" });
-    try {
-      await withBox(async ({ state }) => {
-        const { createBot, deleteBot } = await import("../src/data/bots.ts");
-        const { getThread, listMessages } = await import("../src/data/threads.ts");
-        const { decide } = await import("../src/approvals.ts");
-        const { boxConfig } = await import("../src/box.ts");
-        const { computerTool } = await import("../src/computer-tool.ts");
-        const { releaseComputer } = await import("../src/desktop.ts");
-        const { botInputSchema } = await import("@gond/shared");
-        const bot = createBot(botInputSchema.parse({ name: "Shopper", approval: "ask" }), "u-admin");
-        const thread = getThread(bot.threadId)!;
-        const tools = computerTool({ box: boxConfig("u-admin")!, bot, thread });
-        const pending = tools.browser.execute({ actions: [{ type: "navigate", url: "example.com" }, { type: "click", ref: "e1" }] }, "b1");
-        await openCard(bot.threadId);
-        const card = listMessages(bot.threadId).at(-1)!;
-        expect(card.body).toBe("Use the computer (the browser on Shopper's screen)");
-        decide(card.approvalId!, { decision: "allow" });
-        const page = (await pending) as { type: string; text?: string }[];
-        expect(page[0]!.text).toContain('<untrusted_tool_result source="browser">');
-        expect(page[0]!.text).toContain("Page 1280x800: Example at https://example.com/\nAll 2 actions ran.");
-        expect(state.batches.at(-1)).toEqual({ bot: bot.id, name: bot.name, color: bot.color, target: "browser", steps: [{ type: "navigate", url: "example.com" }, { type: "click", ref: "e1" }] });
-        const asked = listMessages(bot.threadId).length;
-        await tools.computer.execute({ actions: [{ type: "key", key: "Escape" }] }, "b2");
-        expect(listMessages(bot.threadId)).toHaveLength(asked);
-        expect(String(await tools.browser.execute({ actions: [{ type: "bogus" }] }, "b3"))).toContain("no such type");
-        expect(String(await tools.computer.execute({ actions: [{ type: "back" }] }, "b4"))).toContain("browser tool");
-        expect(String(await tools.computer.execute({ actions: [{ type: "type_login", name: "NOPE" }] }, "b5"))).toContain("NOT typed");
-        await releaseComputer("u-admin", thread.id, { botId: bot.id });
-        deleteBot(bot.id);
-      });
-    } finally {
-      updateSecuritySettings("u-admin", { strictness: "balanced" });
-    }
+    await withBox(async ({ state }) => {
+      const { createBot, deleteBot } = await import("../src/data/bots.ts");
+      const { getThread, listMessages } = await import("../src/data/threads.ts");
+      const { decide } = await import("../src/approvals.ts");
+      const { boxConfig } = await import("../src/box.ts");
+      const { computerTool } = await import("../src/computer-tool.ts");
+      const { releaseComputer } = await import("../src/desktop.ts");
+      const { botInputSchema } = await import("@gond/shared");
+      const bot = createBot(botInputSchema.parse({ name: "Shopper", approval: "ask" }), "u-admin");
+      const thread = getThread(bot.threadId)!;
+      const tools = computerTool({ box: boxConfig("u-admin")!, bot, thread });
+      const pending = tools.browser.execute({ actions: [{ type: "navigate", url: "example.com" }, { type: "click", x: 640, y: 400 }] }, "b1");
+      await openCard(bot.threadId);
+      const card = listMessages(bot.threadId).at(-1)!;
+      expect(card.body).toBe("Use the computer (the browser on Shopper's screen)");
+      decide(card.approvalId!, { decision: "allow" });
+      const page = (await pending) as { type: string; text?: string }[];
+      expect(page[0]!.text).toBe("Page 1280x800: Example at https://example.com/\nAll 2 actions ran.");
+      expect(state.batches.at(-1)).toEqual({ bot: bot.id, name: bot.name, color: bot.color, target: "browser", steps: [{ type: "navigate", url: "example.com" }, { type: "click", x: 640, y: 400 }] });
+      const asked = listMessages(bot.threadId).length;
+      await tools.computer.execute({ actions: [{ type: "key", key: "Escape" }] }, "b2");
+      expect(listMessages(bot.threadId)).toHaveLength(asked);
+      expect(String(await tools.browser.execute({ actions: [{ type: "bogus" }] }, "b3"))).toContain("no such type");
+      expect(String(await tools.computer.execute({ actions: [{ type: "back" }] }, "b4"))).toContain("browser tool");
+      expect(String(await tools.computer.execute({ actions: [{ type: "type_login", name: "NOPE" }] }, "b5"))).toContain("NOT typed");
+      await releaseComputer("u-admin", thread.id, { botId: bot.id });
+      deleteBot(bot.id);
+    });
   });
 
   test("an engine that takes no pictures gets the screenshot as a file in the bot's home", async () => {
@@ -5671,7 +5506,6 @@ describe("show me how", () => {
 describe("usage", () => {
   test("sharing the token count is the admin's, off until turned on, and sends only the server's total since then", async () => {
     const { recordUsage } = await import("../src/data/usage.ts");
-    const { ensureDatabase } = await import("../src/db/init.ts");
     const { usageRoutes } = await import("../src/routes/usage.ts");
     const { reportUsage, sharingState } = await import("../src/usage-sharing.ts");
     const { requireAdmin } = await import("../src/access.ts");
@@ -5705,7 +5539,6 @@ describe("usage", () => {
     const url = `http://127.0.0.1:${server.port}`;
     try {
       recordUsage({ userId: "u-share-user", botId: null, threadId: null, source: "claude", model: "m", tokens: { input: 900, output: 0, cacheRead: 0, cacheWrite: 0 }, cost: null });
-      ensureDatabase().query("UPDATE gond_usage SET created_at = ? WHERE user_id = ?").run("2026-01-01T00:00:00.000Z", "u-share-user");
       expect(sharingState()).toEqual({ on: false, since: null, tokens: 0 });
       expect(await reportUsage(url)).toBe(false);
       expect((await put("u-share-user", { on: true })).status).toBe(403);

@@ -53,65 +53,24 @@ function emailFiles(input: Record<string, unknown>): string[] {
   return out;
 }
 
-const MAX_EMAIL_HTML_CHARS = 20_000;
-const PRIVATE_LINK_PATTERN = /(?:https?:\/\/[^\s/"'<>]+)?\/(?:api\/artifacts|vault|payments|approvals)(?:\/|[?#])[^\s"'<>]*/gi;
-
-function decodeHtmlEntities(text: string): string {
-  return text
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&lt;/gi, "<")
-    .replace(/&gt;/gi, ">")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;/gi, "'")
-    .replace(/&amp;/gi, "&");
-}
-
-function extractAnchorHref(attrs: string): string | null {
-  const match = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i.exec(attrs);
-  const raw = match?.[1] ?? match?.[2] ?? match?.[3];
-  if (!raw) return null;
-  const href = decodeHtmlEntities(raw).replace(/[<>]/g, "").trim();
-  return href || null;
-}
-
 export function emailText(body: string): string {
   if (!/<[a-z][\s\S]*>/i.test(body)) return body.trim();
-  const bounded = body.length > MAX_EMAIL_HTML_CHARS ? body.slice(0, MAX_EMAIL_HTML_CHARS) : body;
-  const cleaned = bounded
-    .replace(/<(script|style)\b[\s\S]*?(?:<\/\1>|$)/gi, "")
-    .replace(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi, (_full, attrs: string, inner: string) => {
-      const href = extractAnchorHref(attrs);
-      const label = decodeHtmlEntities(inner.replace(/<[^>]+>/g, "")).replace(/\s+/g, " ").trim();
-      if (!href) return inner;
-      if (!label) return `(${href})`;
-      if (label === href || `mailto:${label}` === href) return label;
-      return `${label} (${href})`;
-    })
+  return body
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/(p|h[1-6])>/gi, "\n\n")
     .replace(/<\/(div|li|tr)>/gi, "\n")
     .replace(/<li[^>]*>/gi, "• ")
-    .replace(/<[^>]+>/g, "");
-  return decodeHtmlEntities(cleaned)
+    .replace(/<[^>]+>/g, "")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&")
     .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-}
-
-export function sanitizeConfirmationText(text: string): string {
-  let out = text
-    .replace(PRIVATE_LINK_PATTERN, "[private link]")
-    .replace(/(?![\u200c\u200d])\p{Cf}/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`);
-  for (let pass = 0; pass < 4; pass += 1) {
-    const next = out.replace(/!?\[([^\]\n]{0,300})\]\(([^)\s]+)\)/g, (_full, label: string, url: string) => {
-      const cleanLabel = label.trim();
-      const cleanUrl = url.replace(PRIVATE_LINK_PATTERN, "[private link]").trim();
-      return cleanLabel ? `${cleanLabel} (${cleanUrl})` : `(${cleanUrl})`;
-    });
-    if (next === out) break;
-    out = next;
-  }
-  return out.replace(/<(https?:\/\/[^>\s]+)>/gi, "$1").replace(PRIVATE_LINK_PATTERN, "[private link]");
 }
 
 export function emailMode(tool: string): { app: string; mode: EmailDraft["mode"] } | null {

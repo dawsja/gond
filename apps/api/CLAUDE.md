@@ -347,6 +347,14 @@ commit, things that stay true) hold here too.
   `sendDraftAction` (`draftIdOf`). "Ask for changes" carries a `note`; the
   next card `revises` it (`wordDiff`). Outcome, `edited` and `note` are
   kept.
+- **Email privacy** (`mail-check.ts`, Settings → Security): every profile
+  can turn its filter on or off. Apply it before tool results, check-ins,
+  and app events put mail in a bot's context. The history records which
+  checks withheld mail without saving the email content.
+- **Hidden email text** (`mail-visible.ts`): render the supported subset of
+  email HTML before calling the privacy model or returning a result. Omit
+  alternate bodies, metadata snippets and raw HTML. Unsupported styling
+  leaves the body out. This setting is independent of the sign-in guard.
 - **Tool labels in one place**: `toolLabel` in shared turns a raw tool
   and input into words (activity, work log, `approvalLine`,
   `ruleLabel`). The box sends raw `{ tool, input }`; nothing that matches

@@ -1,14 +1,14 @@
-import { escapeXmlTag, plainMarkdown, QUIET_REPLY, withoutQuietReply, wrapUntrusted, type Approval, type Bot, type CheckIns, type Message, type Thread } from "@gond/shared";
+import { plainMarkdown, QUIET_REPLY, withoutQuietReply, type Approval, type Bot, type CheckIns, type Message, type Thread } from "@gond/shared";
 import { composioConfigured, executeAction } from "./composio.ts";
 import { listApprovals } from "./data/approvals.ts";
 import { listBots, getPrimary } from "./data/bots.ts";
 import { botHasAnswered, checkInsOf, claimOffer, earlierCheckIns, markRun, personLinesIn, personLinesSince, primaryOwners, type CheckInState, type PersonLine } from "./data/check-ins.ts";
 import { listOpenDelegations, type Delegation } from "./data/delegations.ts";
 import { userTalk, userTimezone } from "./data/prefs.ts";
-import { getSecuritySettings, recordSecurityEvent } from "./data/security.ts";
+import { getSecuritySettings } from "./data/security.ts";
 import { listConnections } from "./data/settings.ts";
 import { listMessages, listThreads, postMessage } from "./data/threads.ts";
-import { redactPrivateEmails } from "./mail-check.ts";
+import { protectEmailResult } from "./mail-check.ts";
 import { sendPush } from "./push.ts";
 import { askOnce, canRoute } from "./router.ts";
 import { howToTalk } from "./souls.ts";
@@ -130,7 +130,7 @@ export function checkInPrompt(gathered: Gathered): string {
     waiting ? `Cards waiting on them:\n${waiting}` : "",
     stalled ? `Handed out and not back:\n${stalled}` : "",
     promises ? `What they said themselves over the last three days, where something they said they'd do would be:\n${promises}` : "",
-    emails ? `New unread email in their inbox (from outside Gond):\n${wrapUntrusted("gmail", `<email>\n${escapeXmlTag(emails, "email")}\n</email>`)}` : "",
+    emails ? `New unread email in their inbox (from outside Gond):\n<email>\n${emails}\n</email>` : "",
     earlier ? `Your earlier check-ins:\n${earlier}` : "",
     "What needs them now?",
   ]
@@ -158,46 +158,15 @@ export function emailsFrom(data: unknown): Email[] {
   });
 }
 
-function explainMailReasons(reasons: readonly string[]): string {
-  const phrases: string[] = [];
-  const add = (text: string) => {
-    if (!phrases.includes(text)) phrases.push(text);
-  };
-  for (const code of reasons) {
-    if (code === "access_secret") add("it contained a sign-in code or reset link");
-    else if (code === "no_model") add("no security model was available to check it");
-    else if (code === "timeout") add("the privacy check timed out");
-    else if (code === "aborted") add("the privacy check was cancelled");
-    else if (code === "oversized") add("it was too large to inspect safely");
-    else if (code === "invalid_response" || code === "model_mismatch") add("the privacy check returned an unexpected answer");
-    else if (code === "oauth_blocked") add("the privacy check couldn't use this sign-in");
-    else add("it couldn't be verified as safe to show");
-  }
-  return phrases.length ? phrases.join("; ") : "it couldn't be verified as safe to show";
-}
-
 async function newEmail(userId: string, since: string): Promise<Email[]> {
   if (!gmailConnected(userId)) return [];
   const after = Math.floor(Date.parse(since) / 1000);
   try {
     const data = await Promise.race([
-      executeAction(userId, "GMAIL_FETCH_EMAILS", { query: `in:inbox is:unread after:${after}`, max_results: EMAIL_MAX, include_payload: false, verbose: false }, "gmail"),
+      executeAction(userId, "GMAIL_FETCH_EMAILS", { query: `in:inbox is:unread after:${after}`, max_results: EMAIL_MAX, include_payload: getSecuritySettings(userId).hideHiddenEmailText, verbose: false }, "gmail"),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timed out")), EMAIL_TIMEOUT_MS)),
     ]);
-    const settings = getSecuritySettings(userId);
-    const checked = await redactPrivateEmails(data, { userId, enabled: settings.mailPrivacy, deadlineMs: 10_000 });
-    if (checked.withheldCount > 0) {
-      const noun = checked.withheldCount === 1 ? "email" : "emails";
-      recordSecurityEvent({
-        userId,
-        category: "mail_privacy",
-        tool: "GMAIL_FETCH_EMAILS",
-        source: "check-in:gmail",
-        verdict: "withheld",
-        reason: `Hid ${checked.withheldCount} ${noun} during a check-in because ${explainMailReasons(checked.reasons)}.`,
-      });
-    }
-    return emailsFrom(checked.value);
+    return emailsFrom(await protectEmailResult(data, { userId, tool: "GMAIL_FETCH_EMAILS", source: "check-in:gmail", deadlineMs: 10_000 }));
   } catch (error) {
     console.warn(`[gond] a check-in couldn't read the inbox: ${error instanceof Error ? error.message : error}`);
     return [];

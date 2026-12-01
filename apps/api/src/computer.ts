@@ -1,11 +1,9 @@
 import { mediaTypeFor, type Bot, type Thread } from "@gond/shared";
-import { askApproval, ENGINE_FILES_TEXT, expiredText, runApprovedAction, SCRIPTED_SCREEN_TEXT, scriptsTheScreen, setAsideText, summarize, touchesEngine } from "./approvals.ts";
+import { askApproval, ENGINE_FILES_TEXT, expiredText, SCRIPTED_SCREEN_TEXT, scriptsTheScreen, setAsideText, summarize, touchesEngine } from "./approvals.ts";
 import { execOnBox, previewBoxImage, readBoxFile, writeBoxFile, type BoxConfig } from "./box.ts";
 import type { DriverTool, ToolPart } from "./driver.ts";
 import { hideSecrets, readSecret } from "./data/secrets.ts";
 import { botHome, isMemoryFile, MEMORY_FILES_TEXT } from "./memory.ts";
-import { markTurnTaint } from "./taint.ts";
-import type { TurnOriginKind } from "./trust.ts";
 
 const COMMAND_TIMEOUT_MS = 10 * 60 * 1000;
 
@@ -36,32 +34,16 @@ export function fromHome(resolved: string): string {
   return `~/${resolved}`;
 }
 
-type Context = { box: BoxConfig; bot: Bot; thread: Thread; signal?: AbortSignal; origin?: TurnOriginKind; routineId?: string | null };
+type Context = { box: BoxConfig; bot: Bot; thread: Thread; signal?: AbortSignal };
 
-async function allowed(
-  context: Context,
-  tool: string,
-  input: Record<string, unknown>,
-  summary?: string,
-): Promise<{ denied: string } | { approvalId?: string }> {
-  if (scriptsTheScreen(tool, input)) return { denied: SCRIPTED_SCREEN_TEXT };
-  if (touchesEngine(tool, input, context.bot)) return { denied: ENGINE_FILES_TEXT };
-  const answer = await askApproval({
-    bot: context.bot,
-    threadId: context.thread.id,
-    tool,
-    input,
-    summary,
-    signal: context.signal,
-    origin: context.origin,
-    routineId: context.routineId,
-  });
-  const label = summary ?? summarize(tool, input);
-  if (answer.aside) return { denied: setAsideText(`for "${label}"`) };
-  if (answer.decision === "allow" || answer.decision === "always") return { approvalId: answer.approvalId };
-  if (answer.decision === "expired") return { denied: expiredText(`for "${label}"`) };
-  if (answer.blocked) return { denied: `NOT run: ${answer.reason ?? "blocked by security check"}.` };
-  return { denied: `The person denied "${label}". Do something else, or say what you would need.` };
+async function allowed(context: Context, tool: string, input: Record<string, unknown>): Promise<string | null> {
+  if (scriptsTheScreen(tool, input)) return SCRIPTED_SCREEN_TEXT;
+  if (touchesEngine(tool, input, context.bot)) return ENGINE_FILES_TEXT;
+  const { decision, aside } = await askApproval({ bot: context.bot, threadId: context.thread.id, tool, input, signal: context.signal });
+  if (aside) return setAsideText(`for "${summarize(tool, input)}"`);
+  if (decision === "allow" || decision === "always") return null;
+  if (decision === "expired") return expiredText(`for "${summarize(tool, input)}"`);
+  return `The person denied "${summarize(tool, input)}". Do something else, or say what you would need.`;
 }
 
 /** A stop hangs up on the box, which kills the command and whatever it started (a server, a watch); null then. */
@@ -83,14 +65,11 @@ export function computerTools(context: Context): Record<string, DriverTool> {
       execute: async (input) => {
         const command = String(input.command ?? "").trim();
         if (!command) return "No command given.";
-        const gate = await allowed(context, "Bash", { command });
-        if ("denied" in gate) return gate.denied;
+        const denied = await allowed(context, "Bash", { command });
+        if (denied) return denied;
         const cwd = typeof input.cwd === "string" && input.cwd.trim() ? resolvePath(bot.id, input.cwd) : home;
-        const ran = await runApprovedAction(gate.approvalId, () => runCommand(context, command, { cwd }));
-        if (!ran.ok) return ran.message;
-        const result = ran.value;
+        const result = await runCommand(context, command, { cwd });
         if (!result) return STOPPED;
-        markTurnTaint(context.signal, "bash", context.thread.id);
         const head = `exit ${result.exitCode}${result.timedOut ? " (timed out)" : ""}${result.signal ? ` (${result.signal})` : ""}`;
         return `${head}\n${result.output || "(no output)"}`;
       },
@@ -136,10 +115,9 @@ export function computerTools(context: Context): Record<string, DriverTool> {
         const content = String(input.content ?? "");
         if (scriptsTheScreen("Write", { content })) return SCRIPTED_SCREEN_TEXT;
         if (isMemoryFile(fromHome(file_path), bot.id)) return MEMORY_FILES_TEXT;
-        const gate = await allowed(context, "Write", { file_path: fromHome(file_path) });
-        if ("denied" in gate) return gate.denied;
-        const ran = await runApprovedAction(gate.approvalId, () => writeBoxFile(box, file_path, content));
-        if (!ran.ok) return ran.message;
+        const denied = await allowed(context, "Write", { file_path: fromHome(file_path) });
+        if (denied) return denied;
+        await writeBoxFile(box, file_path, content);
         return `Wrote ${file_path} (${content.length} characters).`;
       },
     },
@@ -161,15 +139,14 @@ export function computerTools(context: Context): Record<string, DriverTool> {
         if (!old_text) return "Give the text to replace.";
         if (scriptsTheScreen("Edit", { new_string: new_text })) return SCRIPTED_SCREEN_TEXT;
         if (isMemoryFile(fromHome(file_path), bot.id)) return MEMORY_FILES_TEXT;
-        const gate = await allowed(context, "Edit", { file_path: fromHome(file_path) });
-        if ("denied" in gate) return gate.denied;
+        const denied = await allowed(context, "Edit", { file_path: fromHome(file_path) });
+        if (denied) return denied;
         const file = await readBoxFile(box, file_path);
         if (typeof file.content !== "string") return `${file_path} isn't a text file.`;
         const count = file.content.split(old_text).length - 1;
         if (count === 0) return `That text isn't in ${file_path}. Read it again and match it exactly.`;
         if (count > 1) return `That text appears ${count} times in ${file_path}. Include more of what's around it so it names one place.`;
-        const ran = await runApprovedAction(gate.approvalId, () => writeBoxFile(box, file_path, file.content!.replace(old_text, new_text)));
-        if (!ran.ok) return ran.message;
+        await writeBoxFile(box, file_path, file.content.replace(old_text, new_text));
         return `Edited ${file_path}.`;
       },
     },
@@ -207,19 +184,11 @@ export function secretCommandTool(context: Context): Record<string, DriverTool> 
           else env[name] = value;
         }
         if (missing.length) return `NOT run: ${missing.join(", ")} ${missing.length === 1 ? "isn't" : "aren't"} stored. Ask the person for it with request_secret.`;
-        const gate = await allowed(
-          context,
-          "run_with_secrets",
-          { command, secrets: names },
-          `Run \`${command}\` with secrets ${names.join(", ")}`,
-        );
-        if ("denied" in gate) return gate.denied;
+        const denied = await allowed(context, "Bash", { command });
+        if (denied) return denied;
         const cwd = typeof input.cwd === "string" && input.cwd.trim() ? resolvePath(bot.id, input.cwd) : botHome(bot.id);
-        const ran = await runApprovedAction(gate.approvalId, () => runCommand(context, command, { cwd, env }));
-        if (!ran.ok) return ran.message;
-        const result = ran.value;
+        const result = await runCommand(context, command, { cwd, env });
         if (!result) return STOPPED;
-        markTurnTaint(context.signal, "bash", context.thread.id);
         const head = `exit ${result.exitCode}${result.timedOut ? " (timed out)" : ""}${result.signal ? ` (${result.signal})` : ""}`;
         return `${head}\n${scrubbed(result.output, env) || "(no output)"}`;
       },

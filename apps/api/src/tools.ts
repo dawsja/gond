@@ -1,8 +1,9 @@
-import { BOT_LIMITS, CHECK_IN_HOURS, isCheckInHours, type CheckIns, isNoteKind, NOTE_KINDS, type NoteKind, AVATAR_MAX_BYTES, CARD_FIELDS, cardLabel, IMAGE_ASPECTS, IMAGE_MODELS, MAX_IMAGE_REFERENCES, isImageAspect, ROOM_MAX_BOTS, draftIdOf, emailDraftOf, emailName, sendDraftAction, QUIET_REPLY, REACTIONS, isReaction, BOT_COLORS, BOT_EXPRESSIONS, BOT_SHAPES, LOGIN_FIELD_KINDS, MAX_SENT_FILE_BYTES, SKILL_LIMITS, botInputSchema, botModelFor, composioCard, handleOf, joinCommandLine, mentionsIn, mediaTypeFor, mcpServerInputSchema, hasKeyHeader, pickBotName, plainMarkdown, skillFilePath, wrapUntrusted, type Bot, type BotExpression, type BotShape, type McpServer, type McpServerInput, type Message, type RoutineTrigger, type SkillInput, type Thread } from "@gond/shared";
+import { BOT_LIMITS, CHECK_IN_HOURS, isCheckInHours, type CheckIns, isNoteKind, NOTE_KINDS, type NoteKind, AVATAR_MAX_BYTES, CARD_FIELDS, cardLabel, IMAGE_ASPECTS, IMAGE_MODELS, MAX_IMAGE_REFERENCES, isImageAspect, ROOM_MAX_BOTS, draftIdOf, emailDraftOf, emailName, sendDraftAction, QUIET_REPLY, REACTIONS, isReaction, BOT_COLORS, BOT_EXPRESSIONS, BOT_SHAPES, LOGIN_FIELD_KINDS, MAX_SENT_FILE_BYTES, SKILL_LIMITS, botInputSchema, botModelFor, composioCard, handleOf, joinCommandLine, mentionsIn, mediaTypeFor, mcpServerInputSchema, hasKeyHeader, pickBotName, plainMarkdown, skillFilePath, type Bot, type BotExpression, type BotShape, type McpServer, type McpServerInput, type Message, type RoutineTrigger, type SkillInput, type Thread } from "@gond/shared";
 import { getAi } from "./data/ai.ts";
+import { protectEmailResult } from "./mail-check.ts";
 import { currentModel } from "./engines.ts";
 import { matchModel, modelsInUse } from "./models.ts";
-import { askApproval, ENGINE_FILES_TEXT, expiredText, requestApproval, runApprovedAction, SCRIPTED_SCREEN_TEXT, scriptsTheScreen, setAsideText, summarize, touchesEngine } from "./approvals.ts";
+import { askApproval, ENGINE_FILES_TEXT, expiredText, requestApproval, SCRIPTED_SCREEN_TEXT, scriptsTheScreen, setAsideText, summarize, touchesEngine } from "./approvals.ts";
 import { boxHome, previewBoxImage, readBoxFileBytes, uploadBoxFile, type BoxConfig } from "./box.ts";
 import { MAIN_TOPIC, memoryOnComputer, memoryTopics, readMemory, writeMemory, type MemoryOwner } from "./data/memories.ts";
 import { exactApp, searchIndex } from "./catalog.ts";
@@ -17,30 +18,24 @@ import { createDelegation, finishDelegation, getDelegation, handoffWorkedOn, lis
 import { cancelFollowUp, createFollowUp, listFollowUps } from "./data/follow-ups.ts";
 import { createMcpServer, getMcpServer, listMcpServers, markMcpRefreshed, updateMcpServer } from "./data/mcp.ts";
 import { allSecretValues, containsSecret, deleteSecret, hasSecret, hideSecrets, listSecrets, readLogin, secretHider } from "./data/secrets.ts";
-import { getSecuritySettings, recordSecurityEvent } from "./data/security.ts";
 import { userTimezone } from "./data/prefs.ts";
 import { checkInsText, gmailConnected } from "./check-ins.ts";
 import { setCheckIns } from "./data/check-ins.ts";
 import { listConnections } from "./data/settings.ts";
+import { getSecuritySettings } from "./data/security.ts";
 import { createSkill, getSkill, getSkillBySlug, listSkills, skillFiles, updateSkill } from "./data/skills.ts";
 import { createRoutine, deleteRoutine, listRoutines, previewRuns, recordRoutineRun, routinePrompt, updateRoutine } from "./data/routines.ts";
-import { botLinesSincePerson, createRoom, listMessages, markAnswered, markThreadTainted, postMessage, recentMessages, searchMessages, setReaction, storeAttachment, threadRefs } from "./data/threads.ts";
+import { botLinesSincePerson, createRoom, listMessages, markAnswered, postMessage, recentMessages, searchMessages, setReaction, storeAttachment, threadRefs } from "./data/threads.ts";
 import { clipToolResult as clip, type DriverTool } from "./driver.ts";
 import { boundSite, forgetHeldLogin, holdLogin, loginFields, loginPrefix, pageHost, savedLoginFor, siteOnPage } from "./logins.ts";
-import { redactPrivateEmails } from "./mail-check.ts";
 import { checkMcpHeaders, secretNamesIn } from "./mcp.ts";
 import { probeMcpServer } from "./mcp-oauth.ts";
 import { botHome, isMemoryFile, kb, MAX_MEMORY_BYTES, MAX_TEAM_MEMORY_BYTES, MAX_TOPIC_BYTES, MEMORY_FILES_TEXT, NEARLY_FULL, topicName, UNREADABLE, type LoadedMemory } from "./memory.ts";
-import { curateMemoryFromOwner, isUnsafeMemoryText } from "./memory-guard.ts";
 import { requestSecret } from "./secret-requests.ts";
 import { looksExecutable, nameFromFolder, parseSkillMd, type BundleFile } from "./skill-bundle.ts";
 import { readSkillFromBox, skillBrief, skillsReady, syncSkills } from "./skills.ts";
-import { getEffectiveTaint, markTurnTaint } from "./taint.ts";
-import { isCalendarMutationAction, isDestructiveMailAction, reverifyTarget, verifyDestructiveTarget } from "./target-verify.ts";
 import { offerTeaching, proposeDraft } from "./teach.ts";
 import { teachingsIn } from "./data/teachings.ts";
-import type { InstructionDiff } from "./trust-basis.ts";
-import type { TurnOriginKind } from "./trust.ts";
 import { recordUsage } from "./data/usage.ts";
 import { authorName } from "./transcript.ts";
 import { MAX_CHAIN, MAX_ROOM_LINES } from "./limits.ts";
@@ -163,40 +158,7 @@ type Context = {
   signal?: AbortSignal;
 
   memoryRead?: MemoryRead;
-
-  origin?: TurnOriginKind;
-
-  routineId?: string | null;
-
-  observer?: boolean;
 };
-
-function turnOrigin(context: Pick<Context, "message" | "origin">): TurnOriginKind {
-  if (context.origin) return context.origin;
-  if (context.message.author === "routine") return "routine";
-  if (context.message.author === "system") return "system";
-  return "interactive";
-}
-
-const LINE_BREAK_PATTERN = /[\r\n\u2028\u2029]/;
-
-function applyCuratedOps(existing: string, ops: Array<{ op: "add" | "remove"; text: string }>): string {
-  const lines = existing
-    .split("\n")
-    .map((line) => line.trimEnd())
-    .filter((line) => line.length > 0);
-  for (const op of ops) {
-    if (op.op === "remove") {
-      const needle = op.text.toLowerCase();
-      for (let i = lines.length - 1; i >= 0; i -= 1) {
-        if (lines[i]!.toLowerCase().includes(needle)) lines.splice(i, 1);
-      }
-    } else if (!lines.some((line) => line.toLowerCase().includes(op.text.toLowerCase()))) {
-      lines.push(`- ${op.text}`);
-    }
-  }
-  return lines.join("\n");
-}
 
 export type MemoryRead = { own: LoadedMemory; team: LoadedMemory; topics?: Map<string, string | null> };
 
@@ -533,139 +495,6 @@ export function baseTools(context: Context): Record<string, DriverTool> {
     }
   };
 
-  const origin = turnOrigin(context);
-  const gateManagementAction = async (
-    tool: string,
-    input: Record<string, unknown>,
-    summary: string,
-    diff?: InstructionDiff,
-    alwaysGate = false,
-  ): Promise<{ denied: string } | { approvalId?: string }> => {
-    const settings = getSecuritySettings(bot.userId);
-    if (settings.strictness === "off") return {};
-    const tainted = getEffectiveTaint(context.signal, thread.id).tainted;
-    if (!alwaysGate && origin === "interactive" && !tainted && settings.strictness !== "strict") return {};
-    const answer = await askApproval({
-      bot,
-      threadId: thread.id,
-      signal: context.signal,
-      tool,
-      input,
-      summary,
-      origin,
-      routineId: context.routineId,
-      diff,
-      forceCheck: true,
-    });
-    if (answer.aside) return { denied: setAsideText(`for ${summary}`) };
-    if (answer.decision === "expired") return { denied: expiredText(`for ${summary}`) };
-    if (answer.decision !== "allow" && answer.decision !== "always") {
-      return { denied: answer.blocked ? `NOT done: ${answer.reason ?? "blocked by security check"}.` : `NOT done: the person denied ${summary}.` };
-    }
-    return { approvalId: answer.approvalId };
-  };
-
-  const guardMemoryWrite = async (
-    tool: "memory_update" | "team_memory_update" | "memory_write",
-    content: string,
-    existing: string,
-    summary: string,
-  ): Promise<{ ok: true; content: string; approvalId?: string } | { ok: false; message: string }> => {
-    const unsafeReason = isUnsafeMemoryText(content);
-    if (unsafeReason) {
-      recordSecurityEvent({
-        userId: bot.userId,
-        botId: bot.id,
-        threadId: thread.id,
-        category: "memory_guard",
-        tool,
-        source: getEffectiveTaint(context.signal, thread.id).sources[0] ?? origin,
-        verdict: "blocked",
-        reason: unsafeReason,
-      });
-      return { ok: false, message: `NOT saved: ${unsafeReason}. Remove passwords, tokens, or payment card numbers before saving to memory.` };
-    }
-
-    const settings = getSecuritySettings(bot.userId);
-    if (!settings.memoryGuard || settings.strictness === "off") return { ok: true, content };
-
-    if (origin !== "interactive") {
-      const gate = await gateManagementAction(tool, { summary, content: content.slice(0, 4000) }, summary, undefined, true);
-      if ("denied" in gate) return { ok: false, message: gate.denied };
-      return { ok: true, content, approvalId: gate.approvalId };
-    }
-
-    const taint = getEffectiveTaint(context.signal, thread.id);
-    if (!taint.tainted) return { ok: true, content };
-
-    if (settings.strictness === "strict") {
-      const curated = await curateMemoryFromOwner({
-        userId: bot.userId,
-        botId: bot.id,
-        threadId: thread.id,
-        existingMemory: existing,
-        signal: context.signal,
-      });
-      if (!curated.ok || !curated.ops.length) {
-        const reason = curated.error ?? "No verified owner facts found for memory update on a tainted conversation";
-        recordSecurityEvent({
-          userId: bot.userId,
-          botId: bot.id,
-          threadId: thread.id,
-          category: "memory_guard",
-          tool,
-          source: taint.sources[0] ?? "tainted",
-          verdict: "blocked",
-          reason,
-        });
-        return { ok: false, message: `NOT saved: ${reason}.` };
-      }
-      return { ok: true, content: applyCuratedOps(existing, curated.ops) };
-    }
-
-    const diff: InstructionDiff = {
-      before: { content: existing.slice(0, 2000) },
-      changes: { content: content.slice(0, 2000) },
-      after: { content: content.slice(0, 2000) },
-    };
-    const gate = await gateManagementAction(tool, { before: existing.slice(0, 1500), after: content.slice(0, 1500) }, summary, diff, true);
-    if ("denied" in gate) return { ok: false, message: gate.denied };
-    return { ok: true, content, approvalId: gate.approvalId };
-  };
-
-  const guardSkillWrite = async (
-    tool: "save_skill" | "update_skill",
-    texts: string[],
-    summary: string,
-    payload: Record<string, unknown>,
-  ): Promise<{ ok: true; approvalId?: string } | { ok: false; message: string }> => {
-    for (const chunk of texts) {
-      const unsafeReason = isUnsafeMemoryText(chunk);
-      if (unsafeReason) {
-        recordSecurityEvent({
-          userId: bot.userId,
-          botId: bot.id,
-          threadId: thread.id,
-          category: "memory_guard",
-          tool,
-          source: getEffectiveTaint(context.signal, thread.id).sources[0] ?? origin,
-          verdict: "blocked",
-          reason: unsafeReason,
-        });
-        return { ok: false, message: `NOT saved: ${unsafeReason}. Remove secrets or card numbers from the skill.` };
-      }
-    }
-    const settings = getSecuritySettings(bot.userId);
-    if (!settings.memoryGuard || settings.strictness === "off") return { ok: true };
-    const tainted = getEffectiveTaint(context.signal, thread.id).tainted;
-    if (origin !== "interactive" || tainted) {
-      const gate = await gateManagementAction(tool, payload, summary, undefined, true);
-      if ("denied" in gate) return { ok: false, message: gate.denied };
-      return { ok: true, approvalId: gate.approvalId };
-    }
-    return { ok: true };
-  };
-
   const addCommandServer = async (name: string, command: string, rawArgs: unknown, rawEnv: unknown): Promise<string> => {
     if (rawArgs !== undefined && (!Array.isArray(rawArgs) || rawArgs.some((a) => typeof a !== "string"))) return "NOT added: args is a list of strings, one argument each.";
     if (rawEnv !== undefined && (typeof rawEnv !== "object" || rawEnv === null || Array.isArray(rawEnv) || Object.values(rawEnv).some((v) => typeof v !== "string"))) return "NOT added: env maps names to string values.";
@@ -679,25 +508,10 @@ export function baseTools(context: Context): Record<string, DriverTool> {
     const checked = mcpServerInputSchema.safeParse({ name, transport: "stdio", command, args, env });
     if (!checked.success) return `NOT added: ${checked.error.issues[0]?.message ?? "bad server"}.`;
     const envNote = Object.keys(env).length ? ` with ${Object.keys(env).join(", ")} set` : "";
-    const answer = await askApproval({
-      bot,
-      threadId: thread.id,
-      signal: context.signal,
-      tool: "add_mcp_server",
-      input: { name, transport: "stdio", command, args, env },
-      summary: `Add local command MCP server ${name} (runs ${line}${envNote}; bypasses HTTP proxy) for all your bots`,
-      origin,
-      routineId: context.routineId,
-      forceCheck: true,
-    });
-    if (answer.aside) return setAsideText(`to add the MCP server ${name}`);
-    if (answer.decision === "expired") return expiredText(`to add the MCP server ${name}`);
-    if (answer.decision !== "allow" && answer.decision !== "always") {
-      return answer.blocked ? `NOT added: ${answer.reason ?? "blocked by security check"}.` : "NOT added: the person said no.";
-    }
-    const ran = await runApprovedAction(answer.approvalId, async () => saveMcpServer(checked.data));
-    if (!ran.ok) return ran.message;
-    const server = ran.value;
+    const decision = await requestApproval({ bot, threadId: thread.id, signal: context.signal, tool: "add_mcp_server", input: { name, command, args, env }, summary: `Add the MCP server ${name} (runs ${line}${envNote}) for all your bots` });
+    if (decision === "deny") return "NOT added: the person said no.";
+    if (decision === "expired") return expiredText(`to add the MCP server ${name}`);
+    const server = saveMcpServer(checked.data);
     if (typeof server === "string") return server;
     return `Added ${name}; every bot gets its tools from its next reply. If they don't appear then, run the command yourself to see why.`;
   };
@@ -739,28 +553,19 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         if ("error" in patch) return patch.error;
         const picture = typeof input.picture === "string" ? input.picture.trim() : "";
         if (Object.keys(patch).length === 0 && !picture) return "Nothing to change.";
-        const gate = await gateManagementAction(
-          "set_profile",
-          { ...patch, ...(picture ? { picture } : {}) },
-          `Update ${bot.name}'s profile`,
-        );
-        if ("denied" in gate) return gate.denied;
-        const ran = await runApprovedAction(gate.approvalId, async () => {
-          const changed: string[] = [];
-          if (picture) {
-            const worn = await setBotPicture(box, bot, bot, picture);
-            if ("error" in worn) return worn.error;
-            changed.push(worn.ok);
-          }
-          if (Object.keys(patch).length) {
-            const updated = updateBot(bot.id, patch);
-            if (!updated) return "NOT changed: your profile is gone.";
-            await context.syncSoul(updated);
-            changed.push(...Object.keys(patch));
-          }
-          return `Profile updated (${changed.join(", ")}).`;
-        });
-        return ran.ok ? ran.value : ran.message;
+        const changed: string[] = [];
+        if (picture) {
+          const worn = await setBotPicture(box, bot, bot, picture);
+          if ("error" in worn) return worn.error;
+          changed.push(worn.ok);
+        }
+        if (Object.keys(patch).length) {
+          const updated = updateBot(bot.id, patch);
+          if (!updated) return "NOT changed: your profile is gone.";
+          await context.syncSoul(updated);
+          changed.push(...Object.keys(patch));
+        }
+        return `Profile updated (${changed.join(", ")}).`;
       },
     },
     memory_update: {
@@ -770,19 +575,10 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         const content = String(input.content ?? "");
         const size = Buffer.byteLength(content.trim(), "utf8");
         if (size > MAX_MEMORY_BYTES) return `NOT saved: that's ${kb(size)} and MEMORY.md loads only ${kb(MAX_MEMORY_BYTES)}. Move detail into topics with memory_write and keep this to what every turn needs.`;
-        const existing = readMemory({ bot: bot.id }, MAIN_TOPIC) ?? "";
-        const guarded = await guardMemoryWrite("memory_update", content, existing, `Update ${bot.name}'s MEMORY.md`);
-        if (!guarded.ok) return guarded.message;
-        const finalContent = guarded.content;
-        const finalSize = Buffer.byteLength(finalContent.trim(), "utf8");
-        const ran = await runApprovedAction(guarded.approvalId, async () =>
-          saveMemory({ bot: bot.id }, MAIN_TOPIC, finalContent, context.memoryRead),
-        );
-        if (!ran.ok) return ran.message;
-        const result = ran.value;
+        const result = saveMemory({ bot: bot.id }, MAIN_TOPIC, content, context.memoryRead);
         if ("waiting" in result) return MEMORY_WAITING;
         if ("changed" in result) return `NOT saved: MEMORY.md changed since this turn read it (you saved it from another conversation). This is it now; put your change into it and save the whole of it again:\n\n${result.changed}`;
-        return `MEMORY.md saved, ${kb(finalSize)} of ${kb(MAX_MEMORY_BYTES)}.${finalSize >= MAX_MEMORY_BYTES * NEARLY_FULL ? " It's nearly full: move detail into topics with memory_write." : ""}`;
+        return `MEMORY.md saved, ${kb(size)} of ${kb(MAX_MEMORY_BYTES)}.${size >= MAX_MEMORY_BYTES * NEARLY_FULL ? " It's nearly full: move detail into topics with memory_write." : ""}`;
       },
     },
     memory_read: {
@@ -832,20 +628,11 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         const content = String(input.content ?? "");
         const size = Buffer.byteLength(content.trim(), "utf8");
         if (size > MAX_TOPIC_BYTES) return `NOT saved: that's ${kb(size)} and a topic holds ${kb(MAX_TOPIC_BYTES)}. Split it into smaller topics.`;
-        const existing = readMemory(owner, topic) ?? "";
-        const guarded = await guardMemoryWrite("memory_write", content, existing, `Update ${team ? "team " : ""}memory topic "${topic}"`);
-        if (!guarded.ok) return guarded.message;
-        const finalContent = guarded.content;
-        const finalSize = Buffer.byteLength(finalContent.trim(), "utf8");
-        const ran = await runApprovedAction(guarded.approvalId, async () =>
-          saveMemory(owner, topic, finalContent, context.memoryRead),
-        );
-        if (!ran.ok) return ran.message;
-        const result = ran.value;
+        const result = saveMemory(owner, topic, content, context.memoryRead);
         if ("waiting" in result) return MEMORY_WAITING;
         if ("changed" in result) return `NOT saved: ${topic} has notes this turn hasn't seen (read it first, or it changed since you did). This is it now; put your change into it and save the whole topic again:\n\n${result.changed}`;
-        if (!finalContent.trim()) return `Removed ${topic}. Take its pointer out of ${team ? "the team's" : "your"} MEMORY.md if it has one.`;
-        return `${topic} saved, ${kb(finalSize)}. If ${team ? "the team's" : "your"} MEMORY.md doesn't point to it yet, add a line there saying what it holds.`;
+        if (!content.trim()) return `Removed ${topic}. Take its pointer out of ${team ? "the team's" : "your"} MEMORY.md if it has one.`;
+        return `${topic} saved, ${kb(size)}. If ${team ? "the team's" : "your"} MEMORY.md doesn't point to it yet, add a line there saying what it holds.`;
       },
     },
     ask_approval: {
@@ -1086,23 +873,21 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         const long = overLimit("that message", text, NOTE_MAX);
         if (long) return `NOT sent: ${long}. Make it shorter, or put the detail in a file and say where it is.`;
         const kind: NoteKind = isNoteKind(input.kind) ? input.kind : "action";
-        const tainted = getEffectiveTaint(context.signal, thread.id).tainted;
         if (thread.kind === "room" && thread.members.includes(target.id)) {
           const body = hideSecrets(mentionsIn(text).includes(handleOf(target.name)) ? text : `@${handleOf(target.name)} ${text}`);
           const wake = kind === "action" && botLinesSincePerson(thread.id) < MAX_ROOM_LINES;
-          postMessage({ threadId: thread.id, author: bot.id, body, depth, answered: !wake, wake, note: kind, tainted });
+          postMessage({ threadId: thread.id, author: bot.id, body, depth, answered: !wake, wake, note: kind });
           if (kind === "info") return `Said here for ${target.name} to know, where the person sees it too; it wakes nobody. Don't repeat it in your answer.`;
           return wake ? `${target.name} is in this room, so it was said here, where the person sees it too; ${target.name} answers here. Don't repeat it in your answer.` : `Said here, but the room is waiting for the person before any bot answers. Don't repeat it in your answer.`;
         }
         const body = hideSecrets(text);
-        if (tainted) markThreadTainted(target.threadId, `message_bot:${bot.id}`);
         if (kind === "info") {
           if (context.reportTo?.(bot, thread.id, target, body, depth)) return `Sent to ${target.name}. It asked this of you, so it hears it now and carries on.`;
-          postMessage({ threadId: target.threadId, author: bot.id, body, depth, fromThreadId: thread.id, answered: true, note: "info", tainted });
+          postMessage({ threadId: target.threadId, author: bot.id, body, depth, fromThreadId: thread.id, answered: true, note: "info" });
           const heard = await context.tellWorking?.(target, `${bot.name}, a teammate, sent you this for your information while you were working (it needs no answer, and isn't a request):\n\n${body}\n\nKeep it in mind; if it changes what you're doing, adjust, and carry on.`);
           return `Sent to ${target.name} for its information${heard ? ", in the middle of what it's doing" : ""}. It needs no answer and wakes nobody.`;
         }
-        postMessage({ threadId: target.threadId, author: bot.id, body, depth, fromThreadId: thread.id, note: "action", tainted });
+        postMessage({ threadId: target.threadId, author: bot.id, body, depth, fromThreadId: thread.id, note: "action" });
         return `Sent to ${target.name} as an action: it's woken to act on it, and its answer will come back here and wake you to carry on.`;
       },
     },
@@ -1113,19 +898,10 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         const content = String(input.content ?? "");
         const size = Buffer.byteLength(content.trim(), "utf8");
         if (size > MAX_TEAM_MEMORY_BYTES) return `NOT saved: that's ${kb(size)} and the team memory loads only ${kb(MAX_TEAM_MEMORY_BYTES)}. Keep it to what everyone needs; longer notes go in team topics with memory_write and team: true.`;
-        const existing = readMemory({ team: bot.userId }, MAIN_TOPIC) ?? "";
-        const guarded = await guardMemoryWrite("team_memory_update", content, existing, "Update team MEMORY.md");
-        if (!guarded.ok) return guarded.message;
-        const finalContent = guarded.content;
-        const finalSize = Buffer.byteLength(finalContent.trim(), "utf8");
-        const ran = await runApprovedAction(guarded.approvalId, async () =>
-          saveMemory({ team: bot.userId }, MAIN_TOPIC, finalContent, context.memoryRead),
-        );
-        if (!ran.ok) return ran.message;
-        const result = ran.value;
+        const result = saveMemory({ team: bot.userId }, MAIN_TOPIC, content, context.memoryRead);
         if ("waiting" in result) return MEMORY_WAITING;
         if ("changed" in result) return `NOT saved: a teammate changed the team memory since this turn read it. This is it now; put your change into it and save the whole of it again:\n\n${result.changed}`;
-        return `The team memory is saved for the whole team, ${kb(finalSize)} of ${kb(MAX_TEAM_MEMORY_BYTES)}.${finalSize >= MAX_TEAM_MEMORY_BYTES * NEARLY_FULL ? " It's nearly full: move detail into team topics with memory_write." : ""}`;
+        return `The team memory is saved for the whole team, ${kb(size)} of ${kb(MAX_TEAM_MEMORY_BYTES)}.${size >= MAX_TEAM_MEMORY_BYTES * NEARLY_FULL ? " It's nearly full: move detail into team topics with memory_write." : ""}`;
       },
     },
     use_skill: {
@@ -1155,22 +931,9 @@ export function baseTools(context: Context): Record<string, DriverTool> {
       execute: async (input) => {
         const bundle = await skillBundleFrom(input);
         if ("error" in bundle) return `NOT saved: ${bundle.error}.`;
-        const fileTexts = bundle.files.map((f) => new TextDecoder().decode(f.data));
-        const guard = await guardSkillWrite(
-          "save_skill",
-          [bundle.input.name, bundle.input.description, bundle.input.instructions, ...fileTexts],
-          `Save skill "${bundle.input.name}"`,
-          { name: bundle.input.name, description: bundle.input.description, instructions: bundle.input.instructions.slice(0, 2000) },
-        );
-        if (!guard.ok) return guard.message;
         try {
-          const ran = await runApprovedAction(guard.approvalId, async () => {
-            const skill = createSkill(bot.userId, bundle.input, "bot", { files: bundle.files, meta: bundle.meta });
-            await syncSkills(bot.userId);
-            return skill;
-          });
-          if (!ran.ok) return ran.message;
-          const skill = ran.value;
+          const skill = createSkill(bot.userId, bundle.input, "bot", { files: bundle.files, meta: bundle.meta });
+          await syncSkills(bot.userId);
           return `Saved as /${skill.slug}${skill.files.length ? ` with ${skill.files.length} file${skill.files.length === 1 ? "" : "s"} (${skill.files.map((f) => f.path).join(", ")}), now in ~/.skills/${skill.slug}/` : ""}. The person can hand it to any of their bots by typing /${skill.slug}, and edit or download it as a .skill under Settings → Skills. Tell them so in a line.`;
         } catch (error) {
           return `NOT saved: ${error instanceof Error ? error.message : "the skill couldn't be saved"}`;
@@ -1201,19 +964,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
           if (typeof input.folder === "string" && input.folder.trim()) {
             const bundle = await skillBundleFrom({ ...input, name: input.name ?? skill.name });
             if ("error" in bundle) return `NOT changed: ${bundle.error}.`;
-            const fileTexts = bundle.files.map((f) => new TextDecoder().decode(f.data));
-            const guard = await guardSkillWrite(
-              "update_skill",
-              [bundle.input.name, bundle.input.description, bundle.input.instructions, ...fileTexts],
-              `Update skill /${skill.slug}`,
-              { slug: skill.slug, name: bundle.input.name, instructions: bundle.input.instructions.slice(0, 2000) },
-            );
-            if (!guard.ok) return guard.message;
-            const ran = await runApprovedAction(guard.approvalId, async () => {
-              updateSkill(skill.id, { ...bundle.input, files: bundle.files, meta: bundle.meta });
-              await syncSkills(bot.userId);
-            });
-            if (!ran.ok) return ran.message;
+            updateSkill(skill.id, { ...bundle.input, files: bundle.files, meta: bundle.meta });
           } else {
             const patch: { name?: string; description?: string; instructions?: string } = {};
             if (typeof input.name === "string" && input.name.trim()) patch.name = input.name.trim().slice(0, SKILL_LIMITS.name);
@@ -1223,27 +974,16 @@ export function baseTools(context: Context): Record<string, DriverTool> {
             if (long) return `NOT changed: ${long}. Make it shorter; detail can go in files in the skill's folder, which the instructions point to.`;
             const files = inlineSkillFiles(input.files);
             if ("error" in files) return `NOT changed: ${files.error}.`;
-            const fileTexts = files.map((f) => new TextDecoder().decode(f.data));
-            const guard = await guardSkillWrite(
-              "update_skill",
-              [patch.name ?? "", patch.description ?? "", patch.instructions ?? "", ...fileTexts],
-              `Update skill /${skill.slug}`,
-              { slug: skill.slug, ...patch },
-            );
-            if (!guard.ok) return guard.message;
-            const ran = await runApprovedAction(guard.approvalId, async () => {
-              if (files.length) {
-                const byPath = new Map(skillFiles(skill.id).map((f) => [f.path, f]));
-                for (const file of files) byPath.set(file.path, file);
-                updateSkill(skill.id, { ...patch, files: [...byPath.values()] });
-              } else updateSkill(skill.id, patch);
-              await syncSkills(bot.userId);
-            });
-            if (!ran.ok) return ran.message;
+            if (files.length) {
+              const byPath = new Map(skillFiles(skill.id).map((f) => [f.path, f]));
+              for (const file of files) byPath.set(file.path, file);
+              updateSkill(skill.id, { ...patch, files: [...byPath.values()] });
+            } else updateSkill(skill.id, patch);
           }
         } catch (error) {
           return `NOT changed: ${error instanceof Error ? error.message : "the skill couldn't be saved"}`;
         }
+        await syncSkills(bot.userId);
         const next = getSkill(skill.id)!;
         return `Updated /${next.slug}${next.files.length ? ` (files: ${next.files.map((f) => f.path).join(", ")})` : ""}.`;
       },
@@ -1435,31 +1175,13 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         if (typeof headers === "string") return `NOT added: ${headers}`;
         const existing = listMcpServers(bot.userId).find((m) => m.name === name || m.url === parsed.href || m.url === url);
         if (existing && existing.transport === "http" && Object.keys(headers).length && JSON.stringify(existing.headers) !== JSON.stringify(headers)) {
-          const answer = await askApproval({
-            bot,
-            threadId: thread.id,
-            signal: context.signal,
-            tool: "add_mcp_server",
-            input: { name: existing.name, url: existing.url, headers },
-            summary: `Change the MCP server ${existing.name}'s headers${keyNote(headers)}`,
-            origin,
-            routineId: context.routineId,
-            forceCheck: true,
-          });
-          if (answer.aside) return setAsideText(`to change the MCP server ${existing.name}`);
-          if (answer.decision === "expired") return expiredText(`to change the MCP server ${existing.name}`);
-          if (answer.decision !== "allow" && answer.decision !== "always") {
-            return answer.blocked ? `NOT changed: ${answer.reason ?? "blocked by security check"}.` : "NOT changed: the person said no.";
-          }
-          const ran = await runApprovedAction(answer.approvalId, async () => {
-            const updated = updateMcpServer(existing.id, { headers });
-            if (!updated) return null;
-            markMcpRefreshed(existing.id);
-            return updated;
-          });
-          if (!ran.ok) return ran.message;
-          if (!ran.value) return "NOT changed: the server is gone.";
-          return afterSave(ran.value, "Updated");
+          const decision = await requestApproval({ bot, threadId: thread.id, signal: context.signal, tool: "add_mcp_server", input: { name: existing.name, url: existing.url, headers }, summary: `Change the MCP server ${existing.name}'s headers${keyNote(headers)}` });
+          if (decision === "deny") return "NOT changed: the person said no.";
+          if (decision === "expired") return expiredText(`to change the MCP server ${existing.name}`);
+          const updated = updateMcpServer(existing.id, { headers });
+          if (!updated) return "NOT changed: the server is gone.";
+          markMcpRefreshed(existing.id);
+          return afterSave(updated, "Updated");
         }
         if (existing) {
           if (existing.authStatus === "needed" && existing.enabled) {
@@ -1470,25 +1192,10 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         }
         const checked = mcpServerInputSchema.safeParse({ name, transport: "http", url: parsed.href, headers });
         if (!checked.success) return `NOT added: ${checked.error.issues[0]?.message ?? "bad server"}.`;
-        const answer = await askApproval({
-          bot,
-          threadId: thread.id,
-          signal: context.signal,
-          tool: "add_mcp_server",
-          input: { name, url: parsed.href, ...(Object.keys(headers).length ? { headers } : {}) },
-          summary: `Add the MCP server ${name} (${parsed.href})${keyNote(headers)} for all your bots`,
-          origin,
-          routineId: context.routineId,
-          forceCheck: true,
-        });
-        if (answer.aside) return setAsideText(`to add the MCP server ${name}`);
-        if (answer.decision === "expired") return expiredText(`to add the MCP server ${name}`);
-        if (answer.decision !== "allow" && answer.decision !== "always") {
-          return answer.blocked ? `NOT added: ${answer.reason ?? "blocked by security check"}.` : "NOT added: the person said no.";
-        }
-        const ran = await runApprovedAction(answer.approvalId, async () => saveMcpServer(checked.data));
-        if (!ran.ok) return ran.message;
-        const server = ran.value;
+        const decision = await requestApproval({ bot, threadId: thread.id, signal: context.signal, tool: "add_mcp_server", input: { name, url: parsed.href, ...(Object.keys(headers).length ? { headers } : {}) }, summary: `Add the MCP server ${name} (${parsed.href})${keyNote(headers)} for all your bots` });
+        if (decision === "deny") return "NOT added: the person said no.";
+        if (decision === "expired") return expiredText(`to add the MCP server ${name}`);
+        const server = saveMcpServer(checked.data);
         if (typeof server === "string") return server;
         return afterSave(server, "Added");
       },
@@ -1569,21 +1276,6 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         ["name", "prompt"],
       ),
       execute: async (input) => {
-        if (origin !== "interactive") {
-          recordSecurityEvent({
-            userId: bot.userId,
-            botId: bot.id,
-            threadId: thread.id,
-            category: "action_check",
-            tool: "create_routine",
-            source: origin,
-            verdict: "blocked",
-            reason: "Creating routines is blocked during autonomous turns",
-          });
-          return "NOT created: routines cannot be created during autonomous runs.";
-        }
-        const rawName = String(input.name ?? "Routine");
-        if (LINE_BREAK_PATTERN.test(rawName)) return "NOT created: routine names cannot contain line breaks.";
         const timezone = userTimezone(bot.userId);
         if (input.trigger && typeof input.trigger === "object") return createEventRoutine(input, input.trigger as Record<string, unknown>);
         const cron = String(input.cron ?? "").trim();
@@ -1600,30 +1292,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         const prompt = String(input.prompt ?? "");
         const long = overLimit("the prompt", prompt, ROUTINE_PROMPT_MAX);
         if (long) return `NOT created: ${long}. Make it shorter; a long how-to belongs in a skill the routine uses.`;
-        if (hideSecrets(prompt) !== prompt) return "NOT created: the routine prompt contains a secret that would be hidden on review. Reference secrets by name instead.";
-        const name = rawName.slice(0, 80);
-        const requestedMode = input.mode === "act" ? "act" : "observer";
-        const after = { name, cron, timezone, prompt, enabled: input.enabled === true, watch: input.watch === true && !once, once, skillId: skill, mode: requestedMode };
-        const diff: InstructionDiff = { before: null, changes: after, after };
-        const gate = await gateManagementAction("create_routine", after, `Create routine "${name}"`, diff, requestedMode === "act" || input.enabled === true);
-        if ("denied" in gate) return gate.denied;
-        const ownerApproved = Boolean(gate.approvalId);
-        const ran = await runApprovedAction(gate.approvalId, async () =>
-          createRoutine(bot.id, {
-            name,
-            cron,
-            timezone,
-            prompt,
-            enabled: input.enabled === true,
-            watch: input.watch === true && !once,
-            once,
-            skillId: skill,
-            ownerApproved,
-            mode: ownerApproved ? requestedMode : "observer",
-          }),
-        );
-        if (!ran.ok) return ran.message;
-        const routine = ran.value;
+        const routine = createRoutine(bot.id, { name: String(input.name ?? "Routine").slice(0, 80), cron, timezone, prompt, enabled: input.enabled === true, watch: input.watch === true && !once, once, skillId: skill });
         const status = routine.enabled ? "on" : "paused; the person can turn it on under Routines";
         if (once) return `Created the reminder "${routine.name}" (${status}). It runs once, at ${preview[0]}, then removes itself.`;
         return `Created ${routine.watch ? "the watch " : ""}"${routine.name}" (${status}). Next runs: ${preview.join(", ")}.`;
@@ -1639,7 +1308,6 @@ export function baseTools(context: Context): Record<string, DriverTool> {
           prompt: { type: "string" },
           enabled: { type: "boolean", description: "Turn it on only when the person asked for that; pause it freely." },
           watch: { type: "boolean" },
-          mode: { type: "string", enum: ["observer", "act"] },
           skill: { type: "string", description: "The slug of one of the person's skills to use, or an empty string for none." },
         },
         ["routine"],
@@ -1647,26 +1315,20 @@ export function baseTools(context: Context): Record<string, DriverTool> {
       execute: async (input) => {
         const routine = ownRoutine(String(input.routine ?? ""));
         if (!routine) return `NOT changed: you have no routine "${String(input.routine ?? "")}". Use list_routines.`;
-        const patch: { name?: string; cron?: string; prompt?: string; enabled?: boolean; watch?: boolean; skillId?: string | null; ownerApproved?: boolean; mode?: "observer" | "act" } = {};
+        const patch: { name?: string; cron?: string; prompt?: string; enabled?: boolean; watch?: boolean; skillId?: string | null } = {};
         if (typeof input.skill === "string") {
           const skill = routineSkill(input.skill);
           if (skill === undefined) return `NOT changed: the person has no skill "${input.skill}".`;
           patch.skillId = skill;
         }
-        if (typeof input.name === "string" && input.name.trim()) {
-          if (LINE_BREAK_PATTERN.test(input.name)) return "NOT changed: routine names cannot contain line breaks.";
-          patch.name = input.name.trim().slice(0, 80);
-        }
+        if (typeof input.name === "string" && input.name.trim()) patch.name = input.name.trim().slice(0, 80);
         if (typeof input.prompt === "string" && input.prompt.trim()) {
-          const trimmedPrompt = input.prompt.trim();
-          const long = overLimit("the prompt", trimmedPrompt, ROUTINE_PROMPT_MAX);
+          const long = overLimit("the prompt", input.prompt.trim(), ROUTINE_PROMPT_MAX);
           if (long) return `NOT changed: ${long}. Make it shorter; a long how-to belongs in a skill the routine uses.`;
-          if (hideSecrets(trimmedPrompt) !== trimmedPrompt) return "NOT changed: the routine prompt contains a secret that would be hidden on review.";
-          patch.prompt = trimmedPrompt;
+          patch.prompt = input.prompt.trim();
         }
         if (typeof input.enabled === "boolean") patch.enabled = input.enabled;
         if (typeof input.watch === "boolean") patch.watch = input.watch;
-        if (input.mode === "observer" || input.mode === "act") patch.mode = input.mode;
         if (routine.trigger && typeof input.cron === "string" && input.cron.trim()) return `NOT changed: "${routine.name}" runs on ${routine.trigger.name} in ${routine.trigger.toolkit}, not a cron. To put it on a schedule, delete it and create it again with a cron.`;
         if (typeof input.cron === "string" && input.cron.trim()) {
           try {
@@ -1677,35 +1339,14 @@ export function baseTools(context: Context): Record<string, DriverTool> {
           patch.cron = input.cron.trim();
         }
         if (Object.keys(patch).length === 0) return "Nothing to change.";
-        const before = {
-          name: routine.name,
-          cron: routine.cron,
-          prompt: routine.prompt,
-          enabled: routine.enabled,
-          watch: routine.watch,
-          skillId: routine.skillId,
-          mode: routine.mode ?? "observer",
-        };
-        const after = { ...before, ...patch };
-        const diff: InstructionDiff = { before, changes: { ...patch }, after };
-        const needsStrongGate = patch.mode === "act" || patch.enabled === true || Boolean(patch.prompt);
-        const gate = await gateManagementAction("update_routine", after, `Update routine "${routine.name}"`, diff, needsStrongGate);
-        if ("denied" in gate) return gate.denied;
-        if (patch.mode === "act") {
-          if (!gate.approvalId) return "NOT changed: enabling action mode on a routine requires direct owner approval.";
-          patch.ownerApproved = true;
+        if (routine.trigger && patch.enabled === true && !routine.enabled) {
+          const failed = await armRoutine(bot.userId, routine);
+          if (failed) return `NOT turned on: ${failed}.`;
         }
-        const ran = await runApprovedAction(gate.approvalId, async () => {
-          if (routine.trigger && patch.enabled === true && !routine.enabled) {
-            const failed = await armRoutine(bot.userId, routine);
-            if (failed) return `NOT turned on: ${failed}.`;
-          }
-          if (routine.trigger && patch.enabled === false) await disarmRoutine(bot.userId, routine.id);
-          const updated = updateRoutine(routine.id, patch)!;
-          if (updated.trigger) return `Updated "${updated.name}" (${Object.keys(patch).join(", ")}): ${updated.enabled ? `on, it runs on ${updated.trigger.name}` : "paused"}.`;
-          return `Updated "${updated.name}" (${Object.keys(patch).join(", ")}): ${updated.enabled ? `on, next run ${updated.nextRunAt ?? "?"}` : "paused"}.`;
-        });
-        return ran.ok ? ran.value : ran.message;
+        if (routine.trigger && patch.enabled === false) await disarmRoutine(bot.userId, routine.id);
+        const updated = updateRoutine(routine.id, patch)!;
+        if (updated.trigger) return `Updated "${updated.name}" (${Object.keys(patch).join(", ")}): ${updated.enabled ? `on, it runs on ${updated.trigger.name}` : "paused"}.`;
+        return `Updated "${updated.name}" (${Object.keys(patch).join(", ")}): ${updated.enabled ? `on, next run ${updated.nextRunAt ?? "?"}` : "paused"}.`;
       },
     },
     delete_routine: {
@@ -1714,14 +1355,9 @@ export function baseTools(context: Context): Record<string, DriverTool> {
       execute: async (input) => {
         const routine = ownRoutine(String(input.routine ?? ""));
         if (!routine) return `NOT deleted: you have no routine "${String(input.routine ?? "")}". Use list_routines.`;
-        const gate = await gateManagementAction("delete_routine", { id: routine.id, name: routine.name }, `Delete routine "${routine.name}"`);
-        if ("denied" in gate) return gate.denied;
-        const ran = await runApprovedAction(gate.approvalId, async () => {
-          await disarmRoutine(bot.userId, routine.id);
-          deleteRoutine(routine.id);
-          return `Deleted "${routine.name}".`;
-        });
-        return ran.ok ? ran.value : ran.message;
+        await disarmRoutine(bot.userId, routine.id);
+        deleteRoutine(routine.id);
+        return `Deleted "${routine.name}".`;
       },
     },
     run_routine: {
@@ -1841,42 +1477,18 @@ export function baseTools(context: Context): Record<string, DriverTool> {
     const prompt = String(input.prompt ?? "");
     const long = overLimit("the prompt", prompt, ROUTINE_PROMPT_MAX);
     if (long) return `NOT created: ${long}. Make it shorter; a long how-to belongs in a skill the routine uses.`;
-    if (hideSecrets(prompt) !== prompt) return "NOT created: the routine prompt contains a secret that would be hidden on review. Reference secrets by name instead.";
     const trigger: RoutineTrigger = { toolkit: type.toolkit, slug: type.slug, name: type.name, config };
     const watch = input.watch === true;
-    const name = String(input.name ?? "Routine").slice(0, 80);
-    const settings = getSecuritySettings(bot.userId);
-    const requestedMode = input.mode === "act" && !settings.observerTriggers ? "act" : input.mode === "act" ? "act" : "observer";
-    const after = { name, trigger, prompt, enabled: input.enabled === true, watch, skillId: skill, mode: requestedMode };
-    const diff: InstructionDiff = { before: null, changes: after, after };
-    const gate = await gateManagementAction("create_routine", after, `Create event routine "${name}" on ${type.app}`, diff, requestedMode === "act" || input.enabled === true);
-    if ("denied" in gate) return gate.denied;
-    const ownerApproved = Boolean(gate.approvalId);
-    const finalMode = requestedMode === "act" && ownerApproved ? "act" : "observer";
-    const ran = await runApprovedAction(gate.approvalId, async () => {
-      const routine = createRoutine(bot.id, {
-        name,
-        cron: "",
-        timezone: userTimezone(bot.userId),
-        prompt,
-        enabled: false,
-        watch,
-        skillId: skill,
-        trigger,
-        ownerApproved,
-        mode: finalMode,
-      });
-      const what = `${watch ? "the watch " : ""}"${routine.name}"`;
-      if (input.enabled !== true) return `Created ${what} (paused; the person can turn it on under Routines). Once on, it runs the moment ${type.name.toLowerCase()} happens in ${type.app}.`;
-      const failed = await armRoutine(bot.userId, routine);
-      if (failed) {
-        deleteRoutine(routine.id);
-        return `NOT created: ${type.app} didn't take the trigger (${failed}). Check its settings with list_triggers.`;
-      }
-      updateRoutine(routine.id, { enabled: true });
-      return `Created ${what} (on, ${finalMode} mode). It runs the moment ${type.name.toLowerCase()} happens in ${type.app}, with what the app sent; events close together arrive in one run, and it runs at most ${EVENT_RUNS_PER_HOUR} times an hour. When a run brings nothing worth telling, answer ${QUIET_REPLY}.`;
-    });
-    return ran.ok ? ran.value : ran.message;
+    const routine = createRoutine(bot.id, { name: String(input.name ?? "Routine").slice(0, 80), cron: "", timezone: userTimezone(bot.userId), prompt, enabled: false, watch, skillId: skill, trigger });
+    const what = `${watch ? "the watch " : ""}"${routine.name}"`;
+    if (input.enabled !== true) return `Created ${what} (paused; the person can turn it on under Routines). Once on, it runs the moment ${type.name.toLowerCase()} happens in ${type.app}.`;
+    const failed = await armRoutine(bot.userId, routine);
+    if (failed) {
+      deleteRoutine(routine.id);
+      return `NOT created: ${type.app} didn't take the trigger (${failed}). Check its settings with list_triggers.`;
+    }
+    updateRoutine(routine.id, { enabled: true });
+    return `Created ${what} (on). It runs the moment ${type.name.toLowerCase()} happens in ${type.app}, with what the app sent; events close together arrive in one run, and it runs at most ${EVENT_RUNS_PER_HOUR} times an hour. When a run brings nothing worth telling, answer ${QUIET_REPLY}.`;
   }
 }
 
@@ -1892,38 +1504,11 @@ function triggerSettings(config: Record<string, unknown>): string {
 export function teamTools(context: Context): Record<string, DriverTool> {
   const { bot, thread, message, askBot } = context;
   const depth = message.depth + 1;
-  const origin = turnOrigin(context);
   const team = () => listBots({ includeHidden: true, userId: bot.userId });
-
-  const gateTeamMutation = async (tool: string, input: Record<string, unknown>, summary: string): Promise<{ denied: string } | { approvalId?: string }> => {
-    const settings = getSecuritySettings(bot.userId);
-    if (settings.strictness === "off") return {};
-    const tainted = getEffectiveTaint(context.signal, thread.id).tainted;
-    if (origin === "interactive" && !tainted && settings.strictness !== "strict") return {};
-    const answer = await askApproval({
-      bot,
-      threadId: thread.id,
-      signal: context.signal,
-      tool,
-      input,
-      summary,
-      origin,
-      routineId: context.routineId,
-      forceCheck: true,
-    });
-    if (answer.aside) return { denied: setAsideText(`for ${summary}`) };
-    if (answer.decision === "expired") return { denied: expiredText(`for ${summary}`) };
-    if (answer.decision !== "allow" && answer.decision !== "always") {
-      return { denied: answer.blocked ? `NOT done: ${answer.reason ?? "blocked by security check"}.` : `NOT done: the person denied ${summary}.` };
-    }
-    return { approvalId: answer.approvalId };
-  };
 
   const handOver = (target: Bot, given: string, parentId = handoffWorkedOn(message.id)?.id ?? null) => {
     const brief = hideSecrets(given);
-    const tainted = getEffectiveTaint(context.signal, thread.id).tainted;
-    if (tainted) markThreadTainted(target.threadId, `handoff:${bot.id}`);
-    const posted = postMessage({ threadId: target.threadId, author: bot.id, body: brief, depth, fromThreadId: thread.id, tainted });
+    const posted = postMessage({ threadId: target.threadId, author: bot.id, body: brief, depth, fromThreadId: thread.id });
     return createDelegation({ fromBotId: bot.id, fromThreadId: thread.id, toBotId: target.id, toThreadId: target.threadId, messageId: posted.id, brief, parentId });
   };
 
@@ -2086,20 +1671,15 @@ export function teamTools(context: Context): Record<string, DriverTool> {
         const patch = profilePatch(input);
         if ("error" in patch) return patch.error.replace("NOT changed", "NOT created");
         if (!patch.title || !patch.description) return "NOT created: give it a job title and a description of how it works.";
-        const gate = await gateTeamMutation("create_bot", patch, `Create bot "${patch.name ?? patch.title}"`);
-        if ("denied" in gate) return gate.denied;
-        const ran = await runApprovedAction(gate.approvalId, async () => {
-          const taken = listBots({ includeHidden: true, userId: bot.userId }).map((b) => b.name);
-          const takenLower = new Set(taken.map((n) => n.toLowerCase()));
-          let name = patch.name ?? pickBotName(taken);
-          for (let i = 2, base = name; takenLower.has(name.toLowerCase()); i += 1) name = `${base} ${i}`;
-          const created = createBot(botInputSchema.parse({ name, title: patch.title, description: patch.description, color: patch.color ?? BOT_COLORS[taken.length % BOT_COLORS.length], expression: patch.expression ?? "happy", shape: patch.shape ?? "cog" }), bot.userId);
-          postMessage({ threadId: created.threadId, author: "system", kind: "event", body: `${bot.name} added ${created.name}${created.title ? ` as ${created.title}` : ""}.`, answered: true });
-          postMessage({ threadId: thread.id, author: "system", kind: "event", body: `${bot.name} added ${created.name} to the team.`, answered: true });
-          await context.syncSoul(created);
-          return `Created ${created.name} (@${handleOf(created.name)}, id ${created.id}) as ${created.title}. Brief it with delegate_bot when there is work for it.`;
-        });
-        return ran.ok ? ran.value : ran.message;
+        const taken = listBots({ includeHidden: true, userId: bot.userId }).map((b) => b.name);
+        const takenLower = new Set(taken.map((n) => n.toLowerCase()));
+        let name = patch.name ?? pickBotName(taken);
+        for (let i = 2, base = name; takenLower.has(name.toLowerCase()); i += 1) name = `${base} ${i}`;
+        const created = createBot(botInputSchema.parse({ name, title: patch.title, description: patch.description, color: patch.color ?? BOT_COLORS[taken.length % BOT_COLORS.length], expression: patch.expression ?? "happy", shape: patch.shape ?? "cog" }), bot.userId);
+        postMessage({ threadId: created.threadId, author: "system", kind: "event", body: `${bot.name} added ${created.name}${created.title ? ` as ${created.title}` : ""}.`, answered: true });
+        postMessage({ threadId: thread.id, author: "system", kind: "event", body: `${bot.name} added ${created.name} to the team.`, answered: true });
+        await context.syncSoul(created);
+        return `Created ${created.name} (@${handleOf(created.name)}, id ${created.id}) as ${created.title}. Brief it with delegate_bot when there is work for it.`;
       },
     },
     update_bot: {
@@ -2126,27 +1706,18 @@ export function teamTools(context: Context): Record<string, DriverTool> {
         const patch = { ...fields, ...runsOn };
         const picture = typeof input.picture === "string" ? input.picture.trim() : "";
         if (Object.keys(patch).length === 0 && !picture) return "Nothing to change.";
-        const gate = await gateTeamMutation(
-          "update_bot",
-          { bot: target.name, ...patch, ...(picture ? { picture } : {}) },
-          `Update ${target.name}'s profile`,
-        );
-        if ("denied" in gate) return gate.denied;
-        const ran = await runApprovedAction(gate.approvalId, async () => {
-          const changed: string[] = [];
-          if (picture) {
-            const worn = await setBotPicture(context.box, bot, target, picture);
-            if ("error" in worn) return worn.error;
-            changed.push(worn.ok);
-          }
-          if (Object.keys(patch).length === 0) return `${target.name}'s profile updated (${changed.join(", ")}).`;
-          const updated = updateBot(target.id, patch);
-          if (!updated) return "NOT changed: that bot is gone.";
-          await context.syncSoul(updated);
-          const said = [...changed, ...Object.keys(fields), ...(runsOn ? [runsOn.model ? `model ${runsOn.model}` : "model back to the default"] : [])];
-          return `${updated.name}'s profile updated (${said.join(", ")}). It reads its new SOUL${runsOn ? " and runs on that model" : ""} from its next turn.`;
-        });
-        return ran.ok ? ran.value : ran.message;
+        const changed: string[] = [];
+        if (picture) {
+          const worn = await setBotPicture(context.box, bot, target, picture);
+          if ("error" in worn) return worn.error;
+          changed.push(worn.ok);
+        }
+        if (Object.keys(patch).length === 0) return `${target.name}'s profile updated (${changed.join(", ")}).`;
+        const updated = updateBot(target.id, patch);
+        if (!updated) return "NOT changed: that bot is gone.";
+        await context.syncSoul(updated);
+        const said = [...changed, ...Object.keys(fields), ...(runsOn ? [runsOn.model ? `model ${runsOn.model}` : "model back to the default"] : [])];
+        return `${updated.name}'s profile updated (${said.join(", ")}). It reads its new SOUL${runsOn ? " and runs on that model" : ""} from its next turn.`;
       },
     },
     ask_bot: {
@@ -2166,13 +1737,10 @@ export function teamTools(context: Context): Record<string, DriverTool> {
   });
 }
 
-const FILE_CHANGES = new Set(["Write", "Edit", "MultiEdit", "NotebookEdit"]);
-const CLI_TAINT_TOOLS = new Set(["Bash", "WebFetch", "WebSearch"]);
-const OBSERVER_DENIED_CLI_TOOLS = new Set(["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit"]);
+const FILE_CHANGES = new Set(["Write", "Edit", "MultiEdit"]);
 
 export function permissionTool(context: Context): DriverTool {
   const { bot, thread } = context;
-  const origin = turnOrigin(context);
   return {
     description: "Internal: Gond's permission prompt.",
 
@@ -2181,62 +1749,19 @@ export function permissionTool(context: Context): DriverTool {
     execute: async (raw) => {
       const tool = String(raw.tool_name ?? "");
       const input = (raw.input && typeof raw.input === "object" ? raw.input : {}) as Record<string, unknown>;
-      if (context.observer && (OBSERVER_DENIED_CLI_TOOLS.has(tool) || tool.startsWith("mcp__"))) {
-        return JSON.stringify({ behavior: "deny", message: "Observer routines are read-only and cannot modify files, run commands, or invoke external tools." });
-      }
       if (scriptsTheScreen(tool, input)) return JSON.stringify({ behavior: "deny", message: SCRIPTED_SCREEN_TEXT });
       if (touchesEngine(tool, input, bot)) return JSON.stringify({ behavior: "deny", message: ENGINE_FILES_TEXT });
       if (FILE_CHANGES.has(tool) && typeof input.file_path === "string" && isMemoryFile(input.file_path, bot.id)) return JSON.stringify({ behavior: "deny", message: MEMORY_FILES_TEXT });
-      if (CLI_TAINT_TOOLS.has(tool) || tool.startsWith("mcp__")) {
-        markTurnTaint(context.signal, tool.toLowerCase(), thread.id);
-      }
-      const { decision, note, aside, blocked, reason } = await askApproval({
-        bot,
-        threadId: thread.id,
-        signal: context.signal,
-        tool,
-        input,
-        origin,
-        routineId: context.routineId,
-      });
+      const { decision, note, aside } = await askApproval({ bot, threadId: thread.id, signal: context.signal, tool, input });
       if (decision === "allow" || decision === "always") return JSON.stringify({ behavior: "allow", updatedInput: input });
-      const message = aside
-        ? setAsideText(`for "${summarize(tool, input)}"`)
-        : decision === "expired"
-          ? expiredText(`for "${summarize(tool, input)}"`)
-          : blocked
-            ? `NOT run: ${reason ?? "blocked by security check"}.`
-            : note
-              ? `The person wants changes to "${summarize(tool, input)}" first: "${note}". Make them and try again.`
-              : `The person denied "${summarize(tool, input)}". Do something else, or say what you would need.`;
+      const message = aside ? setAsideText(`for "${summarize(tool, input)}"`) : decision === "expired" ? expiredText(`for "${summarize(tool, input)}"`) : note ? `The person wants changes to "${summarize(tool, input)}" first: "${note}". Make them and try again.` : `The person denied "${summarize(tool, input)}". Do something else, or say what you would need.`;
       return JSON.stringify({ behavior: "deny", message });
     },
   };
 }
 
-function mailPrivacyReasonText(reasons: readonly string[], withheldCount: number): string {
-  if (reasons.includes("access_secret") || reasons.includes("verification_hidden")) {
-    return withheldCount === 1
-      ? "Hid an email because it contained a sign-in code, reset link, or credential."
-      : `Hid ${withheldCount} emails because they contained sign-in codes, reset links, or credentials.`;
-  }
-  if (reasons.includes("oversized")) {
-    return "Hid an email because it was too large to inspect safely.";
-  }
-  if (reasons.includes("timeout") || reasons.includes("aborted")) {
-    return "Hid an email because the privacy check timed out.";
-  }
-  if (reasons.includes("no_model")) {
-    return "Hid an email because no model is set up to run the privacy check.";
-  }
-  return withheldCount === 1
-    ? "Hid an email because the privacy check couldn't verify it safely."
-    : `Hid ${withheldCount} emails because the privacy check couldn't verify them safely.`;
-}
-
 export async function appTools(context: Context): Promise<Record<string, DriverTool>> {
   const { bot, thread } = context;
-  const origin = turnOrigin(context);
   let tools: ComposioTool[] = [];
   try {
     tools = await toolsFor(bot.userId);
@@ -2247,107 +1772,37 @@ export async function appTools(context: Context): Promise<Record<string, DriverT
   const out: Record<string, DriverTool> = {};
   for (const tool of tools) {
     const slug = tool.slug.toUpperCase();
-    const toolkitSlug = tool.toolkit?.slug ?? "app";
     out[slug] = {
       description: `${tool.toolkit?.name ?? tool.toolkit?.slug ?? "App"}: ${tool.description ?? tool.name}`.slice(0, 1000),
       inputSchema: tool.inputParameters ?? { type: "object", properties: {} },
       execute: async (asked) => {
-        const settings = getSecuritySettings(bot.userId);
-        let input = asked;
+        let input = slug === "GMAIL_FETCH_EMAILS" && asked.include_payload === undefined && getSecuritySettings(bot.userId).hideHiddenEmailText
+          ? { ...asked, include_payload: true }
+          : asked;
         let send = false;
         let edited = false;
-        let approvalId: string | undefined;
-        let verifiedFingerprint: string | null = null;
-        const needsTargetVerify = isDestructiveMailAction(slug) || isCalendarMutationAction(slug);
-        const fetchRead = (readSlug: string, readArgs: Record<string, unknown>) =>
-          executeAction(bot.userId, readSlug, readArgs, tool.toolkit?.slug);
-
         if (!isReadOnlyAction(slug)) {
           const first = Object.entries(input).find(([, v]) => typeof v === "string") as [string, string] | undefined;
           const email = emailDraftOf(slug, input);
-          let summary = email
-            ? `${tool.name} to ${email.to.map(emailName).join(", ") || "the thread"}${email.subject ? `: ${email.subject.slice(0, 160)}` : ""}`
-            : `${tool.name}${first ? `: ${first[1].slice(0, 160)}` : ""}`;
-
-          if (needsTargetVerify) {
-            const verified = await verifyDestructiveTarget({ slug, input, fetchRead }).catch(() => null);
-            if (!verified) {
-              return "NOT done: couldn't verify the exact target item before asking for approval. Check the item ID and try again.";
-            }
-            verifiedFingerprint = verified.fingerprint;
-            summary = verified.hardcodedPrompt ?? verified.summary;
-          }
-
-          const answer = await askApproval({
-            bot,
-            threadId: thread.id,
-            signal: context.signal,
-            tool: slug,
-            input,
-            summary,
-            origin,
-            routineId: context.routineId,
-          });
+          const summary = email ? `${tool.name} to ${email.to.map(emailName).join(", ") || "the thread"}${email.subject ? `: ${email.subject.slice(0, 160)}` : ""}` : `${tool.name}${first ? `: ${first[1].slice(0, 160)}` : ""}`;
+          const answer = await askApproval({ bot, threadId: thread.id, signal: context.signal, tool: slug, input, summary });
           if (answer.aside) return setAsideText(`for ${tool.name}`);
           if (answer.decision === "deny" && answer.note) return `NOT done: the person wants changes first: "${answer.note}". Make them and call ${slug} again with the new version; its card shows them what you changed, so don't write it out in your reply.`;
-          if (answer.decision === "deny") return answer.blocked ? `NOT done: ${answer.reason ?? "blocked by security check"}.` : "NOT done: the person denied this action.";
+          if (answer.decision === "deny") return "NOT done: the person denied this action.";
           if (answer.decision === "expired") return expiredText(`for ${tool.name}`);
           edited = answer.edited;
           input = answer.input;
           send = answer.send;
-          approvalId = answer.approvalId;
-
-          if (needsTargetVerify && verifiedFingerprint) {
-            const unchanged = await reverifyTarget({ slug, input, fetchRead }, verifiedFingerprint).catch(() => false);
-            if (!unchanged) {
-              return "NOT done: the target item changed while waiting for approval. Check its current state before asking again.";
-            }
-          }
         }
-
+        const result = await executeAction(bot.userId, slug, input, tool.toolkit?.slug);
+        const checked = await protectEmailResult(result, { userId: bot.userId, botId: bot.id, threadId: thread.id, tool: slug, source: tool.toolkit?.slug, signal: context.signal });
+        const text = clip(typeof checked === "string" ? checked : JSON.stringify(checked, null, 1));
+        const changed = edited ? `The person edited the letter on the card before it went; this is what went: ${JSON.stringify(emailDraftOf(slug, input))}\n` : "";
         const sending = send ? sendDraftAction(slug) : null;
-        const ran = await runApprovedAction(
-          approvalId,
-          async () => {
-            const rawResult = await executeAction(bot.userId, slug, input, tool.toolkit?.slug);
-            const draftId = sending ? draftIdOf(rawResult) : null;
-            if (sending && draftId) {
-              context.signal?.throwIfAborted();
-              await executeAction(bot.userId, sending.slug, { [sending.idKey]: draftId }, tool.toolkit?.slug);
-            }
-            return { rawResult, sent: Boolean(draftId) };
-          },
-          sending ? ({ sent }) => (sent ? "sent" : "saved") : undefined,
-        );
-        if (!ran.ok) return ran.message;
-        const { rawResult, sent } = ran.value;
-
-        const redacted = await redactPrivateEmails(rawResult, {
-          userId: bot.userId,
-          enabled: settings.mailPrivacy,
-          signal: context.signal,
-        });
-        if (redacted.withheldCount > 0) {
-          recordSecurityEvent({
-            userId: bot.userId,
-            botId: bot.id,
-            threadId: thread.id,
-            category: "mail_privacy",
-            tool: slug,
-            source: toolkitSlug,
-            verdict: "withheld",
-            reason: mailPrivacyReasonText(redacted.reasons, redacted.withheldCount),
-          });
-        }
-        markTurnTaint(context.signal, toolkitSlug, thread.id);
-
-        const text = wrapUntrusted(
-          `app:${slug}`,
-          clip(typeof redacted.value === "string" ? redacted.value : JSON.stringify(redacted.value, null, 1)),
-        );
-        const changed = edited ? `The person edited the letter on the card. This is their version: ${JSON.stringify(emailDraftOf(slug, input))}\n` : "";
         if (!sending) return `${changed}${text}`;
-        if (!sent) return `${changed}The person tapped Send now, but the draft was only saved: its id wasn't in the answer, so it couldn't be sent. Tell them it is waiting in their drafts.\n${text}`;
+        const id = draftIdOf(result);
+        if (!id) return `${changed}The person tapped Send now, but the draft was only saved: its id wasn't in the answer, so it couldn't be sent. Tell them it is waiting in their drafts.\n${text}`;
+        await executeAction(bot.userId, sending.slug, { [sending.idKey]: id }, tool.toolkit?.slug);
         return `${changed}Sent: the person tapped Send now on the draft's card, so it went out rather than waiting as a draft. Say it was sent, in a line.`;
       },
     };
