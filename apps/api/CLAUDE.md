@@ -351,10 +351,35 @@ commit, things that stay true) hold here too.
   can turn its filter on or off. Apply it before tool results, check-ins,
   and app events put mail in a bot's context. The history records which
   checks withheld mail without saving the email content.
-- **Hidden email text** (`mail-visible.ts`): render the supported subset of
-  email HTML before calling the privacy model or returning a result. Omit
-  alternate bodies, metadata snippets and raw HTML. Unsupported styling
-  leaves the body out. This setting is independent of the sign-in guard.
+- **Hidden email text** (`mail-visible.ts` over `mail-css.ts`): before the
+  privacy model or the bot sees an email, its HTML is laid out the way a
+  mail client would show it on opening, its own style sheets, media
+  queries and cascade included, in a phone's and a desktop's light view
+  (`VIEWS`); text either view shows is kept. Text that might not show
+  (unknown styling, a background picture, a rule that may apply) is left
+  out piece by piece, and the body is withheld when more is left out that
+  way than kept, when styles come from outside the email (Google Fonts
+  aside), or when something could be laid over other text (`cover`).
+  `mso-` properties are harmless, since only Outlook on Windows reads
+  them; a property declared twice in one block is trusted in neither
+  value, since mail clients disagree on which wins. Read
+  bodies only from the full MIME message, never alternate bodies,
+  snippets or previews; Gmail sends it only with `verbose` and
+  `include_payload` (`withFullMessages` in `tools.ts`, check-ins). This
+  setting is independent of the sign-in guard.
+- **The sign-in guard runs on every AI setup**: without a decisions key
+  (`GOND_TYPESAFE_API_KEY` or an OpenAI or OpenRouter key) `selectDecision`
+  answers `unavailable` and the check runs on the profile's own small
+  model, on a plan too (`callDirectLlm`). Never answer a profile's AI
+  choice with a code that withholds every email. A decisions error never
+  falls back to that model for one email, since an attacker who can cause
+  errors would get the weaker check; only a 404 that a probe without the
+  email confirms moves that key to the profile's model, for a day.
+  `rememberVerdicts` keeps each answer for a day per profile, keyed by a
+  hash of exactly what was checked, never a message id, and never keeps a
+  failed check. Check-ins and app events wait `BACKGROUND_MAIL_DEADLINE_MS`,
+  since nobody is waiting on them and a plan's check is a Claude Code
+  session per email.
 - **Tool labels in one place**: `toolLabel` in shared turns a raw tool
   and input into words (activity, work log, `approvalLine`,
   `ruleLabel`). The box sends raw `{ tool, input }`; nothing that matches

@@ -1,6 +1,5 @@
-import { isCliEngine, isPlanProvider } from "@gond/shared";
-import { getAi } from "./data/ai.ts";
-import { getProvider, providerBaseUrl, providerKey } from "./data/providers.ts";
+import { createHash } from "node:crypto";
+import { providerBaseUrl, providerKey } from "./data/providers.ts";
 import { recordUsage } from "./data/usage.ts";
 import { isOpenAiHost } from "./providers.ts";
 
@@ -23,8 +22,7 @@ export type DecisionSelectResult =
         | "aborted"
         | "http_error"
         | "invalid_response"
-        | "model_mismatch"
-        | "oauth_blocked";
+        | "model_mismatch";
       status?: number;
     };
 
@@ -32,10 +30,16 @@ type DecisionProvider = "typesafe" | "openai" | "openrouter";
 
 type ResolvedDecisionEndpoint =
   | { ok: true; provider: DecisionProvider; url: string; key: string; model: string }
-  | { ok: false; code: "unavailable" | "oauth_blocked" };
+  | { ok: false; code: "unavailable" };
 
 const DEFAULT_TIMEOUT_MS = 45_000;
 const PROBABILITY_TOLERANCE = 0.001;
+
+const MISSING_FOR_MS = 24 * 60 * 60_000;
+const PROBE_SYSTEM = "Choose false.";
+const PROBE_PROMPT = JSON.stringify({ email: {} });
+const PROBE_OPTIONS = ["true", "false"] as const;
+const missing = new Map<string, number>();
 
 const TYPESAFE_URL = "https://api.typesafe.ai/v1/systemone";
 const OPENROUTER_DECISIONS_URL = "https://openrouter.ai/api/alpha/decisions";
@@ -96,18 +100,7 @@ function resolveDecisionEndpoint(userId: string): ResolvedDecisionEndpoint {
     }
   }
 
-  const ai = getAi(userId);
-  const activeEngine = ai.engine;
-  const activeConfig = ai.engines[activeEngine];
-  const usesPlanOAuth =
-    activeEngine === "chatgpt" ||
-    activeEngine === "grok" ||
-    (isCliEngine(activeEngine) && activeConfig.access === "plan") ||
-    (activeConfig.provider ? isPlanProvider(activeConfig.provider) : false) ||
-    Boolean(getProvider(userId, "chatgpt")) ||
-    Boolean(getProvider(userId, "grok"));
-
-  return { ok: false, code: usesPlanOAuth ? "oauth_blocked" : "unavailable" };
+  return { ok: false, code: "unavailable" };
 }
 
 function parseUsage(raw: unknown): { input: number; output: number; cacheRead: number; cacheWrite: number; cost: number | null } | null {
@@ -195,37 +188,69 @@ function parseChoiceAnswer(
   };
 }
 
+function decisionBody(
+  endpoint: { provider: DecisionProvider; model: string },
+  system: string,
+  prompt: string,
+  options: readonly string[],
+): string {
+  const { provider, model } = endpoint;
+  return JSON.stringify({
+    model,
+    ...(provider === "openrouter" ? { provider: { allow_fallbacks: false } } : {}),
+    ...(provider === "openai"
+      ? {
+          input: prompt,
+          questions: [{
+            type: "choice",
+            name: "access",
+            instructions: system,
+            choices: options.map((value) => ({ value, description: value })),
+          }],
+        }
+      : {
+          state: prompt,
+          questions: {
+            access: {
+              type: "choice",
+              instructions: system,
+              criteria: Object.fromEntries(options.map((value) => [value, value])),
+            },
+          },
+        }),
+  });
+}
+
+async function stillMissing(
+  endpoint: { provider: DecisionProvider; url: string; key: string; model: string },
+  signal: AbortSignal,
+): Promise<boolean> {
+  try {
+    const res = await fetch(endpoint.url, {
+      method: "POST",
+      redirect: "error",
+      headers: { authorization: `Bearer ${endpoint.key}`, "content-type": "application/json" },
+      body: decisionBody(endpoint, PROBE_SYSTEM, PROBE_PROMPT, PROBE_OPTIONS),
+      signal,
+    });
+    await res.body?.cancel().catch(() => undefined);
+    return res.status === 404;
+  } catch {
+    return false;
+  }
+}
+
 export async function selectDecision(req: DecisionSelectRequest): Promise<DecisionSelectResult> {
   if (req.signal?.aborted) return { ok: false, code: "aborted" };
   const endpoint = resolveDecisionEndpoint(req.userId);
   if (!endpoint.ok) return endpoint;
 
   const { provider, url, key, model } = endpoint;
+  const missingId = createHash("sha256").update(`${req.userId}\0${url}\0${key}`).digest("base64url");
+  const missingAt = missing.get(missingId);
+  if (missingAt !== undefined && Date.now() - missingAt <= MISSING_FOR_MS) return { ok: false, code: "unavailable" };
   const timeoutMs = Math.max(100, req.timeoutMs ?? DEFAULT_TIMEOUT_MS);
-  const requestBody = JSON.stringify({
-    model,
-    ...(provider === "openrouter" ? { provider: { allow_fallbacks: false } } : {}),
-    ...(provider === "openai"
-      ? {
-          input: req.prompt,
-          questions: [{
-            type: "choice",
-            name: "access",
-            instructions: req.system,
-            choices: req.options.map((value) => ({ value, description: value })),
-          }],
-        }
-      : {
-          state: req.prompt,
-          questions: {
-            access: {
-              type: "choice",
-              instructions: req.system,
-              criteria: Object.fromEntries(req.options.map((value) => [value, value])),
-            },
-          },
-        }),
-  });
+  const requestBody = decisionBody(endpoint, req.system, req.prompt, req.options);
 
   const controller = new AbortController();
   let timedOut = false;
@@ -253,6 +278,10 @@ export async function selectDecision(req: DecisionSelectRequest): Promise<Decisi
 
     if (!res.ok) {
       await res.body?.cancel().catch(() => undefined);
+      if (res.status === 404 && (await stillMissing(endpoint, controller.signal))) {
+        missing.set(missingId, Date.now());
+        return { ok: false, code: "unavailable" };
+      }
       return { ok: false, code: "http_error", status: res.status };
     }
 

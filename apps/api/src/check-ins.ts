@@ -8,7 +8,7 @@ import { userTalk, userTimezone } from "./data/prefs.ts";
 import { getSecuritySettings } from "./data/security.ts";
 import { listConnections } from "./data/settings.ts";
 import { listMessages, listThreads, postMessage } from "./data/threads.ts";
-import { protectEmailResult } from "./mail-check.ts";
+import { BACKGROUND_MAIL_DEADLINE_MS, protectEmailResult } from "./mail-check.ts";
 import { sendPush } from "./push.ts";
 import { askOnce, canRoute } from "./router.ts";
 import { howToTalk } from "./souls.ts";
@@ -158,22 +158,23 @@ export function emailsFrom(data: unknown): Email[] {
   });
 }
 
-async function newEmail(userId: string, since: string): Promise<Email[]> {
+async function newEmail(userId: string, since: string, signal: AbortSignal): Promise<Email[]> {
   if (!gmailConnected(userId)) return [];
   const after = Math.floor(Date.parse(since) / 1000);
+  const full = getSecuritySettings(userId).hideHiddenEmailText;
   try {
     const data = await Promise.race([
-      executeAction(userId, "GMAIL_FETCH_EMAILS", { query: `in:inbox is:unread after:${after}`, max_results: EMAIL_MAX, include_payload: getSecuritySettings(userId).hideHiddenEmailText, verbose: false }, "gmail"),
+      executeAction(userId, "GMAIL_FETCH_EMAILS", { query: `in:inbox is:unread after:${after}`, max_results: EMAIL_MAX, include_payload: full, verbose: full }, "gmail"),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("timed out")), EMAIL_TIMEOUT_MS)),
     ]);
-    return emailsFrom(await protectEmailResult(data, { userId, tool: "GMAIL_FETCH_EMAILS", source: "check-in:gmail", deadlineMs: 10_000 }));
+    return emailsFrom(await protectEmailResult(data, { userId, tool: "GMAIL_FETCH_EMAILS", source: "check-in:gmail", signal, deadlineMs: BACKGROUND_MAIL_DEADLINE_MS }));
   } catch (error) {
     console.warn(`[gond] a check-in couldn't read the inbox: ${error instanceof Error ? error.message : error}`);
     return [];
   }
 }
 
-async function gather(userId: string, bot: Bot, state: CheckInState, now: Date): Promise<{ gathered: Gathered; readAt: string }> {
+async function gather(userId: string, bot: Bot, state: CheckInState, now: Date, signal: AbortSignal): Promise<{ gathered: Gathered; readAt: string }> {
   // Off the clock before anything is read, so what is written from here on, the model's call included, is the next look's.
   const readAt = new Date().toISOString();
   const since = state.lastLookedAt ?? new Date(now.getTime() - FIRST_LOOK_MS).toISOString();
@@ -187,7 +188,7 @@ async function gather(userId: string, bot: Bot, state: CheckInState, now: Date):
   const waiting = listApprovals({ status: "pending" }).filter((a) => ids.has(a.threadId));
   const stalled = listOpenDelegations().filter((d) => botIds.has(d.fromBotId) && now.getTime() - Date.parse(d.createdAt) > STALLED_MS);
   const promises = personLinesSince(userId, new Date(now.getTime() - PROMISES_MS).toISOString());
-  const emails = state.email ? unseen(await newEmail(userId, since), state.lastSeen) : [];
+  const emails = state.email ? unseen(await newEmail(userId, since, signal), state.lastSeen) : [];
   return { readAt, gathered: { now, timezone: userTimezone(userId), bot, bots, chats, waiting, stalled, promises, emails, earlier: earlierCheckIns(bot.threadId) } };
 }
 
@@ -198,7 +199,7 @@ export async function checkIn(userId: string, now = new Date()): Promise<"posted
   running.set(userId, controller);
   try {
     const state = checkInsOf(userId);
-    const { gathered, readAt } = await gather(userId, bot, state, now);
+    const { gathered, readAt } = await gather(userId, bot, state, now, controller.signal);
     if (!worthALook(gathered, state, now.getTime())) {
       markRun(userId, null);
       return "skipped";

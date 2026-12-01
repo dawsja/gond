@@ -1760,6 +1760,13 @@ export function permissionTool(context: Context): DriverTool {
   };
 }
 
+const FULL_MAIL_ACTIONS = new Set(["GMAIL_FETCH_EMAILS", "GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID"]);
+
+function withFullMessages(slug: string, asked: Record<string, unknown>): Record<string, unknown> {
+  if (slug === "GMAIL_FETCH_EMAILS") return asked.include_payload === false || asked.ids_only === true ? asked : { ...asked, include_payload: true, verbose: true };
+  return asked.format === undefined ? { ...asked, format: "full" } : asked;
+}
+
 export async function appTools(context: Context): Promise<Record<string, DriverTool>> {
   const { bot, thread } = context;
   let tools: ComposioTool[] = [];
@@ -1776,9 +1783,7 @@ export async function appTools(context: Context): Promise<Record<string, DriverT
       description: `${tool.toolkit?.name ?? tool.toolkit?.slug ?? "App"}: ${tool.description ?? tool.name}`.slice(0, 1000),
       inputSchema: tool.inputParameters ?? { type: "object", properties: {} },
       execute: async (asked) => {
-        let input = slug === "GMAIL_FETCH_EMAILS" && asked.include_payload === undefined && getSecuritySettings(bot.userId).hideHiddenEmailText
-          ? { ...asked, include_payload: true }
-          : asked;
+        let input = FULL_MAIL_ACTIONS.has(slug) && getSecuritySettings(bot.userId).hideHiddenEmailText ? withFullMessages(slug, asked) : asked;
         let send = false;
         let edited = false;
         if (!isReadOnlyAction(slug)) {

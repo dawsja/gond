@@ -4,7 +4,7 @@ import { getBot } from "./data/bots.ts";
 import { hideSecrets } from "./data/secrets.ts";
 import { armedRoutines, joinWaitingRun, recordRoutineRun, routineEventId, routineForEvent, routinePrompt, runsSince, setRoutineEventId, waitingRun } from "./data/routines.ts";
 import { postMessage } from "./data/threads.ts";
-import { protectEmailResult } from "./mail-check.ts";
+import { BACKGROUND_MAIL_DEADLINE_MS, protectEmailResult } from "./mail-check.ts";
 
 export const EVENT_RUNS_PER_HOUR = 12;
 // Events that arrive while a run waits to be picked up join it, up to this many; a burst is one run.
@@ -63,7 +63,7 @@ export async function deliverEvent(key: string, raw: unknown, at = new Date()): 
   const trigger = found.routine.trigger;
   const bot = getBot(routine.botId);
   if (!bot || bot.hidden) return "ignored";
-  const checked = await protectEmailResult(event, { userId: found.userId, botId: bot.id, threadId: bot.threadId, tool: trigger.slug, source: `trigger:${trigger.toolkit}`, deadlineMs: 10_000 });
+  const checked = await protectEmailResult(event, { userId: found.userId, botId: bot.id, threadId: bot.threadId, tool: trigger.slug, source: `trigger:${trigger.toolkit}`, deadlineMs: BACKGROUND_MAIL_DEADLINE_MS });
   const current = id ? routineForEvent(id) : null;
   if (current?.routine.id !== routine.id || !current.routine.enabled || composioKey(found.userId) !== key) return "ignored";
   const block = eventText(checked, at.toISOString());

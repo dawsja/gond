@@ -12,6 +12,8 @@ export const VERIFICATION_HIDDEN =
 export const UNCHECKED_HIDDEN =
   "Could not check whether this email is for signing in, so its content is private.";
 const UNVERIFIED_BODY = "Gond couldn't verify which text is visible in this email. Its body was withheld.";
+const NO_FULL_BODY =
+  'This result didn\'t include the email\'s full message, so Gond couldn\'t check which text is visible and its body was withheld. To read it, fetch the message in full: for Gmail, GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID with format "full".';
 
 const EMAIL_CONTENT_FIELDS = new Set([
   "subject",
@@ -62,7 +64,6 @@ const BOUNDED_REASONS = new Set([
   "aborted",
   "invalid_response",
   "model_mismatch",
-  "oauth_blocked",
   "network_error",
   "unsupported",
   "check_unavailable",
@@ -242,17 +243,17 @@ function extractHeaders(record: Record<string, unknown>): Array<{ name: string; 
   return result;
 }
 
-type MailBody = { text: string; html?: boolean };
+type MailBody = { text: string | null; html?: boolean };
 
 function mimeBodies(value: unknown, bodies: MailBody[], depth = 0): void {
   if (depth > 32 || !isPlainObject(value) || typeof value.filename === "string" && value.filename) return;
   const type = recordMimeType(value)?.split(";", 1)[0];
   if (type === "text/html" || type === "text/plain") {
     const data = isPlainObject(value.body) ? value.body.data : value.data;
-    const text = typeof data === "string" && /^[\w+/=-]*$/.test(data) && data.length <= 350_000
-      ? Buffer.from(data, "base64url").toString("utf8")
-      : "";
-    if (text || type === "text/html") bodies.push({ text, html: type === "text/html" ? true : undefined });
+    if (typeof data === "string" && data) {
+      const readable = /^[\w+/=-]*$/.test(data) && data.length <= 350_000;
+      bodies.push({ text: readable ? Buffer.from(data, "base64url").toString("utf8") : null, html: type === "text/html" ? true : undefined });
+    }
   } else if (Array.isArray(value.parts)) {
     for (const part of value.parts) mimeBodies(part, bodies, depth + 1);
   }
@@ -358,9 +359,11 @@ export async function redactMailResult<T = unknown>(
 
       let index: number | undefined;
       let safeText: string | null = null;
+      let hasBody = false;
       if (isMail) {
         const candidate = clean ? messageBody(current) : undefined;
-        if (candidate) safeText = visibleMailText(candidate.text, candidate.html);
+        hasBody = candidate !== undefined;
+        if (typeof candidate?.text === "string") safeText = visibleMailText(candidate.text, candidate.html);
         const subject = fieldValue(current, ["subject"]) || headerValue(headers, "subject");
         const from = fieldValue(current, ["sender", "from"]) || headerValue(headers, "from");
         const email: MailRecord = {
@@ -386,7 +389,7 @@ export async function redactMailResult<T = unknown>(
           if (safeText === null) {
             withheldCount += 1;
             reasonsSet.add("visibility_unknown");
-            return { ...base, subject, message: UNVERIFIED_BODY };
+            return { ...base, subject, message: hasBody ? UNVERIFIED_BODY : NO_FULL_BODY };
           }
           return { ...base, subject, body: safeText, messageText: safeText };
         };
