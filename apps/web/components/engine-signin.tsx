@@ -1,13 +1,15 @@
 "use client";
 
 import { ENGINE_LABELS, type Engine, type EngineSignIn } from "@gond/shared";
-import { Check, ExternalLink } from "lucide-react";
+import { Check, Copy, ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { copyToClipboard } from "@/components/hq/clipboard";
+import { toast } from "@/components/ui/toast";
 import { Spinner } from "@/components/ui/spinner";
 import { api, del, post } from "@/lib/api";
 import { isPhoneShell, useNativeShell } from "@/lib/shell";
@@ -62,6 +64,7 @@ export function EngineSignInDialog({ engine, onOpenChange, onDone }: { engine: E
   const shell = useNativeShell();
   const [signIn, setSignIn] = useState<EngineSignIn | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const done = useRef(false);
 
   const live = useRef(true);
@@ -69,6 +72,7 @@ export function EngineSignInDialog({ engine, onOpenChange, onDone }: { engine: E
   const start = useCallback(async (which: Engine) => {
     setError(null);
     setSignIn(null);
+    setCopied(false);
     try {
       const { signIn: started } = await post<{ signIn: EngineSignIn }>(`/api/box/engines/${which}/sign-in`, {});
       done.current = false;
@@ -127,7 +131,7 @@ export function EngineSignInDialog({ engine, onOpenChange, onDone }: { engine: E
         <DialogHeader>
           <DialogTitle>Sign in to {info.name}</DialogTitle>
           <DialogDescription>
-            {isPhoneShell(shell) ? "Opens in your phone's browser. Come back when you're done." : "Opens in your browser. Come back when you're done."}
+            {engine === "codex" ? "Copy the private code and enter it on OpenAI’s sign-in page. This window updates automatically." : isPhoneShell(shell) ? "Opens in your phone's browser. Come back when you're done." : "Opens in your browser. Come back when you're done."}
           </DialogDescription>
         </DialogHeader>
 
@@ -147,10 +151,23 @@ export function EngineSignInDialog({ engine, onOpenChange, onDone }: { engine: E
 
         {signIn && (state === "waiting" || state === "finishing") ? (
           <div className="flex flex-col gap-4">
+            {signIn.deviceCode ? (
+              <>
+                <div className="flex items-center justify-center gap-2">
+                  <code className="select-all rounded-lg border bg-muted px-3 py-1.5 font-mono text-[20px] font-semibold tracking-[0.15em]">{signIn.deviceCode}</code>
+                  <Button variant="ghost" size="icon" aria-label={copied ? "Code copied" : "Copy the code"} onClick={() => void copyToClipboard(signIn.deviceCode!).then((ok) => {
+                    setCopied(ok);
+                    if (!ok) toast.add({ type: "error", title: "Select the code to copy it." });
+                  })}>
+                    {copied ? <Check className="text-mint" /> : <Copy />}
+                  </Button>
+                </div>
+              </>
+            ) : null}
             {signIn.url ? (
               <Button size="lg" className="w-full max-sm:h-12" render={<a href={signIn.url} target="_blank" rel="noreferrer noopener" />} nativeButton={false}>
                 <ExternalLink data-icon="inline-start" />
-                Open {info.signInAt}
+                {signIn.deviceCode ? "Continue to OpenAI" : `Open ${info.signInAt}`}
               </Button>
             ) : null}
             {state === "finishing" ? (
@@ -161,7 +178,7 @@ export function EngineSignInDialog({ engine, onOpenChange, onDone }: { engine: E
             ) : signIn.needsCode ? (
               <PasteCode engine={engine} onSent={setSignIn} />
             ) : (
-              <p className="text-[13.5px] text-muted-foreground">Enter the code there. This page finishes on its own.</p>
+              <p className="text-[13.5px] text-muted-foreground">{signIn.deviceCode ? "If prompted, enable device code login in ChatGPT’s security settings." : "This page finishes on its own."}</p>
             )}
           </div>
         ) : null}
@@ -169,7 +186,7 @@ export function EngineSignInDialog({ engine, onOpenChange, onDone }: { engine: E
         {signIn && state === "done" ? (
           <p className="flex items-start gap-2 text-[13.5px]">
             <Check className="mt-0.5 size-4 shrink-0 text-tone-ok" aria-hidden="true" />
-            Signed in. Your bots use {info.name} from their next reply.
+            Signed in to {info.name}.
           </p>
         ) : null}
 
@@ -182,13 +199,15 @@ export function EngineSignInDialog({ engine, onOpenChange, onDone }: { engine: E
           </Alert>
         ) : null}
 
-        <p className="text-[12px] text-muted-foreground">
-          The sign-in stays in your account on the computer. You can also run <code className="rounded bg-muted px-1 font-mono text-[11.5px]">{info.signIn}</code> in a terminal there.
-        </p>
+        {engine !== "codex" || error || state === "failed" ? (
+          <p className="text-[12px] text-muted-foreground">
+            The sign-in stays in your account on the computer. You can also run <code className="rounded bg-muted px-1 font-mono text-[11.5px]">{info.signIn}</code> in a terminal there.
+          </p>
+        ) : null}
         <DialogFooter>
           {state === "done" ? (
             <Button onClick={() => onOpenChange(false)}>Done</Button>
-          ) : state === "failed" ? (
+          ) : state === "failed" || error ? (
             <>
               <Button variant="outline" onClick={() => onOpenChange(false)}>
                 Close

@@ -5,7 +5,7 @@ import { cardHolders, cardsOf, dropMessage, failuresAnswering, getMessage, getTh
 import { EngineSetupError, engineRun } from "./engines.ts";
 import { subscribe } from "./events.ts";
 import { activeTurns } from "./responder.ts";
-import { claudeSignedIn } from "./status.ts";
+import { claudeSignedIn, codexSignedIn } from "./status.ts";
 import { greet } from "./templates.ts";
 
 // Settings → AI saves in a few steps; the check waits for them to settle.
@@ -15,6 +15,7 @@ const pending = new Map<string, ReturnType<typeof setTimeout>>();
 export async function aiWorks(userId: string): Promise<boolean> {
   try {
     const run = engineRun(getAi(userId), userId);
+    if (run.engine === "codex") return codexSignedIn(userId);
     if (run.native || run.access.kind === "api") return true;
   } catch (error) {
     if (error instanceof EngineSetupError) return false;

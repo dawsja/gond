@@ -8,6 +8,8 @@ import path from "node:path";
 import { pipeline } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { Accounts, USER_ID, handOver, openedPath } from "./accounts.mjs";
+import { CodexSession } from "./codex.mjs";
+import { CODEX_CLI, CodexSignIn, codexStatus, probeCodex } from "./codex-client.mjs";
 import { CLAUDE_BIN, checkClaude } from "./claude.mjs";
 import { AgentSession, PERMISSION_MODES, authStatus, backendOf, forgetClaudeVersion, parseAccess } from "./agents.mjs";
 import { toolResultContent } from "./bridge.mjs";
@@ -252,7 +254,7 @@ export function inside(root, relative) {
   return full;
 }
 
-const AGENT_LOGIN_DIRS = [process.env.CLAUDE_CONFIG_DIR || path.join(AGENT_HOME, ".claude")];
+const AGENT_LOGIN_DIRS = [process.env.CLAUDE_CONFIG_DIR || path.join(AGENT_HOME, ".claude"), path.join(AGENT_HOME, ".codex")];
 
 export function insideHome(relative, home = AGENT_HOME, forbidden = AGENT_LOGIN_DIRS) {
   const full = inside(home, relative);
@@ -418,6 +420,7 @@ function agentEnv(account, extra = {}) {
     DO_NOT_TRACK: "1",
 
     CLAUDE_CONFIG_DIR: account.claude,
+    CODEX_HOME: account.codex,
     // The person's own clock, so a site, `date` or a file's time reads as it does on their phone. A browser,
     // screen or command keeps the zone it started with.
     ...(account.timezone ? { TZ: account.timezone } : {}),
@@ -720,16 +723,14 @@ async function signedIn(account, engine) {
   return yes;
 }
 
-async function startSignIn(account, engine) {
-  dropSignIn(account, engine);
+async function claudeSignIn(account, engine) {
   const argv = signInArgv(engine, ENGINE_BINS);
 
   const { default: pty } = await import("node-pty");
   const env = agentEnv(account, { TERM: "xterm-256color", COLORTERM: "truecolor", BROWSER: "/bin/true" });
 
   delete env.CI;
-  const key = signInKey(account, engine);
-  const job = new SignInJob({
+  return new SignInJob({
     engine,
     spawn: () =>
       pty.spawn(argv[0], argv.slice(1), {
@@ -742,6 +743,18 @@ async function startSignIn(account, engine) {
       }),
     confirm: () => signedIn(account, engine),
   });
+}
+
+function codexOptions(account) {
+  return { cwd: account.home, env: agentEnv(account), ...asUser(account) };
+}
+
+async function startSignIn(account, engine) {
+  dropSignIn(account, engine);
+  const key = signInKey(account, engine);
+  const job = engine === "codex"
+    ? new CodexSignIn(codexOptions(account), () => modelLists.forget(`${account.id}:`))
+    : await claudeSignIn(account, engine);
   signIns.set(key, job);
   job.start();
 
@@ -1707,8 +1720,8 @@ export async function stats() {
 
 async function versions() {
   if (versionsCache && Date.now() - versionsCache.at < VERSIONS_CACHE_MS) return versionsCache.value;
-  const [bun, claude] = await Promise.all([commandVersion("bun", ["--version"]), commandVersion("claude", ["--version"])]);
-  const value = { node: process.versions.node, bun, claude };
+  const [bun, claude, codex] = await Promise.all([commandVersion("bun", ["--version"]), commandVersion(CLAUDE_BIN, ["--version"]), commandVersion(process.execPath, [CODEX_CLI, "--version"])]);
+  const value = { node: process.versions.node, bun, claude, codex };
   versionsCache = { at: Date.now(), value };
   return value;
 }
@@ -1767,12 +1780,13 @@ function send(response, status, body) {
 
 const STREAMED = Symbol("streamed");
 
-export const ENGINES = { claude: AgentSession };
-const ENGINE_BINS = { claude: CLAUDE_BIN };
+export const ENGINES = { claude: AgentSession, codex: CodexSession };
+const ENGINE_BINS = { claude: CLAUDE_BIN, codex: CODEX_CLI };
 
 export const MODEL_ID = /^(?:[A-Za-z0-9._:/-]{1,120}(?:\[1m\])?)?$/;
 
 const agents = new Map();
+const activeTurns = new Map();
 const sessions = createSessionStore(path.join(STATE_DIR, "sessions.json"));
 
 function rememberSession(agent) {
@@ -1834,10 +1848,9 @@ function ownAgent(account, id) {
   return agent && agent.user === account.id ? agent : undefined;
 }
 
-async function agentTurnRoute(request, response, id, account) {
+async function agentTurnRoute(request, response, id, account, stop) {
   // First, before any await: an API that hangs up while the session starts
   // (a stop) must still stop the turn, which then refuses to begin.
-  const stop = new AbortController();
   response.on("close", () => stop.abort());
   const body = await readJson(request, MAX_TURN_BODY_BYTES);
   const engine = body.engine ?? "claude";
@@ -1854,10 +1867,10 @@ async function agentTurnRoute(request, response, id, account) {
   const permission = PERMISSION_MODES.includes(body.permission) ? body.permission : "ask";
   const timeoutMs = Math.min(Math.max(Number(body.timeoutMs) || MAX_AGENT_TURN_MS, 1000), MAX_AGENT_TURN_MS);
   const images = Array.isArray(body.attachments) ? body.attachments : [];
-  if (ownAgent(account, id)?.turn) throw new HttpError(409, "This bot is already answering");
   const access = parseAccess(body.access);
+  if (engine === "codex" && access.kind !== "plan") throw new HttpError(400, "Codex needs a ChatGPT sign-in");
   const agent = await agentFor(account, id, body.bot, engine, { session: body.session, access });
-  await foldClaudeMemory(account, body.bot);
+  if (engine === "claude") await foldClaudeMemory(account, body.bot);
 
   response.writeHead(200, {
     "Content-Type": "text/event-stream",
@@ -1871,18 +1884,8 @@ async function agentTurnRoute(request, response, id, account) {
   try {
     const settings = { model: body.model, maxTurns, systemPrompt, tools, permission, mcpServers: Array.isArray(body.mcpServers) ? body.mcpServers : [], access, timezone: account.timezone };
     let launch = await agent.ensure(settings);
-    const turn = (prompt) =>
-      agent.turnWith({ prompt, images, timeoutMs, systemPrompt, onEvent: sendEvent, signal: stop.signal }).catch((error) => {
-        if (agent.flagRejected) return { ok: false, text: "", stopReason: "exited", error: error.message, flagRejected: true };
-        throw error;
-      });
+    const turn = (prompt) => agent.turnWith({ prompt, images, timeoutMs, systemPrompt, onEvent: sendEvent, signal: stop.signal });
     let result = await turn(turnPrompt(body, launch));
-    if (result.flagRejected && !stop.signal.aborted) {
-      agent.flagRejected = false;
-      await agent.close({ keepSession: Boolean(launch.resumed) });
-      launch = await agent.ensure(settings);
-      result = await turn(turnPrompt(body, launch));
-    }
     let recovered = Boolean(launch.recovered);
     if (result.resumeFailed && !stop.signal.aborted) {
       await agent.close({ keepSession: false });
@@ -1894,7 +1897,8 @@ async function agentTurnRoute(request, response, id, account) {
     sendEvent({ type: "result", ...result, sessionId: agent.sessionId, launched: launch.launched, resumed: launch.resumed ?? false, recovered });
   } catch (error) {
     const missing = error.code === "ENOENT" || error.code === "EACCES";
-    sendEvent({ type: "error", missing, message: missing ? `The ${ENGINE_BINS[engine]} CLI isn't installed in the box` : error.message });
+    if (error.signedOut) sendEvent({ type: "result", ok: false, text: "", signedOut: true, error: error.message, stopReason: "signed_out", recovered: false });
+    else sendEvent({ type: "error", missing, message: missing ? `The ${engine} CLI isn't installed in the box` : error.message });
   } finally {
     clearInterval(keepalive);
     response.end();
@@ -1906,10 +1910,19 @@ async function agentRoute(request, response, parts, account) {
   const id = parts[1];
   const action = parts[2];
   if (request.method === "GET" && !id) {
-    return { agents: [...agents.values()].map((agent) => ({ id: agent.id, user: agent.user ?? null, running: agent.running, busy: Boolean(agent.turn) })) };
+    return { agents: [...agents.values()].map((agent) => ({ id: agent.id, user: agent.user ?? null, running: agent.running, busy: activeTurns.has(agent.id) })) };
   }
   if (!id) throw new HttpError(404, "Not found");
-  if (request.method === "POST" && action === "turn") return agentTurnRoute(request, response, id, account);
+  if (request.method === "POST" && action === "turn") {
+    if (activeTurns.has(id)) throw new HttpError(409, "This bot is already answering");
+    const stop = new AbortController();
+    activeTurns.set(id, stop);
+    try {
+      return await agentTurnRoute(request, response, id, account, stop);
+    } finally {
+      activeTurns.delete(id);
+    }
+  }
   if (request.method === "POST" && action === "tool-result") {
     const body = await readJson(request, MAX_TURN_BODY_BYTES);
     const agent = ownAgent(account, id);
@@ -1931,9 +1944,9 @@ async function agentRoute(request, response, parts, account) {
     return { steered: agent?.turn && typeof agent.steer === "function" ? await agent.steer(body.text) : false };
   }
   if (request.method === "POST" && action === "interrupt") {
-    const agent = ownAgent(account, id);
-    if (agent?.turn) agent.kill();
-    return { ok: true, interrupted: Boolean(agent?.turn) };
+    const stop = ownAgent(account, id) && activeTurns.get(id);
+    stop?.abort();
+    return { ok: true, interrupted: Boolean(stop) };
   }
   if (request.method === "DELETE" && !action) {
     const agent = ownAgent(account, id);
@@ -2014,6 +2027,18 @@ async function route(request, response, url) {
   }
   if (request.method === "POST" && parts.length === 2 && parts[0] === "claude" && parts[1] === "check") {
     return checkClaude({ cwd: account.home, env: agentEnv(account), ...asUser(account) });
+  }
+  if (parts.length === 2 && parts[0] === "codex" && parts[1] === "auth") {
+    if (request.method === "GET") return codexStatus(codexOptions(account));
+    if (request.method === "DELETE") {
+      const mine = [...agents].filter(([, agent]) => agent.user === account.id && agent.engine === "codex");
+      if (mine.some(([id]) => activeTurns.has(id))) throw new HttpError(409, "Wait for your bots to finish before signing out of Codex.");
+      dropSignIn(account, "codex");
+      await Promise.all(mine.map(([id, agent]) => closeAgent(id, agent, { keepSession: true })));
+      await probeCodex(codexOptions(account), (client) => client.call("account/logout", null));
+      modelLists.forget(`${account.id}:`);
+      return { ok: true };
+    }
   }
   if (parts[0] === "engines" && parts.length >= 3 && parts[2] === "sign-in") return signInRoute(request, parts, account);
   if (request.method === "GET" && parts.length === 3 && parts[0] === "engines" && parts[2] === "models") {

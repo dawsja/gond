@@ -1,6 +1,5 @@
 import { ACCENTS, isProfileIcon, MAX_PROFILES, profileLabelError, type Profile } from "@gond/shared";
 import { boxConfig, removeBoxAccount } from "./box.ts";
-import { signOutChatGpt } from "./chatgpt.ts";
 import { disconnect, forgetComposioCache } from "./composio.ts";
 import { ensureDatabase } from "./db/init.ts";
 import { setUserAccent, userAccent } from "./data/prefs.ts";
@@ -78,7 +77,6 @@ export async function removePerson(personId: string): Promise<void> {
 async function wipe(id: string): Promise<void> {
   await stopAll(id).catch(() => undefined);
   await signOutGrok(id).catch(() => false);
-  await signOutChatGpt(id).catch(() => false);
   for (const connection of listConnections(id)) await disconnect(id, connection.toolkit).catch(() => false);
   forgetComposioCache(id);
   deleteUserData(id);

@@ -18,7 +18,7 @@ export const SETTINGS_SECTIONS = [
   { id: "details", group: "you", label: "Your details", blurb: "Keep your household's details so bots can fill in forms. Private ones are typed in for you, never shown.", icon: BookUser, symbol: "person.text.rectangle", admin: false },
   { id: "personalization", group: "you", label: "Personalization", blurb: "Choose how your bots talk to you and how many emojis they use.", icon: MessageCircleHeart, symbol: "text.bubble", admin: false },
   { id: "computer", group: "you", label: "Your computer", blurb: "Put the computer your bots work on back the way it was built.", icon: Monitor, symbol: "desktopcomputer", admin: false },
-  { id: "ai", group: "bots", label: "AI", blurb: "Choose what your bots run on: Claude Code on your plan or a key, your ChatGPT or Grok plan, or an API key.", icon: BrainCircuit, symbol: "brain", admin: false },
+  { id: "ai", group: "bots", label: "AI", blurb: "Choose what your bots run on: Claude Code, Codex on your ChatGPT plan, Grok or an API key.", icon: BrainCircuit, symbol: "brain", admin: false },
   { id: "usage", group: "bots", label: "Usage", blurb: "See how much of your plan is left and what each bot used.", icon: Gauge, symbol: "gauge.medium", admin: false },
   { id: "skills", group: "bots", label: "Skills", blurb: "A skill says how to do a job. All your bots can use it.", icon: Sparkles, symbol: "sparkles", admin: false },
   { id: "apps", group: "bots", label: "Apps", blurb: "Connect Gmail, Slack and other apps to your bots, or add your own MCP servers.", icon: Blocks, symbol: "square.grid.2x2", admin: false },

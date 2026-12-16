@@ -155,8 +155,7 @@ commit, things that stay true) hold here too.
   keep the longest prefix. What a message brings (a `/slug` skill,
   `skillsInUse`) goes in that turn's prompt, since on Claude Code a
   changed system prompt is resent whole. `withCacheBreakpoints` on
-  Anthropic's API; `prompt_cache_key` per bot and conversation on a
-  ChatGPT plan. It opens with `assistantFirst()` on every engine: an
+  Anthropic's API. It opens with `assistantFirst()` on every engine: an
   assistant first, an engineer only when asked or the role is technical.
   Connected apps are listed with their tool prefix.
 - **Talk style** (`REPLY_STYLES`, `userTalk`, `howToTalk` in `souls.ts`):
@@ -473,19 +472,11 @@ commit, things that stay true) hold here too.
   asks with `stream_options`) and `responsesUsage`; a PDF goes
   inline only to Anthropic (`readsPdf`). A new API shape is two functions
   in `native.ts`.
-- **ChatGPT plan** (`src/chatgpt.ts`, `chatgpt-plan.tsx`): OpenAI's Sign
-  in with ChatGPT, OAuth with PKCE, the client registered on first use
-  (kept in `gond_user_prefs.chatgpt_client`), one `ext_agent_host_id` per
-  install, redirect `http://127.0.0.1:47651/callback` (the desktop's MCP
-  loopback; `/api/mcp-servers/oauth/callback` forwards a ChatGPT `state`).
-  The ID token is checked against OpenAI's JWKS. Tokens are the `chatgpt`
-  row of `gond_providers`, renewed one at a time per person
-  (`chatGptAccessToken`, refresh tokens rotate). Responses API (`store:
-  false`, tools in one `gond` namespace, `strict: false`); the proxy
-  passes only `responses` and `models`. `planError` words its refusals.
-  Use OpenAI's wording and mark (`ChatGptLogo`, nowhere else). No image
-  generation. It is why there is no Codex engine; old settings
-  naming Codex read back without it (`readEnabled`, `toAi`).
+- **Codex** runs through the pinned Codex app-server in the box.
+  Its managed device login is per Linux account. Never pass a ChatGPT
+  access or refresh token through Gond. `codexPictures` takes completed
+  native image items and posts each one as a thread attachment. Only
+  the other engines use `create_image` for pictures.
 - **Grok plan** (`src/grok.ts`, `grok-plan.tsx`): reuses the open-source
   Grok CLI's public client (device flow RFC 8628 against auth.x.ai with
   `referrer=grok-build`, `startGrokLogin`), tokens as the `grok` row,
@@ -509,7 +500,8 @@ commit, things that stay true) hold here too.
   model through `usageRecorder` / `onUsage`, with a cost only when the
   provider billed one; Claude Code's `total_cost_usd` is a list-price
   estimate and never kept. Plan limits are `gond_plan_limits`: Claude's
-  from `rate_limit_event` (`saveClaudeLimits`), Grok's from its proxy's
+  from `rate_limit_event`, Codex’s from `account/rateLimits/updated`
+  (`saveEngineLimits`), Grok's from its proxy's
   `/billing` at most every five minutes (`grokWindows`). Neither is a
   documented API, so a failed read keeps the last one.
 - **xAI is an OpenAI-compatible key**, not a kind of its own: chat

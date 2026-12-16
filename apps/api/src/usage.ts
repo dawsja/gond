@@ -6,12 +6,13 @@ import { botTotals, planLimits, rangeStart, recordUsage, savePlanLimits, sourceT
 import { providerFor, type EngineRun } from "./engines.ts";
 import { GROK_PLAN_HEADERS, grokAccessToken } from "./grok.ts";
 
-function usageSourceOf(run: Pick<EngineRun, "access" | "native">): UsageSource {
+function usageSourceOf(run: Pick<EngineRun, "engine" | "access" | "native">): UsageSource {
+  if (run.engine === "codex") return "codex";
   if (run.native) return run.native.kind;
   return run.access.kind === "api" ? "anthropic" : "claude";
 }
 
-export function usageRecorder(userId: string, botId: string | null, threadId: string | null, run: Pick<EngineRun, "access" | "native">) {
+export function usageRecorder(userId: string, botId: string | null, threadId: string | null, run: Pick<EngineRun, "engine" | "access" | "native">) {
   const source = usageSourceOf(run);
   return (usage: ModelUsage) => recordUsage({ userId, botId, threadId, source, ...usage });
 }
@@ -25,9 +26,9 @@ export function claudeWindows(limits: Record<string, { used: number; resetsAt: s
   return out;
 }
 
-export function saveClaudeLimits(userId: string, limits: Record<string, { used: number; resetsAt: string }>) {
+export function saveEngineLimits(userId: string, limits: Record<string, { used: number; resetsAt: string }>, engine: "claude" | "codex" = "claude") {
   const windows = claudeWindows(limits);
-  if (windows.length) savePlanLimits(userId, "claude", windows);
+  if (windows.length) savePlanLimits(userId, engine, windows);
 }
 
 const GROK_READ_MS = 5 * 60_000;
@@ -86,6 +87,7 @@ async function freshGrok(userId: string): Promise<void> {
 /** What the person's bots run on now, read without failing when it isn't set up. */
 function currentSource(userId: string): UsageSource {
   const ai = getAi(userId);
+  if (ai.engine === "codex") return "codex";
   if (isCliEngine(ai.engine)) return ai.engines[ai.engine].access === "api" ? "anthropic" : "claude";
   const config = ai.engines[ai.engine];
   const info = ENGINE_LABELS[ai.engine];
@@ -104,10 +106,11 @@ export async function usageReport(userId: string, range: UsageRange): Promise<Us
   const source = currentSource(userId);
   const timezone = userTimezone(userId);
   if (source === "grok") await freshGrok(userId);
-  const limits = source === "claude" || source === "grok" ? planLimits(userId, source) : null;
-  const host = source === "claude" ? null : hostOf(providerBaseUrl(userId, source));
+  const hasWindows = source === "claude" || source === "grok" || source === "codex";
+  const limits = hasWindows ? planLimits(userId, source) : null;
+  const host = source === "claude" || source === "codex" ? null : hostOf(providerBaseUrl(userId, source));
   // A plan says how much is left even before its first reading, when it will; the others never do.
-  const windows = limits?.windows ?? (source === "claude" || source === "grok" ? [] : null);
+  const windows = limits?.windows ?? (hasWindows ? [] : null);
   return {
     source,
     host,

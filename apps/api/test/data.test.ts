@@ -1077,43 +1077,27 @@ describe("data", () => {
     expect(() => engineRun(cli, "u-legacy-cli")).toThrow("Sign in with Grok");
   });
 
-  test("a ChatGPT plan is signed in to, kept encrypted, and redacted", async () => {
-    const { saveProvider, savePlanSession, planSession, endPlanSession, getProvider, allProviderKeys, providerProxyToken, deleteProvider } = await import("../src/data/providers.ts");
-    const { chatGptClient, setChatGptClient } = await import("../src/data/prefs.ts");
-    const { startChatGptLogin, isChatGptState, completeChatGptLogin } = await import("../src/chatgpt.ts");
-
-    expect(() => saveProvider("u-plan", "chatgpt", { baseUrl: "https://api.openai.com/v1", apiKey: "nope-1234567890" })).toThrow("signed in to, not given a key");
-
-    const first = new URL(startChatGptLogin("u-plan"));
-    expect(first.searchParams.get("client_id")).toBe("dynamic_agent_client");
-    expect(first.searchParams.get("redirect_uri")).toBe("http://127.0.0.1:47651/callback");
-    expect(first.searchParams.get("scope")).toContain("chatgpt.tokens.use.direct");
-    expect(first.searchParams.get("agent_name_hint")).toBe("Gond");
-    expect(first.searchParams.get("ext_agent_host_id")).toMatch(/^urn:uuid:/);
-    expect(isChatGptState(first.searchParams.get("state"))).toBe(true);
-    expect(await completeChatGptLogin({ state: first.searchParams.get("state"), code: "c" }, "u-someone-else")).toEqual({ ok: false, reason: "That sign-in was started by someone else." });
-
-    savePlanSession("u-plan", "chatgpt", "access-token-1234567890", { clientId: "oaiapp_1", refreshToken: "refresh-token-1234567890", idToken: null, expiresAt: Date.now() + 3_600_000, scope: "chatgpt.tokens.use.direct", email: "plan@example.com", name: null });
-    setChatGptClient("u-plan", "oaiapp_1");
-    const token = providerProxyToken("u-plan", "chatgpt");
-    expect(getProvider("u-plan", "chatgpt")?.account).toEqual({ email: "plan@example.com", name: null });
-    expect(planSession("u-plan", "chatgpt")?.accessToken).toBe("access-token-1234567890");
-    expect(allProviderKeys()).toEqual(expect.arrayContaining(["access-token-1234567890", "refresh-token-1234567890"]));
-
-    const again = new URL(startChatGptLogin("u-plan"));
-    expect(again.searchParams.get("client_id")).toBe("oaiapp_1");
-    expect(again.searchParams.has("agent_name_hint")).toBe(false);
-    expect(again.searchParams.get("ext_agent_host_id")).toBe(first.searchParams.get("ext_agent_host_id"));
-
-    savePlanSession("u-plan", "chatgpt", "access-token-renewed-12345", { ...planSession("u-plan", "chatgpt")!, refreshToken: "refresh-token-renewed-123" });
-    expect(providerProxyToken("u-plan", "chatgpt")).toBe(token);
-
-    endPlanSession("u-plan", "chatgpt", "Your ChatGPT sign-in ended. Sign in again.");
-    expect(planSession("u-plan", "chatgpt")).toBeNull();
-    expect(getProvider("u-plan", "chatgpt")?.account).toBeNull();
-    expect(getProvider("u-plan", "chatgpt")?.check?.ok).toBe(false);
-    expect(deleteProvider("u-plan", "chatgpt")).toBe(true);
-    expect(chatGptClient("u-plan")).toBe("oaiapp_1");
+  test("Codex replaces direct ChatGPT and the older API plan without touching other keys", async () => {
+    const { Database } = await import("bun:sqlite");
+    const { runMigrations, LATEST_VERSION } = await import("../src/db/migrations.ts");
+    const db = new Database(":memory:");
+    try {
+      runMigrations(db, LATEST_VERSION - 1);
+      const add = db.query("INSERT INTO gond_user_ai (user_id, engine, enabled, engines, updated_at) VALUES (?, ?, ?, ?, ?)");
+      add.run("direct", "chatgpt", '["claude","chatgpt","api"]', JSON.stringify({ chatgpt: { model: "gpt-6.1" }, api: { provider: "openai", model: "other" } }), "now");
+      add.run("old", "api", '["api"]', JSON.stringify({ api: { provider: "chatgpt", model: "gpt-5" } }), "now");
+      const save = db.query("INSERT INTO gond_providers (id, user_id, kind, base_url, api_key, proxy_token, created_at, updated_at) VALUES (?, 'direct', ?, '', 'encrypted', ?, 'now', 'now')");
+      for (const kind of ["openai", "chatgpt"]) save.run(kind, kind, kind);
+      runMigrations(db);
+      const rows = db.query("SELECT engine, enabled, engines FROM gond_user_ai ORDER BY user_id").all() as { engine: string; enabled: string; engines: string }[];
+      expect(rows.map((row) => row.engine)).toEqual(["codex", "codex"]);
+      expect(JSON.parse(rows[0]!.enabled)).toEqual(["claude", "codex", "api"]);
+      expect(JSON.parse(rows[0]!.engines)).toEqual({ codex: { access: "plan", model: "gpt-6.1" }, api: { provider: "openai", model: "other" } });
+      expect(JSON.parse(rows[1]!.engines)).toEqual({ codex: { access: "plan", model: "gpt-5" } });
+      expect(db.query("SELECT kind FROM gond_providers").all()).toEqual([{ kind: "openai" }]);
+    } finally {
+      db.close();
+    }
   });
 
   test("a Grok plan signs in with a code, keeps its tokens encrypted, and signs out", async () => {
@@ -1236,36 +1220,19 @@ describe("data", () => {
     updateAi("u-admin", { engine: "claude", engines: { grok: { access: "plan", model: "" } } });
   });
 
-  test("settings saved while Codex was an engine read back without it", async () => {
+  test("a saved Codex engine keeps its model and uses the computer", async () => {
     const { getAi } = await import("../src/data/ai.ts");
     const { ensureDatabase } = await import("../src/db/init.ts");
     ensureDatabase()
       .query("INSERT INTO gond_user_ai (user_id, engine, enabled, engines, updated_at) VALUES (?, 'codex', ?, ?, ?)")
       .run("u-codex", JSON.stringify(["codex", "api"]), JSON.stringify({ codex: { access: "plan", model: "gpt-5.1-codex" } }), new Date().toISOString());
     const ai = getAi("u-codex");
-    expect(ai.engine).toBe("claude");
-    expect(ai.enabled).toEqual(["claude", "api"]);
-    expect(Object.keys(ai.engines).sort()).toEqual(["api", "chatgpt", "claude", "grok"]);
-  });
-
-  test("a ChatGPT plan run as the api engine reads back as the ChatGPT engine", async () => {
-    const { getAi, updateAi } = await import("../src/data/ai.ts");
-    const { ensureDatabase } = await import("../src/db/init.ts");
-    ensureDatabase()
-      .query("INSERT INTO gond_user_ai (user_id, engine, enabled, engines, updated_at) VALUES (?, 'api', ?, ?, ?)")
-      .run("u-plan-old", JSON.stringify(["claude", "api"]), JSON.stringify({ api: { access: "api", model: "gpt-6.1", provider: "chatgpt" } }), new Date().toISOString());
-    const ai = getAi("u-plan-old");
-    expect(ai.engine).toBe("chatgpt");
-    expect(ai.enabled).toEqual(["claude", "chatgpt"]);
-    expect(ai.engines.chatgpt).toEqual({ access: "api", model: "gpt-6.1", provider: "chatgpt" });
-    expect(ai.engines.api.provider).toBeNull();
-    updateAi("u-plan-old", { engine: "claude" });
-    expect(getAi("u-plan-old")).toMatchObject({ engine: "claude", enabled: ["claude", "chatgpt"] });
-
-    const { engineRun, EngineSetupError } = await import("../src/engines.ts");
-    const onPlan = updateAi("u-plan-old", { engine: "chatgpt" });
-    expect(() => engineRun(onPlan, "u-plan-old")).toThrow(EngineSetupError);
-    expect(() => engineRun(onPlan, "u-plan-old")).toThrow("Continue with ChatGPT");
+    expect(ai.engine).toBe("codex");
+    expect(ai.enabled).toEqual(["codex", "api"]);
+    expect(ai.engines.codex).toMatchObject({ access: "plan", model: "gpt-5.1-codex" });
+    expect(ai.engines).not.toHaveProperty("chatgpt");
+    const { engineRun } = await import("../src/engines.ts");
+    expect(engineRun(ai, "u-codex")).toEqual({ engine: "codex", access: { kind: "plan" }, model: "gpt-5.1-codex" });
   });
 
   test("a turn on an API key gets the proxy and the person's own token, never the key", async () => {
@@ -1653,7 +1620,7 @@ describe("data", () => {
       expect(sessions.slice(1)).toEqual(["s-1", "s-1", "s-1"]);
       expect(servers.find((m) => m.name === "toad")).toEqual({ name: "toad" });
       expect(servers.find((m) => m.name === "notion")?.note).toContain("sign in");
-      expect(servers.find((m) => m.name === "local")?.note).toContain("not a plan or an API key");
+      expect(servers.find((m) => m.name === "local")?.note).toContain("Claude Code or Codex");
 
       const system = systemPromptFor(bot, { bots: [], thread, memory: null, teamMemory: null, connections: [], toolNotes: "", timezone: "UTC", skillsIndex: "", mcpServers: servers, logins: [], talk: { style: "default", emoji: "default" } });
       expect(system).toContain("- toad: tools named mcp__toad__…");
@@ -2299,6 +2266,28 @@ describe("data", () => {
     expect(deleteUserData("u-sso").bots).toEqual([sam.id]);
     expect(listBots({ userId: "u-sso", includeHidden: true })).toEqual([]);
     expect(listBots({ userId: "u-first", includeHidden: true }).some((b) => b.id === orphan.id)).toBe(true);
+  });
+
+  test("a Codex image becomes an attachment on the right bot's thread and invalid data never posts", async () => {
+    const { createBot } = await import("../src/data/bots.ts");
+    const { getAttachment, getThread, listMessages, postMessage } = await import("../src/data/threads.ts");
+    const { codexPictures } = await import("../src/tools.ts");
+    const { botInputSchema } = await import("@gond/shared");
+    const bot = createBot(botInputSchema.parse({ name: "Illustrator" }), "u-admin");
+    const thread = getThread(bot.threadId)!;
+    const message = postMessage({ threadId: thread.id, author: "you", body: "A pixel", answered: true });
+    const pictures = codexPictures({ box: null, thread, bot, message });
+    const data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII=";
+    await pictures.publish({ state: "making", id: "image" });
+    await pictures.publish({ state: "done", id: "image", data });
+    await expect(pictures.publish({ state: "done", id: "bad", data: "YWJj" })).rejects.toThrow("picture");
+    pictures.close();
+    const posted = listMessages(thread.id).filter((m) => m.attachments.length);
+    expect(posted).toHaveLength(1);
+    expect(posted[0]!.author).toBe(bot.id);
+    const attachment = posted[0]!.attachments[0]!;
+    expect(attachment.mediaType).toBe("image/png");
+    expect(Buffer.from(getAttachment(attachment.id)!.data).toString("base64")).toBe(data);
   });
 
   test("send_file hands the person a file from the box as an attachment", async () => {
@@ -4654,7 +4643,7 @@ describe("cards that expire", () => {
       const lunch = postMessage({ threadId: thread.id, author: "you", body: "And for lunch?" });
       expect(await botTurn(bot, thread, lunch)).toBe("");
       const card = listMessages(thread.id).find((m) => m.kind === "signin" && m.approvalId === AI_SETUP_CARD);
-      expect(card?.body).toBe("Claude Code runs on the computer, and this Gond doesn't have one. Use an API key, or a ChatGPT or Grok plan, under Settings → AI.");
+      expect(card?.body).toBe("Claude Code runs on the computer, and this Gond doesn't have one. Use an API key or your Grok plan under Settings → AI.");
     } finally {
       fake.stop(true);
       if (boxUrl === undefined) delete process.env.GOND_BOX_URL;

@@ -87,10 +87,13 @@ ENV PORT=8787 \
 
 WORKDIR /box
 COPY package.json bun.lock* ./
-RUN bun install --production && rm -rf /root/.bun/install/cache
+RUN bun install --production && rm -rf /root/.bun/install/cache \
+ && ln -s /box/node_modules/.bin/codex /usr/local/bin/codex
 # Every module at the root: named one by one, a new one is forgotten until the box won't start.
 COPY *.mjs desktop.sh update.sh ./
-RUN chmod 755 desktop.sh update.sh
+RUN chmod 755 desktop.sh update.sh \
+ && node --input-type=module -e 'import { CLAUDE_BIN } from "./claude.mjs"; import { symlinkSync } from "node:fs"; symlinkSync(CLAUDE_BIN, "/usr/local/bin/claude")' \
+ && claude --version && codex --version
 
 # The box is not a throwaway: /home/agent as a whole is a volume, so what the
 # admin's bots install for themselves is still there after a restart or a new

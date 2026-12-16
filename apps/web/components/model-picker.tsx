@@ -76,7 +76,7 @@ export function ModelPicker({
   useEffect(() => {
     const group = list?.groups.find((candidate) => candidate.engine === engine);
     if (!group?.models.length || typing || group.models.some((choice) => choice.id === model)) return;
-    if (model !== "" && !isPlanProvider(ENGINE_LABELS[engine].provider)) return;
+    if (model !== "" && engine !== "codex" && !isPlanProvider(ENGINE_LABELS[engine].provider)) return;
     const choice = group.models.find((candidate) => candidate.default) ?? group.models[0]!;
     if (picked.current === `${engine}:${choice.id}`) return;
     picked.current = `${engine}:${choice.id}`;
@@ -95,7 +95,7 @@ export function ModelPicker({
   const groups = list.groups.filter((group) => group.models.length && (!only || group.engine === engine));
   const known = groups.some((group) => group.engine === engine && group.models.some((choice) => choice.id === model));
 
-  const plan = isPlanProvider(ENGINE_LABELS[engine].provider);
+  const plan = engine === "codex" || isPlanProvider(ENGINE_LABELS[engine].provider);
   const useInput = typing || (!known && !plan && (model !== "" || !groups.length));
   const save = (next: { engine: Engine; model: string }) => {
     if (next.engine === engine && next.model.trim() === model) return;

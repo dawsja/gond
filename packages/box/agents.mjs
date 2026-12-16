@@ -1,46 +1,13 @@
-import { spawn } from "node:child_process";
+import { query } from "@anthropic-ai/claude-agent-sdk";
+import { PassThrough } from "node:stream";
 import { createHash, randomUUID } from "node:crypto";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
-import { BridgedSession, EXIT_GRACE_MS, IDLE_MS, MAX_STDERR, ReplyText, killTree, promptChangeReminder } from "./bridge.mjs";
-import { CLAUDE_BIN, NOT_SIGNED_IN, queryClaude, writeSystemPrompt } from "./claude.mjs";
+import { BridgedSession, EXIT_GRACE_MS, MAX_STDERR, ReplyText, killTree, promptChangeReminder } from "./bridge.mjs";
+import { CLAUDE_BIN, NOT_SIGNED_IN, queryClaude, sdkOptions } from "./claude.mjs";
 
-
-const MAX_LINE = 4 * 1024 * 1024;
-
-const FLAG_FLOORS = {
-  "--input-format": "1.0.0",
-  "--strict-mcp-config": "1.0.30",
-  "--setting-sources": "1.0.100",
-  "--max-turns": "1.0.0",
-  "--replay-user-messages": "1.0.0",
-  "--include-partial-messages": "1.0.90",
-};
-
-const OPTIONAL_FLAGS = ["--strict-mcp-config", "--setting-sources", "--replay-user-messages", "--include-partial-messages"];
 
 export function parseVersion(text) {
   const match = /(\d+)\.(\d+)\.(\d+)/.exec(text ?? "");
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
-}
-
-function atLeast(version, floor) {
-  const want = parseVersion(floor);
-  if (!version || !want) return false;
-  for (let i = 0; i < 3; i += 1) {
-    if (version[i] > want[i]) return true;
-    if (version[i] < want[i]) return false;
-  }
-  return true;
-}
-
-function flagsFor(version) {
-  const allowed = new Set();
-  for (const [flag, floor] of Object.entries(FLAG_FLOORS)) {
-    if (!version || atLeast(version, floor)) allowed.add(flag);
-  }
-  return allowed;
 }
 
 const VERSION_TIMEOUT_MS = 15_000;
@@ -110,29 +77,22 @@ export const PERMISSION_MODES = ["ask", "full"];
 
 export const SCREEN_SCRIPTING_DENIED = ["Bash(xdotool:*)", "Bash(ydotool:*)", "Bash(wtype:*)"];
 
-export function sessionArgs({ model, maxTurns, systemPromptFile, mcpConfigFile, permission = "ask", sessionId, resume, allowed, optional = true }) {
-  const has = (flag) => optional && allowed.has(flag);
-  const args = ["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--model", model];
-  if (maxTurns && allowed.has("--max-turns")) args.push("--max-turns", String(maxTurns));
-  if (permission === "full" || !mcpConfigFile) {
-    args.push("--dangerously-skip-permissions");
-  } else {
-    args.push("--permission-mode", "default");
-    args.push("--permission-prompt-tool", "mcp__gond__permission");
-  }
-  // Screen input goes through the gond browser and computer tools, never a shell; deny rules hold even when permissions are skipped.
-  args.push("--disallowedTools", ...SCREEN_SCRIPTING_DENIED);
-  args.push("--append-system-prompt-file", systemPromptFile);
-  if (mcpConfigFile) {
-    args.push("--mcp-config", mcpConfigFile, "--allowedTools", "mcp__gond");
-    if (has("--strict-mcp-config")) args.push("--strict-mcp-config");
-  }
-  if (has("--setting-sources")) args.push("--setting-sources", "project");
-
-  if (has("--replay-user-messages")) args.push("--replay-user-messages");
-  if (has("--include-partial-messages")) args.push("--include-partial-messages");
-  args.push(resume ? "--resume" : "--session-id", sessionId);
-  return args;
+export function sessionOptions({ model, maxTurns, systemPrompt, mcpServers, permission = "ask", sessionId, resume, askPermission }) {
+  return {
+    model, ...(maxTurns ? { maxTurns } : {}),
+    systemPrompt: { type: "preset", preset: "claude_code", append: systemPrompt },
+    mcpServers, disallowedTools: SCREEN_SCRIPTING_DENIED,
+    settingSources: ["project"], includePartialMessages: true,
+    extraArgs: { "replay-user-messages": null },
+    ...(permission === "full"
+      ? { permissionMode: "bypassPermissions", allowDangerouslySkipPermissions: true }
+      : { permissionMode: "default", canUseTool: async (name, input) => {
+          if (name.startsWith("mcp__gond__")) return { behavior: "allow", updatedInput: input };
+          const answer = await askPermission(name, input);
+          return answer.allow ? { behavior: "allow", updatedInput: input } : { behavior: "deny", message: answer.message || "Permission denied" };
+        } }),
+    ...(resume ? { resume: sessionId } : { sessionId }),
+  };
 }
 
 export function argsKeyFor({ model, maxTurns, toolNames, permission, mcpServers = [], mcpRevs = [], access = { kind: "plan" }, timezone = null }) {
@@ -141,7 +101,7 @@ export function argsKeyFor({ model, maxTurns, toolNames, permission, mcpServers 
   return createHash("sha256").update(JSON.stringify({ model, maxTurns: maxTurns ?? null, toolNames, permission: permission ?? "ask", mcpServers, access, ...revs, ...zone })).digest("hex").slice(0, 16);
 }
 
-function mcpServersConfig(servers) {
+export function mcpServersConfig(servers) {
   const out = {};
   for (const server of Array.isArray(servers) ? servers : []) {
     if (!server || typeof server.name !== "string" || !/^[a-z0-9][a-z0-9_-]*$/i.test(server.name) || server.name === "gond") continue;
@@ -157,8 +117,8 @@ function mcpServersConfig(servers) {
 export function settle(event) {
   if (!event || event.type !== "result") return null;
   if (event.origin?.kind === "task-notification") return null;
-  const ok = event.is_error !== true;
-  const text = typeof event.result === "string" ? event.result : "";
+  const ok = event.is_error !== true && !event.subtype?.startsWith("error");
+  const text = typeof event.result === "string" ? event.result : event.errors?.join(" ") ?? "";
   const stopReason = event.stop_reason ?? event.terminal_reason ?? null;
   if (ok) return { ok, text, stopReason };
   // A signed-out CLI says so only in the result's text ("Not logged in · Please run /login").
@@ -303,10 +263,6 @@ function isResumeFailure({ resume, sawInit, stderr, exitCode }) {
   return /no conversation found|session.*(not found|does not exist|invalid)|could not resume|resume/i.test(stderr ?? "");
 }
 
-function isUnknownOption(stderr) {
-  return /unknown option|unrecognized option|unknown argument|too many arguments/i.test(stderr ?? "");
-}
-
 export function userMessage(prompt, images = []) {
   const blocks = images.flatMap((file) => {
     if (!file || typeof file.data !== "string" || typeof file.mediaType !== "string") return [];
@@ -340,20 +296,8 @@ export class AgentSession extends BridgedSession {
     this.env = stripCredentialEnv(options.env);
     this.launchEnv = this.env;
     this.bin = options.bin ?? CLAUDE_BIN;
-    this.cleanups = [];
+    this.query = options.query ?? query;
     this.sawInit = false;
-  }
-
-  writeMcpConfig(socketPath, servers = []) {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gond-mcp-"));
-    const file = path.join(dir, "mcp.json");
-    const config = { mcpServers: { gond: { command: process.execPath, args: [this.mcpScript, socketPath] }, ...mcpServersConfig(servers) } };
-    fs.writeFileSync(file, JSON.stringify(config), { mode: 0o600 });
-    if (this.uid !== undefined) {
-      fs.chownSync(dir, this.uid, this.gid);
-      fs.chownSync(file, this.uid, this.gid);
-    }
-    return { file, cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
   }
 
   async ensure({ model, maxTurns, systemPrompt, tools, permission = "ask", mcpServers = [], access = { kind: "plan" }, timezone = null }) {
@@ -361,7 +305,7 @@ export class AgentSession extends BridgedSession {
     const mcpRevs = (Array.isArray(mcpServers) ? mcpServers : []).map((server) => (typeof server?.rev === "string" ? server.rev : null));
     // A person who moved to another zone gets a relaunched (resumed) session, so its commands read their clock.
     const argsKey = argsKeyFor({ model, maxTurns, toolNames, permission, mcpServers: mcpServersConfig(mcpServers), mcpRevs, access, timezone });
-    this.tools = tools;
+    this.tools = tools.filter((tool) => tool.name !== "permission");
     const backend = backendOf(access);
     if (this.backend && this.backend !== backend) {
       if (this.running) await this.close({ keepSession: false });
@@ -373,118 +317,63 @@ export class AgentSession extends BridgedSession {
     this.launchEnv = { ...this.env, ...(timezone ? { TZ: timezone } : {}), ...SESSION_ENV, ...claudeAccessEnv(access) };
     this.access = access;
 
-    const version = await claudeVersion({ bin: this.bin, env: this.env, uid: this.uid, gid: this.gid });
-    const allowed = flagsFor(version);
-    for (const flag of Object.keys(FLAG_FLOORS)) {
-      if (!allowed.has(flag)) this.onWarning(`Claude Code ${version?.join(".") ?? "?"} predates ${flag}; bots run without it.`);
-    }
     const socketPath = await this.listen();
-    const persona = writeSystemPrompt(systemPrompt, { uid: this.uid, gid: this.gid });
-    const mcp = this.writeMcpConfig(socketPath, mcpServers);
-    this.cleanups = [persona.cleanup, mcp.cleanup];
     this.systemPromptHash = createHash("sha256").update(systemPrompt).digest("hex");
     this.systemPromptText = systemPrompt;
-
     const resume = Boolean(this.sessionId);
     const sessionId = this.sessionId ?? randomUUID();
-    const launch = (optional) =>
-      this.spawn(
-        sessionArgs({ model, maxTurns, systemPromptFile: persona.file, mcpConfigFile: mcp.file, permission, sessionId, resume, allowed, optional }),
-        { resume },
-      );
-    const outcome = await launch(!this.withoutOptional);
-    if (outcome.failed) {
-      // The code (ENOENT, EACCES) is how the turn route tells a missing CLI from one that broke.
-      const error = new Error(`Claude Code didn't start: ${outcome.stderr.trim().slice(0, 300) || "no output"}`);
-      if (outcome.code) error.code = outcome.code;
-      throw error;
-    }
-    this.replays = outcome.replays;
-    this.argsKey = argsKey;
-    this.sessionId = sessionId;
-    return { launched: true, resumed: resume };
-  }
-
-  spawn(args, { resume }) {
+    const servers = { gond: { command: process.execPath, args: [this.mcpScript, socketPath] }, ...mcpServersConfig(mcpServers) };
     this.stderr = "";
     this.sawInit = false;
     this.resume = resume;
     this.counted = null;
-    this.log("spawn", { args });
-    const child = spawn(this.bin, args, {
-      cwd: this.cwd,
-      env: this.launchEnv,
-      ...(this.uid !== undefined ? { uid: this.uid, gid: this.gid } : {}),
-      detached: true,
-      stdio: ["pipe", "pipe", "pipe"],
+    this.input = new PassThrough({ objectMode: true });
+    const stream = this.query({
+      prompt: this.input,
+      options: {
+        ...sdkOptions({ bin: this.bin, cwd: this.cwd, env: this.launchEnv, uid: this.uid, gid: this.gid }, (child) => { this.child = child; }),
+        ...sessionOptions({ model, maxTurns, systemPrompt, mcpServers: servers, permission, sessionId, resume, askPermission: this.askPermission.bind(this) }),
+        stderr: (chunk) => { this.stderr = (this.stderr + chunk).slice(-MAX_STDERR); },
+      },
     });
-    this.child = child;
-    let pending = "";
-
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk) => {
-      pending += chunk;
-      let newline = pending.indexOf("\n");
-      while (newline !== -1) {
-        const line = pending.slice(0, newline).replace(/\r$/, "");
-        pending = pending.slice(newline + 1);
-        if (line) this.onLine(line.length > MAX_LINE ? line.slice(0, MAX_LINE) : line);
-        newline = pending.indexOf("\n");
-      }
-      if (pending.length > MAX_LINE) pending = pending.slice(-MAX_LINE);
-    });
-    child.stderr.setEncoding("utf8");
-    child.stderr.on("data", (chunk) => {
-      this.stderr = (this.stderr + chunk).slice(-MAX_STDERR);
-      this.log("stderr", chunk);
-    });
-    child.stdin.on("error", () => undefined);
-    child.on("close", (code, signal) => {
-      if (this.child !== child) return;
-      this.log("exit", { code, signal, resume: this.resume, sawInit: this.sawInit });
-      // The launch no longer waits to see the CLI take its flags, so one that refuses an optional flag
-      // is caught here, and the turn route launches it again without them.
-      const flagRejected = !this.sawInit && OPTIONAL_FLAGS.some((flag) => args.includes(flag)) && isUnknownOption(this.stderr);
-      if (flagRejected) {
-        this.withoutOptional = true;
-        this.flagRejected = true;
-        this.onWarning(`Claude Code rejected an optional flag (${this.stderr.trim().slice(0, 120)}); relaunching without ${OPTIONAL_FLAGS.join(", ")}.`);
-      }
-      const turn = this.turn;
-      this.child = null;
-      if (turn) {
-        this.turn = null;
-        turn.finish({
-          ok: false,
-          text: "",
-          stopReason: turn.refused ? "refused" : turn.interrupted ? "interrupted" : "exited",
-          error: turn.refused ?? (turn.interrupted ? "The turn was interrupted" : this.stderr.trim().slice(0, 500) || `Claude Code exited (${signal ?? code})`),
-          resumeFailed: isResumeFailure({ resume: this.resume, sawInit: this.sawInit, stderr: this.stderr, exitCode: code }),
-          flagRejected,
-        });
-      }
-      this.cleanup();
-    });
-    return new Promise((resolve) => {
-      const settleLaunch = (failed, code) => resolve({ failed, code, stderr: this.stderr, replays: args.includes("--replay-user-messages") });
-      child.once("error", (error) => {
-        this.stderr = error.message;
-        this.child = null;
-        settleLaunch(true, error.code);
-      });
-      child.once("close", () => settleLaunch(true));
-      // Written to stdin at once: the pipe holds the prompt until the CLI reads it.
-      child.once("spawn", () => settleLaunch(false));
-    });
+    this.stream = stream;
+    this.replays = true;
+    this.argsKey = argsKey;
+    this.sessionId = sessionId;
+    this.armIdle();
+    void this.consume(stream);
+    return { launched: true, resumed: resume };
   }
 
-  onLine(line) {
-    let event;
+  async consume(stream) {
+    let reason = "Claude Code exited";
     try {
-      event = JSON.parse(line);
-    } catch {
-      return;
+      for await (const event of stream) {
+        if (stream !== this.stream) return;
+        this.onMessage(event);
+      }
+    } catch (error) {
+      reason = error.message;
+    } finally {
+      if (this.stream === stream) {
+        this.input.end();
+        this.child = null;
+        this.stream = null;
+        const turn = this.turn;
+        if (turn) {
+          const detail = (this.stderr.trim() || reason).slice(0, 500);
+          this.finishTurn(turn, {
+            ok: false, text: "",
+            stopReason: turn.refused ? "refused" : turn.interrupted ? "interrupted" : "exited",
+            error: turn.refused ?? (turn.interrupted ? "The turn was interrupted" : detail),
+            resumeFailed: isResumeFailure({ resume: this.resume, sawInit: this.sawInit, stderr: reason + this.stderr, exitCode: 1 }),
+          });
+        }
+      }
     }
+  }
+
+  onMessage(event) {
     if (event.type === "stream_event") {
       const text = this.turn && !event.parent_tool_use_id ? streamText(event.event) : null;
       if (text) this.turn.onEvent(text);
@@ -532,6 +421,7 @@ export class AgentSession extends BridgedSession {
     const result = settle(event);
     if (result) {
       const turn = this.turn;
+      if (!result.ok && isResumeFailure({ resume: this.resume, sawInit: this.sawInit, stderr: result.error, exitCode: 1 })) result.resumeFailed = true;
       // On a key a refusal is the key's (`keyRefusal`), never a sign-in on the computer.
       if (this.access?.kind === "api") delete result.signedOut;
 
@@ -544,7 +434,7 @@ export class AgentSession extends BridgedSession {
       return;
     }
     if (event.type === "assistant") readReply(this.turn.reply, event);
-    this.turn.onEvent({ type: "line", line });
+    this.turn.onEvent({ type: "line", line: JSON.stringify(event) });
   }
 
   turnWith({ prompt, images, timeoutMs, onEvent, systemPrompt, signal }) {
@@ -595,21 +485,7 @@ export class AgentSession extends BridgedSession {
       }
       const message = userMessage(text, images);
       this.log("in", loggable(message));
-      const stdin = this.child.stdin;
-      if (!stdin.writable || stdin.destroyed) {
-        this.turn = null;
-        clearTimeout(timer);
-        resolve({ ok: false, text: "", stopReason: "stdin_write_failed", error: "The CLI's stdin is closed" });
-        void this.close();
-        return;
-      }
-      stdin.write(`${JSON.stringify(message)}\n`, (error) => {
-        if (!error || this.turn !== turn) return;
-        this.turn = null;
-        clearTimeout(timer);
-        resolve({ ok: false, text: "", stopReason: "stdin_write_failed", error: error.message });
-        void this.close();
-      });
+      this.input.write({ ...message, session_id: this.sessionId, parent_tool_use_id: null });
     });
   }
 
@@ -633,17 +509,10 @@ export class AgentSession extends BridgedSession {
 
   async steer(text) {
     const turn = this.turn;
-    const stdin = this.child?.stdin;
-    if (!turn || turn.interrupted || !this.replays || !stdin?.writable || stdin.destroyed) return false;
-    const message = userMessage(text);
-    this.log("in", { steer: text.length });
+    if (!turn || turn.interrupted || !this.replays || !this.input?.writable) return false;
     turn.unread += 1;
-    return new Promise((resolve) => {
-      stdin.write(`${JSON.stringify(message)}\n`, (error) => {
-        if (error) turn.unread = Math.max(0, turn.unread - 1);
-        resolve(!error);
-      });
-    });
+    this.input.write({ ...userMessage(text), session_id: this.sessionId, parent_tool_use_id: null });
+    return true;
   }
 
   kill() {
@@ -653,21 +522,12 @@ export class AgentSession extends BridgedSession {
     setTimeout(() => killTree(child, "SIGKILL"), EXIT_GRACE_MS).unref?.();
   }
 
-  cleanup() {
-    for (const fn of this.cleanups) {
-      try {
-        fn();
-      } catch {
-      }
-    }
-    this.cleanups = [];
-  }
-
   async close({ keepSession = true } = {}) {
     this.clearIdle();
+    this.input?.end();
+    this.stream?.close?.();
     await this.stopChild();
     this.child = null;
-    this.cleanup();
     if (!keepSession) this.sessionId = null;
     await this.closeBridge();
   }

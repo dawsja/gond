@@ -17,6 +17,7 @@ import {
   readBoxFile,
   readBoxFileBytes,
   resetBoxHome,
+  signOutCodex,
   screenStreamPath,
   startDesktop,
   startEngineSignIn,
@@ -29,7 +30,7 @@ import { desktopState, emitDesktop, tookControl } from "../desktop.ts";
 import { containsSecret, hideSecrets } from "../data/secrets.ts";
 import { pictureType } from "../images.ts";
 import { botHome } from "../memory.ts";
-import { watchEngineSignIn } from "../status.ts";
+import { forgetEngineChecks, watchEngineSignIn } from "../status.ts";
 import { forgetSouls, stopAll, tellHandedBack } from "../responder.ts";
 import { isUpdating, startReset, startUpdate, updateReport } from "../updater.ts";
 import { readBody } from "./body.ts";
@@ -141,6 +142,15 @@ export function boxRoutes() {
       forgetAgentSessions(person);
       void emitDesktop(person);
       return c.json(result);
+    }),
+  );
+
+  app.delete(
+    "/box/engines/codex/account",
+    withBox(async (c, box) => {
+      await signOutCodex(box);
+      forgetEngineChecks(userId(c));
+      return c.body(null, 204);
     }),
   );
 

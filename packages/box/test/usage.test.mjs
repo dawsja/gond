@@ -52,8 +52,9 @@ test("a plan's windows are read from its rate limit event", () => {
 
 test("a turn hears what it used and the plan's limits, and a late result's usage waits for the next turn", async () => {
   const session = new AgentSession({ id: "usage-test", cwd: "/tmp", env: {}, socketDir: "/tmp", mcpScript: "/dev/null" });
-  session.child = { exitCode: null, killed: false, stdin: { writable: true, destroyed: false, write: (_line, done) => (done?.(), true) } };
-  const emit = (event) => session.onLine(JSON.stringify(event));
+  session.child = { exitCode: null, killed: false };
+  session.input = { write: () => true };
+  const emit = (event) => session.onMessage(event);
   const events = [];
   const turn = session.turnWith({ prompt: "hi", timeoutMs: 60_000, onEvent: (event) => events.push(event), systemPrompt: "" });
   emit({ type: "rate_limit_event", rate_limit_info: { unifiedWindows: { five_hour: { utilization: 0.5, resetsAt: 1792952400 } } } });

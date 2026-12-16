@@ -7,7 +7,7 @@ source, and it runs on the AI plans you already pay for.
 
 Each bot has a name, a job, a personality (`SOUL.md`), a memory, and a home
 folder on a shared Linux box. Under the hood it's a long-running Claude
-Code session, or a model Gond drives itself, so it keeps working after you close your
+Code or Codex session, or a model Gond drives itself, so it keeps working after you close your
 laptop. You message it like a coworker and it checks in when it needs you.
 
 Gond is an independent remake of the idea behind Grok Bot. It isn't
@@ -33,13 +33,12 @@ affiliated with xAI, Meta or Anthropic.
   (the default: it asks before what it can't undo or that leaves the
   computer, and a short hard list always asks) or *Always allow*.
 - **Your AI, your plan.** Claude Code on your own subscription,
-  signed in from Settings without a terminal, your ChatGPT plan with
-  Continue with ChatGPT, or your SuperGrok or X Premium+ plan with Sign
+  Codex with your ChatGPT account, or your SuperGrok or X Premium+ plan with Sign
   in with Grok. Or bring an API key (Anthropic, OpenAI, or anything
   compatible, like xAI). Without a CLI, Gond drives the model itself.
   Claude Code can run on an Anthropic-compatible key too, which is how
   a coding plan like Kimi Code works.
-- **Usage.** Settings → Usage shows how much of your Claude or Grok plan is
+- **Usage.** Settings → Usage shows how much of your Claude, Codex or Grok plan is
   left and when it resets, what you spent where a key's provider says
   (xAI, OpenRouter), and the tokens each of your bots used.
 - **Connected apps.** Anything Composio supports: Gmail, Slack, GitHub,
@@ -95,6 +94,19 @@ browser.
 To build the images yourself, uncomment the `build` lines in
 `docker-compose.yml` and run `docker compose up -d --build`.
 
+### Using Codex
+
+The computer image includes the Codex agent. If you're upgrading from the
+old ChatGPT connection, update the web, API and box containers together.
+The migration keeps your model choices and retires the old login. Each
+person needs to connect their account once.
+
+In **Settings → AI**, select **Codex** and choose **Sign in to Codex**.
+Copy the code, open the OpenAI page, then enter the code and approve.
+If needed, enable device code login under ChatGPT's security settings.
+Gond shows the connected account when sign-in finishes. On supported plans
+you can ask your bot to generate or edit pictures directly in chat.
+
 ## How it works
 
 Three containers:
@@ -110,11 +122,13 @@ flowchart LR
     B[Browser] -- "/api/*" --> W[web :3000]
     W -- rewrite --> A[api :8790]
     A -- "HTTP + SSE, bearer token" --> X[box :8787]
-    X -- "claude" --> C[CLI session per bot]
+    X -- "Claude Agent SDK" --> C[Claude Code session per bot]
+    X -- "Codex app-server" --> D[Codex thread per bot]
+    D -- "gond MCP bridge" --> X
     C -- "gond MCP bridge" --> X
     X -- "tool calls, permission prompts" --> A
     C -. "API key access: LLM proxy" .-> A
-    A -- "ChatGPT · Grok plan · API key" --> M[(model APIs)]
+    A -- "Grok plan · API key" --> M[(model APIs)]
     A -- "Composio SDK" --> S[(Gmail · Slack · GitHub · …)]
 ```
 

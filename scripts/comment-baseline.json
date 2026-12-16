@@ -659,36 +659,6 @@
         "preview": "`name`, or \"name (2).ext\" and on, so no two entries in one folder share a nam..."
       }
     ],
-    "apps/api/src/chatgpt.ts": [
-      {
-        "hash": "0b26c64e6e7b6213",
-        "preview": "One id for this install, the same on every sign-in, as `ext_agent_host_id` asks."
-      },
-      {
-        "hash": "190b7c92bc2c61c9",
-        "preview": "* Sign in with ChatGPT, the open-source flow (developers.openai.com/siwc): * ..."
-      },
-      {
-        "hash": "2cde724f4427213f",
-        "preview": "Checks the ID token's claims against what this sign-in sent; the signature is..."
-      },
-      {
-        "hash": "3dcfb4641953e0e1",
-        "preview": "Refresh tokens rotate: two renewals at once would spend one twice, and ChatGP..."
-      },
-      {
-        "hash": "3e3df60097f6df1f",
-        "preview": "The refresh errors after which only a new sign-in helps."
-      },
-      {
-        "hash": "7eb6ed1e6aceecc5",
-        "preview": "forgetting it here still signs Gond out; ChatGPT lets an unused token lapse"
-      },
-      {
-        "hash": "e1f5efdc500e61ea",
-        "preview": "Revokes the refresh token and forgets the sign-in; the registered client and ..."
-      }
-    ],
     "apps/api/src/check-ins.ts": [
       {
         "hash": "6eda3f502a58bd89",
@@ -849,10 +819,6 @@
     ],
     "apps/api/src/data/ai.ts": [
       {
-        "hash": "8f81f7c42fe869d6",
-        "preview": "A ChatGPT plan was first run as the api engine on the chatgpt provider; it is..."
-      },
-      {
         "hash": "e2af04048b8ed570",
         "preview": "Grok was its CLI on the computer, or an xAI key; it is the plan signed in to ..."
       }
@@ -978,10 +944,6 @@
       }
     ],
     "apps/api/src/data/prefs.ts": [
-      {
-        "hash": "43c4a71de457c19d",
-        "preview": "The client a person's ChatGPT account registered Gond as; reused on every lat..."
-      },
       {
         "hash": "5b579cf3e4e6a0ad",
         "preview": "A person is in one place, whichever profile: the zone is kept on the person a..."
@@ -1809,21 +1771,9 @@
       {
         "hash": "4e6a6bce493c9181",
         "preview": "A plan's list comes best first, so it keeps its order; a key's is sorted."
-      },
-      {
-        "hash": "7b29f9f25a0bd805",
-        "preview": "A ChatGPT plan lists `slug`s, best first, with the ones to offer marked `visi..."
       }
     ],
     "apps/api/src/native.ts": [
-      {
-        "hash": "0515eb4feebe65f1",
-        "preview": "A ChatGPT plan takes function tools only inside a namespace."
-      },
-      {
-        "hash": "0a1310978a1d1cdf",
-        "preview": "Keeps one conversation's requests on the same cache, where the API takes a ke..."
-      },
       {
         "hash": "0d2d5b7c3a20427a",
         "preview": "The delta's usage is the running count for the message; the start's carries t..."
@@ -2254,10 +2204,6 @@
       }
     ],
     "apps/api/src/routes/mcp.ts": [
-      {
-        "hash": "6d744c52a74c1072",
-        "preview": "A ChatGPT sign-in returns to the same loopback as an MCP one, so the shells h..."
-      },
       {
         "hash": "845708dc526c08f2",
         "preview": "Never a 401 to the session: Claude Code reads one as an OAuth sign-in it shou..."
@@ -3769,28 +3715,6 @@
       {
         "hash": "a6f2f21b6039e12b",
         "preview": "* \"Something else\": a field for an answer in their own words, opened by a tap..."
-      }
-    ],
-    "apps/web/components/chatgpt-plan.tsx": [
-      {
-        "hash": "55b83bf44ecdcb3f",
-        "preview": "OpenAI's mark, as their sign-in guidelines ask for next to \"Continue with Cha..."
-      },
-      {
-        "hash": "5b8fa1d4509ef977",
-        "preview": "Opened before the request, or a browser takes the later navigation for a pop-..."
-      },
-      {
-        "hash": "8f4eafe62822a5ff",
-        "preview": "\"Continue with ChatGPT\", and the field for the address it lands on where noth..."
-      },
-      {
-        "hash": "9325876abf196b94",
-        "preview": "\"Using ChatGPT plan\" with Manage usage, the line OpenAI asks for beside the m..."
-      },
-      {
-        "hash": "a4295401cd89b5c1",
-        "preview": "no storage: say it every time rather than never"
       }
     ],
     "apps/web/components/chats-screen.tsx": [
@@ -5337,10 +5261,6 @@
         "preview": "* Whether the CLI is signed in, asked as the person. Anyone asking while a lo..."
       },
       {
-        "hash": "168e55001efea3dc",
-        "preview": "The launch no longer waits to see the CLI take its flags, so one that refuses..."
-      },
-      {
         "hash": "304d53c327bdf0c3",
         "preview": "The CLI's echo of a message it read from stdin (with --replay-user-messages),..."
       },
@@ -5381,16 +5301,8 @@
         "preview": "What a result says was used goes to the turn running, or waits for the next o..."
       },
       {
-        "hash": "a4635627ae22e7a2",
-        "preview": "The code (ENOENT, EACCES) is how the turn route tells a missing CLI from one ..."
-      },
-      {
         "hash": "ba7facedecdfc3a7",
         "preview": "* A provider's refusal on an API key, which Claude Code would otherwise retry..."
-      },
-      {
-        "hash": "be61915945d580d1",
-        "preview": "Written to stdin at once: the pipe holds the prompt until the CLI reads it."
       },
       {
         "hash": "deaa660f46f4a8fa",
@@ -5403,10 +5315,6 @@
       {
         "hash": "f5813b211a6eb2ee",
         "preview": "* Every bot session's Claude Code. Its own auto memory writes to ~/.claude/pr..."
-      },
-      {
-        "hash": "fd1adbd89cd4b4c6",
-        "preview": "Screen input goes through the gond browser and computer tools, never a shell;..."
       }
     ],
     "packages/box/bridge.mjs": [
@@ -5597,16 +5505,6 @@
       {
         "hash": "bd6b591c93bdc39e",
         "preview": "Chrome's first start in a fresh profile, on top of the batch's own time."
-      }
-    ],
-    "packages/box/claude.mjs": [
-      {
-        "hash": "5227cf43dff39048",
-        "preview": "The handshake starts a session, so without this the person's SessionStart and..."
-      },
-      {
-        "hash": "5288f44682a1b2c2",
-        "preview": "* The models this CLI offers the account, as its own picker lists them: the `..."
       }
     ],
     "packages/box/computer.mjs": [
@@ -6273,10 +6171,6 @@
     ],
     "packages/shared/src/ai.ts": [
       {
-        "hash": "0760dd633316fb11",
-        "preview": "* Where a bot's pictures are made, best first: a Grok plan is already paid fo..."
-      },
-      {
         "hash": "954a5416bd403ef5",
         "preview": "* Where a model id means something: the engine and the plan or API behind it...."
       },
@@ -6731,10 +6625,6 @@
       {
         "hash": "1fd86774fef0ebf1",
         "preview": "A plan's window: what share of it is left, 0 to 100, and when it starts again."
-      },
-      {
-        "hash": "8aa868f3b7e0f612",
-        "preview": "Where a turn's tokens came from: \"claude\" is Claude Code on the person's Clau..."
       },
       {
         "hash": "afbb1a5963d349e2",

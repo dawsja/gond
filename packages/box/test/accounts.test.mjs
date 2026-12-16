@@ -54,7 +54,7 @@ test("the admin is the agent; everyone else gets a home of their own, kept acros
     assert.ok(fs.statSync(path.join(ada.home, ".team")).isDirectory());
     assert.equal(fs.readlinkSync(path.join(ada.home, ".skills")), path.join(f.skills, "gond-ada"));
     assert.ok(fs.statSync(path.join(f.skills, "gond-ada")).isDirectory());
-    assert.deepEqual(ada.logins, [path.join(ada.home, ".claude")]);
+    assert.deepEqual(ada.logins, [path.join(ada.home, ".claude"), path.join(ada.home, ".codex")]);
 
     assert.equal(accounts.ensure({ id: "u-ada", name: "Ada", admin: false }).name, "gond-ada");
     assert.equal(accounts.ensure({ id: "u-ada2", name: "Ada", admin: false }).name, "gond-ada-2");
@@ -123,6 +123,7 @@ test("a reset empties the admin's home, takes every other account, and keeps the
     fs.writeFileSync(path.join(ada.home, "notes.md"), "mine");
     fs.mkdirSync(ada.claude, { recursive: true });
     fs.writeFileSync(path.join(ada.claude, "creds.json"), "ada claude");
+    fs.writeFileSync(path.join(ada.codex, "auth.json"), "ada codex");
 
     const result = accounts.reset();
     assert.deepEqual(result.accounts, ["gond-ada"]);
@@ -143,6 +144,7 @@ test("a reset empties the admin's home, takes every other account, and keeps the
     assert.equal(fs.readFileSync(path.join(admin.claude, "creds.json"), "utf8"), "admin claude");
     const again = accounts.ensure({ id: "u-ada", name: "Ada", admin: false });
     assert.equal(fs.readFileSync(path.join(again.claude, "creds.json"), "utf8"), "ada claude");
+    assert.equal(fs.readFileSync(path.join(again.codex, "auth.json"), "utf8"), "ada codex");
     assert.equal(fs.existsSync(path.join(again.home, "notes.md")), false);
 
     assert.equal(fs.existsSync(accounts.stashDir("u-ada")), false);

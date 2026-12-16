@@ -40,8 +40,8 @@ import { boxPermission, endTurnOnExpiry, hasPausedCards, pauseOnExpiry, pausedOn
 import { noteInterrupted, takeInterrupted, wasInterrupted } from "./resume.ts";
 import { turnTiming } from "./config.ts";
 import { MAX_CHAIN, MAX_ROOM_LINES, resultDepth } from "./limits.ts";
-import { appTools, baseTools, permissionTool, teamTools, toolNotesFor, type MemoryRead } from "./tools.ts";
-import { saveClaudeLimits, usageRecorder } from "./usage.ts";
+import { appTools, baseTools, codexPictures, permissionTool, teamTools, toolNotesFor, type MemoryRead } from "./tools.ts";
+import { saveEngineLimits, usageRecorder } from "./usage.ts";
 import { transcript } from "./transcript.ts";
 import { memoryForTurn } from "./memory-moves.ts";
 
@@ -672,7 +672,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     const run = engineRun(getAi(thread.userId), thread.userId, bot);
     engineName = ENGINE_LABELS[run.engine].name;
     cli = !run.native;
-    if (cli && !box) throw new EngineSetupError(`${engineName} runs on the computer, and this Gond doesn't have one. Use an API key, or a ChatGPT or Grok plan, under Settings → AI.`);
+    if (cli && !box) throw new EngineSetupError(`${engineName} runs on the computer, and this Gond doesn't have one. Use an API key or your Grok plan under Settings → AI.`);
     const record = usageRecorder(thread.userId, bot.id, thread.id, run);
     const onUsage: typeof record = (usage) => {
       clock.used(usage.tokens);
@@ -696,10 +696,14 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     // prefix, so a change in an app's tools then leaves Gond's cached.
     // Both memory tools keep this up to date as they save, so a later save in this turn compares with that.
     const memoryRead: MemoryRead = { own: memory, team: teamMemory };
+    const pictures = run.engine === "codex" ? codexPictures(context) : null;
+    const base = baseTools({ ...context, memoryRead });
+    if (pictures) delete base.create_image;
     const tools = {
-      ...baseTools({ ...context, memoryRead }),
+      ...base,
       ...teamTools({ ...context, memoryRead }),
-      ...(box ? (run.native ? computerTools({ ...context, box }) : { permission: permissionTool(context) }) : {}),
+      ...(box && (run.native || pictures) ? computerTools({ ...context, box }) : {}),
+      ...(!run.native ? { permission: permissionTool(context) } : {}),
       ...(box ? computerTool({ ...context, box }) : {}),
       ...(box ? secretCommandTool({ ...context, box }) : {}),
       ...apps,
@@ -711,7 +715,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       memory,
       teamMemory,
       connections: listConnections(bot.userId),
-      toolNotes: toolNotesFor(box !== null),
+      toolNotes: toolNotesFor(box !== null, Boolean(pictures)),
       timezone: userTimezone(thread.userId),
       skillsIndex: skillsIndex(skills),
       talk: userTalk(thread.userId),
@@ -720,7 +724,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       mcpServers: nativeMcp?.servers ?? mcpServersFor(bot).map((m) => ({ name: m.name, note: m.authStatus === "needed" ? `not attached yet: it waits for the person to sign in, from its card or Settings → Apps → MCP servers → ${m.name} → Sign in, and its tools arrive on your next reply after that` : m.authStatus === "error" ? `sign-in problem (${m.authError ?? "unknown"}); its tools may fail` : undefined })),
     });
 
-    const delivered = message.attachments.length ? await clock.part("files", deliverAttachments(box, bot, message, controller.signal, { pdf: !run.native || readsPdf(run.native) })) : { files: [], inline: [] };
+    const delivered = message.attachments.length ? await clock.part("files", deliverAttachments(box, bot, message, controller.signal, { pdf: run.native ? readsPdf(run.native) : run.engine === "claude" })) : { files: [], inline: [] };
     controller.signal.throwIfAborted();
     const inUse = skillsInUse(skillsFor(message.body, skills));
     const turnNotes = `${inUse ? `\n\n${inUse}` : ""}${resumed ? `\n\n${resumed}` : ""}`;
@@ -748,7 +752,6 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
           onLog: (line) => activity(thread.id, bot.id, hide(withoutPaths(line, labels.home))),
           onStep: step,
           steers,
-          cacheKey: agentId,
           onText,
           onUsage,
         }).then((native) => ({ ...native, recovered: false, launch: undefined, sessionId: null }))
@@ -774,15 +777,17 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       onStep: step,
       onText,
       onUsage,
-      onLimits: (limits) => saveClaudeLimits(thread.userId, limits),
-    });
+      onPicture: pictures?.publish,
+      onLimits: (limits) => saveEngineLimits(thread.userId, limits, run.engine === "codex" ? "codex" : "claude"),
+    }).finally(() => pictures?.close());
     if (result.launch) clock.launched(result.launch);
     saveAgentSession({ agentId, botId: bot.id, threadId: thread.id }, { run: ranOn, sessionId: run.native ? null : (result.sessionId ?? session), seenAt: result.ok && !run.native ? message.createdAt : null });
-    const said = result.ok ? withoutQuietReply(result.text) : "";
+    const text = pictures?.posted ? result.text.replace(/!\[[^\]]*\]\([^)]+\)/g, "").trim() : result.text;
+    const said = result.ok ? withoutQuietReply(text) : "";
     const silent = result.ok && !said && Boolean(result.text.trim());
     if (silent && message.author === "routine") {
       quiet = true;
-    } else if (result.ok && !said && reactedOnly(bot, message)) {
+    } else if (result.ok && !said && (pictures?.posted || reactedOnly(bot, message))) {
       // The reaction was the whole answer, as a thumbs up is between people.
     } else if (silent && active.route === "person") {
       // Nothing for the person (in a room, often a line meant for another bot): nothing is posted.

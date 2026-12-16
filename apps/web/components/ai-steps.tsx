@@ -2,9 +2,7 @@
 
 import { ENGINE_LABELS, ENGINES, PROVIDER_LABELS, isCliEngine, isPlanProvider, type AiSettings, type BoxStatus, type Engine, type EngineSettings, type ProviderKind, type ProviderMeta } from "@gond/shared";
 import { Check, CircleDashed, RefreshCw, TriangleAlert } from "lucide-react";
-import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { ChatGptAccount, ChatGptPlanLine } from "@/components/chatgpt-plan";
 import { EngineSignInDialog } from "@/components/engine-signin";
 import { GrokAccount, GrokPlanLine } from "@/components/grok-plan";
 import { ModelPicker } from "@/components/model-picker";
@@ -16,7 +14,8 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Spinner } from "@/components/ui/spinner";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { failed } from "@/components/failed";
-import { patch } from "@/lib/api";
+import { Confirm } from "@/components/confirm-dialog";
+import { del, patch } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 type Readiness = {
@@ -47,8 +46,9 @@ export function readiness(engine: Engine, status: BoxStatus | null, providers: R
   if (!status) return { state: "waiting", text: "Checking the computer…" };
   if (!status.configured || !status.reachable) return { state: "problem", text: "The computer isn't reachable, so the sign-in can't be checked." };
   const notYet: Readiness = { state: "waiting", text: "Not signed in yet.", signIn: engine };
-  if (status.claude.status === "ok") return { state: "ready", text: `Signed in${status.claude.email ? ` as ${status.claude.email}` : ""} on the computer.` };
-  if (status.claude.status === "missing") return { state: "problem", text: "Claude Code isn't installed on the computer. Updating the computer (the admin can, under Settings → Shared computer) puts it back." };
+  const check = status[engine];
+  if (!check || check.status === "missing") return { state: "problem", text: `Update the computer under Settings → Shared computer to install ${ENGINE_LABELS[engine].name}.` };
+  if (check.status === "ok") return { state: "ready", text: `Signed in${check.email ? ` as ${check.email}` : ""} on the computer.` };
   return notYet;
 }
 
@@ -57,15 +57,15 @@ const PLACES: Record<Engine, { label: string; detail: string; tail: string; note
     label: "Claude Code",
     detail: "On your Claude plan or a key. Best at long, multi-step work.",
     tail: ", on your Claude plan.",
-    note: "Anthropic's agent, run on the computer. Best at long, multi-step work, and the only one that runs MCP servers that start a command.",
+    note: "Anthropic's agent, run on the computer. Best at long, multi-step work, including running MCP servers that start a command.",
     step: "Sign in to your Claude plan",
   },
-  chatgpt: {
-    label: "ChatGPT",
-    detail: "On your ChatGPT plan.",
+  codex: {
+    label: "Codex",
+    detail: "Use your ChatGPT plan for Codex and image generation.",
     tail: ", on your ChatGPT plan.",
-    note: "Gond runs the model itself. Your bots still have the computer and its browser.",
-    step: "Sign in to your ChatGPT plan",
+    note: "Codex runs on the computer with your ChatGPT account. It can use command servers and generate or edit pictures where your plan supports it.",
+    step: "Connect your ChatGPT account",
   },
   grok: {
     label: "Grok",
@@ -110,9 +110,10 @@ function Step({ n, state, title, children }: { n: number; state: "done" | "activ
 
 const CLAUDE_ON_KEY = { tail: ", on your API key.", step: "Pick the API key" };
 
-function ClaudeAccount({ ready, onRefresh }: { ready: Readiness; onRefresh: () => Promise<void> }) {
+function AgentAccount({ engine, ready, onRefresh }: { engine: "claude" | "codex"; ready: Readiness; onRefresh: () => Promise<void> }) {
   const [checking, setChecking] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
 
   async function check() {
     setChecking(true);
@@ -123,7 +124,7 @@ function ClaudeAccount({ ready, onRefresh }: { ready: Readiness; onRefresh: () =
   const Icon = ready.state === "ready" ? Check : ready.state === "problem" ? TriangleAlert : CircleDashed;
   return (
     <>
-      <p className="text-[14px]">Claude Code runs on the computer and signs in there, with your Claude Pro or Max plan. There is no key to keep.</p>
+      <p className="text-[14px]">{engine === "codex" ? "Connect your ChatGPT account to Codex on the computer. OpenAI manages the sign-in." : "Claude Code runs on the computer and signs in there, with your Claude Pro or Max plan. There is no key to keep."}</p>
       <div className="flex flex-wrap items-center gap-3 rounded-2xl border p-3 pl-4">
         <span className={cn("flex size-9 shrink-0 items-center justify-center rounded-full bg-muted", ready.state === "ready" && !checking && "text-mint", ready.state === "problem" && !checking && "text-destructive")}>
           {checking ? <Spinner /> : <Icon className="size-4" aria-hidden="true" />}
@@ -134,8 +135,11 @@ function ClaudeAccount({ ready, onRefresh }: { ready: Readiness; onRefresh: () =
         <span className="ml-auto flex items-center gap-2">
           {ready.signIn && !checking ? (
             <Button size="lg" className="pointer-coarse:min-h-11" onClick={() => setSigningIn(true)}>
-              Sign in to {ENGINE_LABELS.claude.name}
+              Sign in to {ENGINE_LABELS[engine].name}
             </Button>
+          ) : null}
+          {engine === "codex" && ready.state === "ready" ? (
+            <Button variant="outline" disabled={checking} onClick={() => setSigningOut(true)}>Sign out</Button>
           ) : null}
           <Button variant="outline" size="icon-lg" className="pointer-coarse:size-11" aria-label="Check the sign-in again" title="Check again" disabled={checking} onClick={() => void check()}>
             <RefreshCw className={cn(checking && "animate-spin motion-reduce:animate-none")} />
@@ -143,17 +147,24 @@ function ClaudeAccount({ ready, onRefresh }: { ready: Readiness; onRefresh: () =
         </span>
       </div>
       <p className="text-[12.5px] text-muted-foreground">
-        {ready.state === "ready" ? "What your bots do counts toward your Claude plan's usage limits." : "Signed in from a terminal on the computer instead? Tap the circle to check again."}
+        {ready.state === "ready" ? `What your bots do counts toward your ${engine === "codex" ? "ChatGPT" : "Claude"} plan limits.` : "Signed in from a terminal on the computer instead? Tap the circle to check again."}
       </p>
-      <EngineSignInDialog engine={signingIn ? "claude" : null} onOpenChange={(open) => !open && setSigningIn(false)} onDone={() => void check()} />
+      <Confirm
+        open={signingOut}
+        onOpenChange={setSigningOut}
+        title="Sign out of Codex?"
+        description="Your bots will need a new sign-in or a different AI to keep working."
+        action="Sign out"
+        onConfirm={() => del("/api/box/engines/codex/account").then(check).catch(failed("Couldn't sign out of Codex."))}
+      />
+      {signingIn ? <EngineSignInDialog engine={engine} onOpenChange={setSigningIn} onDone={() => void check()} /> : null}
     </>
   );
 }
 
 export function AiSteps({ ai, status, onChange, onRefresh }: { ai: AiSettings; status: BoxStatus | null; onChange: (next: AiSettings) => void; onRefresh: () => Promise<void> }) {
   const { providers, reload } = useProviders();
-  const params = useSearchParams();
-  const [choice, setChoice] = useState<Engine | null>(() => (params.get("chatgpt") === "1" ? "chatgpt" : null));
+  const [choice, setChoice] = useState<Engine | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -255,7 +266,7 @@ export function AiSteps({ ai, status, onChange, onRefresh }: { ai: AiSettings; s
             <ToggleGroupItem value="api">API key</ToggleGroupItem>
           </ToggleGroup>
         ) : null}
-        {engine === "claude" && !keyed ? <ClaudeAccount ready={ready} onRefresh={onRefresh} /> : null}
+        {isCliEngine(engine) && !keyed ? <AgentAccount key={engine} engine={engine} ready={ready} onRefresh={onRefresh} /> : null}
         {keyed ? (
           providers ? (
             <>
@@ -266,7 +277,6 @@ export function AiSteps({ ai, status, onChange, onRefresh }: { ai: AiSettings; s
             <Spinner />
           )
         ) : null}
-        {engine === "chatgpt" ? <ChatGptAccount providers={providers} reload={() => void reload()} /> : null}
         {engine === "grok" ? <GrokAccount providers={providers} reload={() => void reload()} /> : null}
         {engine === "api" ? (
           providers ? (
@@ -281,11 +291,7 @@ export function AiSteps({ ai, status, onChange, onRefresh }: { ai: AiSettings; s
         {modelReady ? (
           <Field data-disabled={saving || undefined}>
             <ModelPicker engine={ai.engine} model={ai.engines[ai.engine].model} only disabled={saving} onChange={(next) => void save({ engine: next.engine, engines: { [next.engine]: { model: next.model } } })} />
-            {ai.engine === "chatgpt" ? (
-              <FieldDescription>
-                <ChatGptPlanLine />
-              </FieldDescription>
-            ) : ai.engine === "grok" ? (
+            {ai.engine === "grok" ? (
               <FieldDescription>
                 <GrokPlanLine />
               </FieldDescription>

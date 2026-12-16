@@ -69,6 +69,7 @@ export function ComputerCard({ status, admin, onCheck }: { status: BoxStatus | n
         { name: "Node", version: versionOf(versions.node) },
         { name: "Bun", version: versionOf(versions.bun) },
         { name: "Claude Code", version: versionOf(versions.claude) },
+        { name: "Codex", version: versionOf(versions.codex ?? null) },
       ].filter((tool) => tool.version)
     : [];
   const liveSessions = status?.agents.filter((a) => a.running).length ?? 0;

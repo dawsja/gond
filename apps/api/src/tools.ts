@@ -26,7 +26,7 @@ import { getSecuritySettings } from "./data/security.ts";
 import { createSkill, getSkill, getSkillBySlug, listSkills, skillFiles, updateSkill } from "./data/skills.ts";
 import { createRoutine, deleteRoutine, listRoutines, previewRuns, recordRoutineRun, routinePrompt, updateRoutine } from "./data/routines.ts";
 import { botLinesSincePerson, createRoom, listMessages, markAnswered, postMessage, recentMessages, searchMessages, setReaction, storeAttachment, threadRefs } from "./data/threads.ts";
-import { clipToolResult as clip, type DriverTool } from "./driver.ts";
+import { clipToolResult as clip, type DriverTool, type PictureEvent } from "./driver.ts";
 import { boundSite, forgetHeldLogin, holdLogin, loginFields, loginPrefix, pageHost, savedLoginFor, siteOnPage } from "./logins.ts";
 import { checkMcpHeaders, secretNamesIn } from "./mcp.ts";
 import { probeMcpServer } from "./mcp-oauth.ts";
@@ -133,8 +133,13 @@ const NOTES: (string | { note: string; computer: true })[] = [
   onComputer("browser and computer are your hands on the screen: a list of JSON actions run in order by Gond, answered with the screen as it is after them. browser is a Chrome window that stays open between replies, for every website; its answer lists what is on screen with refs to act on (click, fill, select, check, read, wait_for and the rest, in its description). computer is the whole desktop, for everything else on it. Connected apps, MCP servers, APIs and the shell come first; never script the screen yourself."),
 ];
 
-export function toolNotesFor(computer: boolean): string {
-  return NOTES.flatMap((note) => (typeof note === "string" ? [note] : computer ? [note.note] : [])).join("\n");
+export function toolNotesFor(computer: boolean, codex = false): string {
+  const notes = NOTES.flatMap((note) => (typeof note === "string" ? [note] : computer ? [note.note] : []));
+  if (!codex) return notes.join("\n");
+  return [
+    ...notes.filter((note) => !note.includes("create_image")),
+    "You run in Codex. Use your built-in image generation tool to make and edit pictures, including profile pictures. Use the person's attached images as references. Gond posts generated pictures directly in this chat and saves copies under images/. Don't post the files again, embed local image links or quote their paths. For profile pictures use a square image, then set_profile or update_bot with its path.",
+  ].join("\n");
 }
 
 type Context = {
@@ -431,6 +436,46 @@ export function mcpServerName(value: string): string {
     .replace(/[^a-z0-9_-]+/g, "-")
     .replace(/^[-_]+|[-_]+$/g, "")
     .slice(0, 40);
+}
+
+export function codexPictures({ box, bot, thread, message, signal }: Pick<Context, "box" | "bot" | "thread" | "message" | "signal">) {
+  const pending = new Map<string, string>();
+  let posted = false;
+  const publish = async (event: PictureEvent) => {
+    const id = pending.get(event.id) ?? crypto.randomUUID();
+    const tell = (state: PictureEvent["state"], file: string | null = null) => emit({ topic: "picture", threadId: thread.id, botId: bot.id, id, aspect: "square", state, preview: null, file });
+    if (event.state === "making") {
+      pending.set(event.id, id);
+      tell("making");
+      return;
+    }
+    pending.delete(event.id);
+    if (event.state === "failed" || signal?.aborted) {
+      tell("failed");
+      return;
+    }
+    try {
+      const data = Buffer.from(event.data ?? "", "base64");
+      const mediaType = pictureType(data);
+      if (!mediaType || data.length > 30 * 1024 * 1024) throw new Error("Couldn't read the picture from Codex.");
+      const name = `codex-${id}.${mediaType === "image/jpeg" ? "jpg" : mediaType.slice(6)}`;
+      const file = storeAttachment({ name, mediaType, data });
+      postMessage({ threadId: thread.id, author: bot.id, body: "", attachments: [file], depth: message.depth + 1, answered: true });
+      posted = true;
+      tell("done", file.id);
+      if (box) await uploadBoxFile(box, `${botHome(bot.id)}/images/${name}`, data, signal).catch(() => undefined);
+    } catch (error) {
+      tell("failed");
+      throw error;
+    }
+  };
+  return {
+    publish, get posted() { return posted; },
+    close() {
+      for (const id of pending.values()) emit({ topic: "picture", threadId: thread.id, botId: bot.id, id, aspect: "square", state: "failed", preview: null, file: null });
+      pending.clear();
+    },
+  };
 }
 
 export function baseTools(context: Context): Record<string, DriverTool> {
@@ -780,7 +825,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         const given = Array.isArray(input.from) ? input.from.map((path) => String(path ?? "").trim()).filter(Boolean) : [];
         if (given.length > MAX_IMAGE_REFERENCES) return `NOT made: at most ${MAX_IMAGE_REFERENCES} pictures in from.`;
         const access = await imageAccess(bot.userId);
-        if (!access) return "NOT made: the person has no way to make pictures yet. Tell them to sign in to Grok with SuperGrok, or add an OpenAI or xAI key as the OpenAI-compatible API, in Settings → AI. A ChatGPT plan can't make pictures here.";
+        if (!access) return "NOT made: the person has no way to make pictures yet. Tell them to sign in to Grok with SuperGrok, or add an OpenAI or xAI key as the OpenAI-compatible API, in Settings → AI. They can also choose Codex and connect their ChatGPT account.";
 
         if (given.length && !box) return `NOT made: ${NO_COMPUTER}, so there are no pictures to work from. Describe the picture instead.`;
         const references: ImageReference[] = [];

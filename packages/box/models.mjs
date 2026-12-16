@@ -1,3 +1,4 @@
+import { probeCodex } from "./codex-client.mjs";
 import { claudeModelInfo } from "./claude.mjs";
 
 /** Gond's own pick for a new bot, `DEFAULT_MODEL` in shared. The list marks it so the pickers agree. */
@@ -60,6 +61,21 @@ export function modelsFromInfo(infos) {
 }
 
 async function askEngine(engine, { bins = {}, cwd, env, uid, gid, timeoutMs } = {}) {
+  if (engine === "codex") {
+    return probeCodex({ cwd, env, uid, gid }, async (client) => {
+      const models = [];
+      let cursor;
+      do {
+        const page = await client.call("model/list", { cursor, limit: 100 });
+        for (const model of page.data) {
+          if (model.hidden || !model.model || !MODEL_ID.test(model.model)) continue;
+          models.push({ id: model.model, name: text(model.displayName, MAX_NAME), detail: text(model.description, MAX_DETAIL), default: model.isDefault });
+        }
+        cursor = page.nextCursor;
+      } while (cursor && models.length < 1000);
+      return models.length ? models : null;
+    });
+  }
   if (engine !== "claude") return null;
   const models = modelsFromInfo(await claudeModelInfo({ bin: bins.claude, cwd, env, uid, gid, timeoutMs }));
   return models.length ? models : null;

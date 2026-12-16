@@ -5,7 +5,6 @@ import { BOT_TEMPLATES, ENGINE_LABELS, ENGINES, type AiSettings, type Bot, type 
 import { Check, LogIn } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
-import { ContinueWithChatGpt } from "@/components/chatgpt-plan";
 import { SignInWithGrok } from "@/components/grok-plan";
 import { readiness } from "@/components/ai-steps";
 import { EngineSignInDialog } from "@/components/engine-signin";
@@ -254,7 +253,6 @@ function AiStep({
             <AlertTitle>{ready.state === "ready" ? `${info.name} is ready.` : ready.signIn ? `Sign in to ${info.name}` : `${info.name} isn't ready yet`}</AlertTitle>
             <AlertDescription className="flex flex-col items-start gap-2">
               {ready.text}
-              {engine === "chatgpt" && ready.state !== "ready" ? <ContinueWithChatGpt onDone={onProviderSaved} /> : null}
               {engine === "grok" && ready.state !== "ready" ? <SignInWithGrok onDone={onProviderSaved} /> : null}
               {ready.signIn ? (
                 <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => setSigningIn(engine)}>
@@ -282,7 +280,16 @@ function AiStep({
         <FieldLabel htmlFor="model">Model</FieldLabel>
         <ModelPicker engine={ai.engine} model={ai.engines[ai.engine].model} onChange={(next) => void onSave({ engine: next.engine, engines: { [next.engine]: { model: next.model } } })} />
       </Field>
-      <EngineSignInDialog engine={signingIn} onOpenChange={(open) => !open && setSigningIn(null)} />
+      {signingIn ? (
+        <EngineSignInDialog
+          engine={signingIn}
+          onOpenChange={(open) => !open && setSigningIn(null)}
+          onDone={() => {
+            if (ai.engine !== signingIn) void onSave({ engine: signingIn });
+            onProviderSaved();
+          }}
+        />
+      ) : null}
     </FieldGroup>
   );
 }

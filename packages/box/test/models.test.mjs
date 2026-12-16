@@ -75,19 +75,18 @@ function fakeCli(t, body) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const bin = path.join(dir, "claude");
   const log = path.join(dir, "launches");
-  const argv = path.join(dir, "argv");
+  const init = path.join(dir, "init");
   fs.writeFileSync(
     bin,
-    `#!/bin/sh\necho $$ >> "${log}"\necho "$*" >> "${argv}"\nread line\nid=$(printf '%s' "$line" | sed 's/.*"request_id":"\\([^"]*\\)".*/\\1/')\n${body}\n`,
+    `#!/bin/sh\necho $$ >> "${log}"\nread line\necho "$line" > "${init}"\nid=$(printf '%s' "$line" | sed 's/.*"request_id":"\\([^"]*\\)".*/\\1/')\n${body}\n`,
     { mode: 0o755 },
   );
   const launches = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
-  const args = () => fs.readFileSync(argv, "utf8");
-  return { bin, launches, args };
+  return { bin, launches, init: () => JSON.parse(fs.readFileSync(init, "utf8")) };
 }
 
 const answer = (models, subtype = "success") =>
-  `printf '%s\\n' "{\\"type\\":\\"control_response\\",\\"response\\":{\\"subtype\\":\\"${subtype}\\",\\"request_id\\":\\"$id\\",\\"response\\":{\\"models\\":${JSON.stringify(models).replace(/"/g, '\\"')}}}}"`;
+  `printf '%s\\n' "{\\"type\\":\\"control_response\\",\\"response\\":{\\"subtype\\":\\"${subtype}\\",\\"request_id\\":\\"$id\\",\\"response\\":{\\"settings_applied\\":true,\\"models\\":${JSON.stringify(models).replace(/"/g, '\\"')}}}}"`;
 
 const gone = async (pid) => {
   for (let i = 0; i < 100; i += 1) {
@@ -108,7 +107,7 @@ test("the CLI is asked for its list, and stopped as soon as it answers", async (
   assert.ok(Date.now() - started < 10_000, "the look waited for the CLI instead of stopping it");
   assert.deepEqual(models, [{ id: "opus", name: "Opus 9", default: true }, { id: "claude-new-1", name: "New 1" }]);
   assert.ok(await gone(cli.launches()[0]));
-  assert.match(cli.args(), /--settings \{"disableAllHooks":true\}/, "the look would run the person's hooks");
+  assert.match(JSON.stringify(cli.init()), /disableAllHooks/, "the look would run the person's hooks");
 });
 
 test("whatever the CLI does, the list is never empty", async (t) => {

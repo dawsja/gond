@@ -1,4 +1,4 @@
-export type ClaudeStatus = {
+export type EngineStatus = {
   status: "ok" | "missing" | "unauthenticated" | "error" | "no-box";
   detail: string;
   email?: string | null;
@@ -10,13 +10,14 @@ export type BoxStatus = {
 
   updating: boolean;
 
-  claude: ClaudeStatus;
+  claude: EngineStatus;
+  codex?: EngineStatus;
 
   composio: { configured: boolean; connected: number };
 
   agents: { id: string; running: boolean; busy: boolean }[];
 
-  versions: { node: string | null; bun: string | null; claude: string | null } | null;
+  versions: { node: string | null; bun: string | null; claude: string | null; codex?: string | null } | null;
   /**
    * The admin's alone: how full the computer is and what each person's (and profile's) bots use of it, in bytes.
    * `disk` per person is measured now and then (`diskAt`); `memory` per person is null when the box can't tell.
@@ -38,7 +39,7 @@ export const BOX_UPDATE_PHASE_LABELS: Record<BoxUpdatePhase, string> = {
   pulling: "Pulling the newest image",
   restarting: "Restarting on the new image",
   resetting: "Wiping the computer and rebuilding it",
-  patching: "Patching Debian, Bun and Claude Code",
+  patching: "Patching Debian and Bun",
   resuming: "Bringing the computer back",
   done: "Updated",
   failed: "Update failed",

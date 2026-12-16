@@ -17,7 +17,7 @@ export function readEngines(json: string | null, legacyModel: string | null): Re
     const value = stored[engine];
     if (!value || typeof value !== "object") continue;
     out[engine] = {
-      access: (ENGINE_ACCESS as readonly string[]).includes(value.access ?? "") ? value.access! : out[engine].access,
+      access: engine === "codex" ? "plan" : (ENGINE_ACCESS as readonly string[]).includes(value.access ?? "") ? value.access! : out[engine].access,
       model: typeof value.model === "string" && MODEL_ID_PATTERN.test(value.model) ? value.model : out[engine].model,
       provider: (PROVIDER_KINDS as readonly string[]).includes(value.provider ?? "") ? value.provider! : (out[engine].provider ?? null),
     };

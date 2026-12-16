@@ -1,5 +1,5 @@
-import type { BoxStatus, ClaudeStatus, Engine } from "@gond/shared";
-import { boxConfig, boxStats, boxVersions, checkClaude, claudeAuth, engineSignIn, health, listAgents, type BoxConfig, type BoxStats, type BoxVersions, type ClaudeCheck } from "./box.ts";
+import type { BoxStatus, EngineStatus, Engine } from "@gond/shared";
+import { boxConfig, boxStats, boxVersions, checkClaude, claudeAuth, codexAuth, engineSignIn, health, listAgents, type BoxConfig, type BoxStats, type BoxVersions, type ClaudeCheck } from "./box.ts";
 import { getUser } from "./data/users.ts";
 import { emit } from "./events.ts";
 import { composioConfigured } from "./composio.ts";
@@ -18,11 +18,13 @@ async function checkClaudeCached(box: BoxConfig, { fresh = false } = {}): Promis
   return check;
 }
 
-export function forgetClaudeCheck(userId?: string) {
+export function forgetEngineChecks(userId?: string) {
   if (userId) {
     cachedChecks.delete(userId);
+    codexChecks.delete(userId);
   } else {
     cachedChecks.clear();
+    codexChecks.clear();
   }
   cachedVersions = null;
 }
@@ -30,6 +32,22 @@ export function forgetClaudeCheck(userId?: string) {
 export async function claudeSignedIn(userId: string): Promise<boolean> {
   const box = boxConfig(userId);
   return box ? (await checkClaudeCached(box).catch(() => null))?.status === "ok" : false;
+}
+
+const codexChecks = new Map<string, { at: number; check: Promise<EngineStatus> }>();
+
+function codexStatus(box: BoxConfig, fresh = false): Promise<EngineStatus> {
+  const key = box.user ?? "";
+  const cached = codexChecks.get(key);
+  if (!fresh && cached && Date.now() - cached.at < CHECK_CACHE_MS) return cached.check;
+  const check = codexAuth(box).catch((): EngineStatus => ({ status: "missing", detail: "Update the computer to use Codex." }));
+  codexChecks.set(key, { at: Date.now(), check });
+  return check;
+}
+
+export async function codexSignedIn(userId: string) {
+  const box = boxConfig(userId);
+  return Boolean(box && (await codexStatus(box)).status === "ok");
 }
 
 const watched = new Map<string, ReturnType<typeof setInterval>>();
@@ -51,7 +69,10 @@ export function watchEngineSignIn(box: BoxConfig, userId: string, engine: Engine
         if (signIn && signIn.state !== "done" && signIn.state !== "failed") return;
         stop();
 
-        if (signIn?.state === "done") forgetClaudeCheck(userId);
+        if (signIn?.state === "done") {
+          if (engine === "codex") codexChecks.delete(box.user ?? "");
+          else forgetEngineChecks(userId);
+        }
         emit({ topic: "ai", userId });
       })
       .catch(() => stop());
@@ -69,7 +90,7 @@ async function versionsCached(box: BoxConfig, fresh = false): Promise<BoxVersion
   return versions;
 }
 
-async function claudeStatus(box: BoxConfig | null, fresh = false): Promise<ClaudeStatus> {
+async function claudeStatus(box: BoxConfig | null, fresh = false): Promise<EngineStatus> {
   if (!box) return { status: "no-box", detail: "No box is configured. Set GOND_BOX_URL." };
   try {
     const [check, auth] = await Promise.all([checkClaudeCached(box, { fresh }), claudeAuth(box).catch(() => null)]);
@@ -104,13 +125,15 @@ export async function boxStatus(userId: string, { fresh = false, admin = false }
   let agents: BoxStatus["agents"] = [];
   let versions: BoxVersions | null = null;
   let computer: BoxStatus["health"];
-  let claude: Promise<ClaudeStatus> | null = null;
+  let codex: Promise<EngineStatus> | null = null;
+  let claude: Promise<EngineStatus> | null = null;
   try {
     const h = await health(box);
     reachable = true;
     updating = updating || Boolean(h.updating);
     if (!updating) {
       claude = claudeStatus(box, fresh);
+      codex = codexStatus(box, fresh);
       const [all, found, stats] = await Promise.all([listAgents(box).catch(() => ({ agents: [] })), versionsCached(box, fresh), admin ? boxStats(box).catch(() => null) : null]);
       agents = all.agents.filter((a) => admin || a.user === userId).map(({ id, running, busy }) => ({ id, running, busy }));
       versions = found;
@@ -123,6 +146,7 @@ export async function boxStatus(userId: string, { fresh = false, admin = false }
     configured: true,
     reachable,
     updating,
+    ...(codex ? { codex: await codex } : {}),
     claude: updating ? { status: "error", detail: "The computer is updating." } : reachable && claude ? await claude : { status: "error", detail: "The box isn't reachable. Is the box container running?" },
     composio: { configured: composioConfigured(userId), connected: connections.filter((c) => c.status === "active").length },
     agents,

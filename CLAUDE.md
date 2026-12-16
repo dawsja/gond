@@ -24,8 +24,9 @@ the code you touch before changing it.
 - `apps/api`: owns the database, drives the box, runs the dispatcher that
   answers messages and fires routines.
 - `packages/box`: the bots' computer. Plain Node ESM (`.mjs`), no build
-  step, runs as root only to drop to each person's user. Claude Code
-  sessions in `agents.mjs` on the shared base in `bridge.mjs`; the `gond`
+  step, runs as root only to drop to each person's user. Claude Agent SDK
+  sessions in `agents.mjs` and Codex app-server sessions in `codex.mjs`
+  share the base in `bridge.mjs`. the `gond`
   MCP bridge in `packages/box/gond-mcp.mjs` preserves tool `_meta`, including
   `anthropic/alwaysLoad` for `ALWAYS_LOAD_TOOLS` in `apps/api/src/coordination.ts`.
   The self-driven engine gets no hint; `message_bot`'s `kind` stays

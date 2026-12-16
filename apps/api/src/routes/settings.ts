@@ -8,7 +8,7 @@ import { getAi, updateAi } from "../data/ai.ts";
 import { getProvider } from "../data/providers.ts";
 import { setUserTimezone } from "../data/prefs.ts";
 import { getSettings, listConnections, updateSettings } from "../data/settings.ts";
-import { boxStatus, forgetClaudeCheck } from "../status.ts";
+import { boxStatus, forgetEngineChecks } from "../status.ts";
 import { addFromTemplate, templateById } from "../templates.ts";
 import { readBody } from "./body.ts";
 
@@ -27,13 +27,13 @@ export function settingsRoutes() {
     const body = await readBody(c);
     const patch: Parameters<typeof updateAi>[1] = {};
     if (body.engine !== undefined) {
-      if (!(ENGINES as readonly string[]).includes(String(body.engine))) return c.json({ error: "Pick Claude Code, ChatGPT, Grok or an API key" }, 400);
+      if (!(ENGINES as readonly string[]).includes(String(body.engine))) return c.json({ error: "Pick Claude Code, Codex, Grok or an API key" }, 400);
       patch.engine = body.engine as Engine;
     }
     if (body.enabled !== undefined) {
       if (!Array.isArray(body.enabled) || !body.enabled.length) return c.json({ error: "Turn on at least one engine" }, 400);
       const enabled = body.enabled.map(String);
-      if (enabled.some((engine) => !(ENGINES as readonly string[]).includes(engine))) return c.json({ error: "Pick from Claude Code, ChatGPT, Grok and an API key" }, 400);
+      if (enabled.some((engine) => !(ENGINES as readonly string[]).includes(engine))) return c.json({ error: "Pick from Claude Code, Codex, Grok and an API key" }, 400);
       patch.enabled = enabled as Engine[];
     }
     if (body.engines !== undefined) {
@@ -46,6 +46,7 @@ export function settingsRoutes() {
         const next = { ...current[name as Engine] };
         if (given.access !== undefined) {
           if (!(ENGINE_ACCESS as readonly string[]).includes(String(given.access))) return c.json({ error: "Run it on a plan or an API key" }, 400);
+          if (name === "codex" && given.access !== "plan") return c.json({ error: "Sign in to Codex with your ChatGPT plan" }, 400);
           next.access = given.access as EngineAccess;
           if (name === "claude" && next.access === "api" && !getProvider(userId(c), "anthropic")) return c.json({ error: "Add an Anthropic-compatible key first, then run Claude Code on it" }, 400);
         }
@@ -66,7 +67,7 @@ export function settingsRoutes() {
   });
 
   app.get("/status", async (c) => {
-    if (c.req.query("fresh") === "1") forgetClaudeCheck(userId(c));
+    if (c.req.query("fresh") === "1") forgetEngineChecks(userId(c));
     return c.json({ status: await boxStatus(userId(c), { fresh: c.req.query("fresh") === "1", admin: admin(c) }) });
   });
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { CHATGPT_USAGE_URL, USAGE_RANGES, USAGE_SHARING_URL, type Bot, type PlanWindow, type UsageRange, type UsageReport, type UsageSharing, type UsageSource } from "@gond/shared";
+import { USAGE_RANGES, USAGE_SHARING_URL, type Bot, type PlanWindow, type UsageRange, type UsageReport, type UsageSharing, type UsageSource } from "@gond/shared";
 import { Info } from "lucide-react";
 import { useEffect, useState } from "react";
 import { BotAvatar } from "@/components/bot-avatar";
@@ -19,7 +19,7 @@ import { api } from "@/lib/api";
 
 const RANGE_LABELS: Record<UsageRange, string> = { month: "This month", week: "This week", today: "Today" };
 const WINDOW_LABELS: Record<PlanWindow["name"], string> = { session: "5-hour limit", weekly: "Weekly limit", monthly: "Monthly limit" };
-const PLANS = new Set<UsageSource>(["claude", "chatgpt", "grok"]);
+const PLANS = new Set<UsageSource>(["claude", "codex", "grok"]);
 const HIGH = 80;
 
 const tokens = (n: number) => new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 }).format(n);
@@ -47,8 +47,8 @@ function planName(report: UsageReport): { name: string; detail: string } {
   switch (report.source) {
     case "claude":
       return { name: "Claude plan", detail: "Claude Code on your plan" };
-    case "chatgpt":
-      return { name: "ChatGPT plan", detail: "Signed in with ChatGPT" };
+    case "codex":
+      return { name: "Codex", detail: "Your ChatGPT plan" };
     case "grok":
       return { name: "Grok plan", detail: "Signed in with Grok" };
     case "anthropic":
@@ -59,9 +59,8 @@ function planName(report: UsageReport): { name: string; detail: string } {
 }
 
 function notShared(report: UsageReport): { text: string; link: { href: string; label: string } | null } {
-  if (report.source === "claude") return { text: "Shows here after your bots' next reply.", link: null };
+  if (report.source === "claude" || report.source === "codex") return { text: "Shows here after your bots' next reply.", link: null };
   if (report.source === "grok") return { text: "Grok didn't say how much is left just now.", link: null };
-  if (report.source === "chatgpt") return { text: "ChatGPT doesn't share how much of your plan is left.", link: { href: CHATGPT_USAGE_URL, label: "See it on chatgpt.com" } };
   if (report.host === "api.anthropic.com") return { text: "Anthropic doesn't share a key's balance.", link: { href: "https://console.anthropic.com", label: "See it on console.anthropic.com" } };
   if (report.host === "api.openai.com") return { text: "OpenAI doesn't share a key's balance.", link: { href: "https://platform.openai.com/usage", label: "See it on platform.openai.com" } };
   if (report.host === "api.x.ai") return { text: "xAI doesn't share a key's balance.", link: { href: "https://console.x.ai", label: "See it on console.x.ai" } };

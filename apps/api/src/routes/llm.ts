@@ -4,7 +4,6 @@ import type { Env } from "../app.ts";
 import { userId } from "../access.ts";
 import { getAi, releaseEngines } from "../data/ai.ts";
 import { deleteProvider, getProvider, isProviderKind, listProviders, providerBaseUrl, providerByToken, recordProviderCheck, saveProvider } from "../data/providers.ts";
-import { signOutChatGpt, startChatGptLogin } from "../chatgpt.ts";
 import { authHeaders, coderOnlyRefusal, proxiedUrl } from "../providers.ts";
 import { currentModel } from "../engines.ts";
 import { keyFor, modelsFor, modelsRequest } from "../models.ts";
@@ -47,8 +46,6 @@ export function providerRoutes() {
 
   app.get("/providers", (c) => c.json({ providers: listProviders(userId(c)) }));
 
-  app.post("/providers/chatgpt/sign-in", (c) => c.json({ url: startChatGptLogin(userId(c)) }));
-
   app.post("/providers/grok/sign-in", async (c) => {
     try {
       return c.json({ signIn: await startGrokLogin(userId(c)) });
@@ -83,7 +80,7 @@ export function providerRoutes() {
   app.delete("/providers/:kind", async (c) => {
     const kind = c.req.param("kind");
     if (!isProviderKind(kind)) return c.json({ error: "Couldn't find that provider" }, 404);
-    const gone = kind === "chatgpt" ? await signOutChatGpt(userId(c)) : kind === "grok" ? await signOutGrok(userId(c)) : deleteProvider(userId(c), kind);
+    const gone = kind === "grok" ? await signOutGrok(userId(c)) : deleteProvider(userId(c), kind);
     if (!gone) return c.json({ error: "Couldn't find that provider" }, 404);
 
     releaseEngines(userId(c), kind, (other) => Boolean(getProvider(userId(c), other)));

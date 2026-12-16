@@ -1,25 +1,14 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { AgentSession, STEER_FOLLOW_MS, isReplay, sessionArgs } from "../agents.mjs";
+import { AgentSession, STEER_FOLLOW_MS, isReplay, sessionOptions } from "../agents.mjs";
 
 function fakeSession({ replays = true } = {}) {
   const session = new AgentSession({ id: "steer-test", cwd: "/tmp", env: {}, socketDir: "/tmp", mcpScript: "/dev/null" });
   const written = [];
-  session.child = {
-    exitCode: null,
-    killed: false,
-    stdin: {
-      writable: true,
-      destroyed: false,
-      write(line, done) {
-        written.push(JSON.parse(line));
-        done?.();
-        return true;
-      },
-    },
-  };
+  session.child = { exitCode: null, killed: false };
+  session.input = { writable: true, write: (message) => written.push(message) };
   session.replays = replays;
-  const emit = (event) => session.onLine(JSON.stringify(event));
+  const emit = (event) => session.onMessage(event);
   const say = (text) => emit({ type: "assistant", message: { content: [{ type: "text", text }] } });
   const echo = (text) => emit({ type: "user", isReplay: true, message: { role: "user", content: text } });
   const result = (text) => emit({ type: "result", result: text });
@@ -35,8 +24,7 @@ async function settled(promise) {
 }
 
 test("the CLI is asked to echo what it reads, and only its echoes of our messages count", () => {
-  const args = sessionArgs({ model: "opus", systemPromptFile: "/tmp/p", mcpConfigFile: "/tmp/m", sessionId: "s", resume: false, allowed: new Set(["--replay-user-messages"]) });
-  assert.ok(args.includes("--replay-user-messages"));
+  assert.ok(Object.hasOwn(sessionOptions({}).extraArgs, "replay-user-messages"));
   assert.equal(isReplay({ type: "user", isReplay: true, message: { content: "btw" } }), true);
   assert.equal(isReplay({ type: "user", isReplay: true, message: { content: [{ type: "tool_result", content: "ok" }] } }), false);
   assert.equal(isReplay({ type: "user", message: { content: "btw" } }), false);

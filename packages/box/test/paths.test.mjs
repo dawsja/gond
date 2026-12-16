@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { boxCwd, capOutput, inside, insideHome, openInsideHome, realInsideHome, skillPath, writableInsideHome, HttpError } from "../server.mjs";
 import { runFileJob } from "../file-job.mjs";
-import { PERMISSION_MODES, SCREEN_SCRIPTING_DENIED, argsKeyFor, parseVersion, readReply, sessionArgs, settle, userMessage } from "../agents.mjs";
+import { PERMISSION_MODES, SCREEN_SCRIPTING_DENIED, argsKeyFor, parseVersion, readReply, sessionOptions, settle, userMessage } from "../agents.mjs";
 import { ReplyText } from "../bridge.mjs";
 
 const HOME = "/home/agent";
@@ -37,25 +37,21 @@ test("capOutput keeps the head and the tail", () => {
   assert.ok(text.endsWith("b".repeat(30)));
 });
 
-test("sessionArgs routes permission prompts to the gond bridge unless full", () => {
-  const base = { model: "claude-sonnet-5", systemPromptFile: "/tmp/p.md", mcpConfigFile: "/tmp/m.json", sessionId: "s", resume: false, allowed: new Set(["--strict-mcp-config"]) };
-  const ask = sessionArgs({ ...base, permission: "ask" });
-  assert.ok(ask.includes("--permission-prompt-tool"));
-  assert.equal(ask[ask.indexOf("--permission-mode") + 1], "default");
-  assert.ok(!ask.includes("--dangerously-skip-permissions"));
-  const full = sessionArgs({ ...base, permission: "full" });
-  assert.ok(full.includes("--dangerously-skip-permissions"));
-  assert.ok(!full.includes("--permission-prompt-tool"));
+test("the SDK routes permission prompts to the Gond bridge unless full", async () => {
+  const base = { model: "opus", systemPrompt: "", sessionId: "s", resume: false };
+  const ask = sessionOptions({ ...base, permission: "ask", askPermission: async (tool) => ({ allow: tool === "Read" }) });
+  assert.equal(ask.permissionMode, "default");
+  assert.equal((await ask.canUseTool("Bash", {})).behavior, "deny");
+  assert.equal((await ask.canUseTool("Read", {})).behavior, "allow");
+  const full = sessionOptions({ ...base, permission: "full" });
+  assert.equal(full.permissionMode, "bypassPermissions");
+  assert.equal(full.canUseTool, undefined);
   assert.deepEqual(PERMISSION_MODES, ["ask", "full"]);
 });
 
 test("scripting the screen is denied at every permission level", () => {
-  const base = { model: "m", systemPromptFile: "/tmp/p.md", mcpConfigFile: "/tmp/m.json", sessionId: "s", resume: false, allowed: new Set() };
   for (const permission of PERMISSION_MODES) {
-    const args = sessionArgs({ ...base, permission });
-    const at = args.indexOf("--disallowedTools");
-    assert.ok(at > 0);
-    assert.deepEqual(args.slice(at + 1, at + 1 + SCREEN_SCRIPTING_DENIED.length), SCREEN_SCRIPTING_DENIED);
+    assert.deepEqual(sessionOptions({ permission }).disallowedTools, SCREEN_SCRIPTING_DENIED);
   }
   assert.ok(SCREEN_SCRIPTING_DENIED.includes("Bash(xdotool:*)"));
 });

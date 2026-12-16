@@ -102,11 +102,9 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
   useEffect(() => {
     const mcp = params.get("mcp");
     const mcpError = params.get("mcp_error");
-    const chatgptError = params.get("chatgpt_error");
     void Promise.resolve().then(() => {
       if (mcp) toast.add({ type: "success", title: `Signed in to ${mcp}.`, description: "Its tools work for every bot from their next reply." });
       if (mcpError) toast.add({ type: "error", title: "The sign-in to that tool server didn't finish.", description: "Try signing in again from its row under MCP servers." });
-      if (chatgptError) toast.add({ type: "error", title: "The ChatGPT sign-in didn't finish.", description: "Try Continue with ChatGPT again." });
     });
   }, [params]);
   useEffect(() => {

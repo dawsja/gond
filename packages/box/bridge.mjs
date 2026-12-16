@@ -283,7 +283,7 @@ export class BridgedSession {
 
   async stopChild() {
     const child = this.child;
-    if (!child) return;
+    if (!child || child.exitCode !== null || child.signalCode) return;
     try {
       child.stdin.end();
     } catch {

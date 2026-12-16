@@ -4,7 +4,7 @@ import path from "node:path";
 import { env } from "./config.ts";
 import { userTimezone } from "./data/prefs.ts";
 import { getUser, isAdmin } from "./data/users.ts";
-import type { ToolPart } from "./driver.ts";
+import type { PictureEvent, ToolPart } from "./driver.ts";
 import type { StepUpdate } from "./work.ts";
 
 export type BoxConfig = { url: string; token: string; user: string | null };
@@ -194,7 +194,7 @@ export function boxUpdateStatus(config: BoxConfig): Promise<BoxUpdateStatus> {
   return call(config, "GET", "/update", undefined, 10_000);
 }
 
-export type BoxVersions = { node: string | null; bun: string | null; claude: string | null };
+export type BoxVersions = { node: string | null; bun: string | null; claude: string | null; codex?: string | null };
 
 export function boxVersions(config: BoxConfig): Promise<BoxVersions> {
   return call(config, "GET", "/versions", undefined, 30_000);
@@ -317,6 +317,14 @@ export function claudeAuth(config: BoxConfig): Promise<ClaudeAuth> {
   return call(config, "GET", "/claude/auth", undefined, 20_000);
 }
 
+export function signOutCodex(config: BoxConfig): Promise<{ ok: true }> {
+  return call(config, "DELETE", "/codex/auth", undefined, 30_000);
+}
+
+export function codexAuth(config: BoxConfig): Promise<ClaudeCheck & { email?: string | null }> {
+  return call(config, "GET", "/codex/auth", undefined, 25_000);
+}
+
 export function engineModels(config: BoxConfig, engine: Engine): Promise<{ models: ModelChoice[] }> {
   return call(config, "GET", `/engines/${engine}/models`, undefined, 45_000);
 }
@@ -389,6 +397,7 @@ type AgentEvent =
   | { type: "tool_call"; callId: string; name: string; input: Record<string, unknown> }
   | { type: "text_delta"; text: string }
   | { type: "text_end" }
+  | ({ type: "picture" } & PictureEvent)
   /** Tokens per model since the last report, from Claude Code's results. */
   | { type: "usage"; models: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }> }
   /** A Claude plan's windows: the share used, 0 to 1, and when each starts again. */

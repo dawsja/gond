@@ -2,23 +2,21 @@ import type { z } from "zod";
 import { DEFAULT_MODEL, type Bot } from "./bots.ts";
 import type { providerInputSchema } from "./schemas.ts";
 
-export const PROVIDER_KINDS = ["anthropic", "openai", "chatgpt", "grok"] as const;
+export const PROVIDER_KINDS = ["anthropic", "openai", "grok"] as const;
 export type ProviderKind = (typeof PROVIDER_KINDS)[number];
 
 export const KEY_PROVIDER_KINDS = ["anthropic", "openai"] as const satisfies readonly ProviderKind[];
 export type KeyProviderKind = (typeof KEY_PROVIDER_KINDS)[number];
 
-export const PLAN_PROVIDER_KINDS = ["chatgpt", "grok"] as const satisfies readonly ProviderKind[];
+export const PLAN_PROVIDER_KINDS = ["grok"] as const satisfies readonly ProviderKind[];
 export type PlanProviderKind = (typeof PLAN_PROVIDER_KINDS)[number];
 
 export function isPlanProvider(kind: ProviderKind): kind is PlanProviderKind {
   return (PLAN_PROVIDER_KINDS as readonly string[]).includes(kind);
 }
 
-export const CHATGPT_API_URL = "https://api.openai.com/v1";
 // A plan's token answers on the Grok CLI's proxy, not the developer API, which bills a key.
 export const GROK_API_URL = "https://cli-chat-proxy.grok.com/v1";
-export const CHATGPT_USAGE_URL = "https://chatgpt.com/settings/usage";
 
 export const PROVIDER_LABELS: Record<ProviderKind, { name: string; short: string; detail: string; defaultUrl: string; keyHint: string }> = {
   anthropic: {
@@ -35,13 +33,6 @@ export const PROVIDER_LABELS: Record<ProviderKind, { name: string; short: string
     defaultUrl: "https://api.openai.com/v1",
     keyHint: "sk-…",
   },
-  chatgpt: {
-    name: "ChatGPT plan",
-    short: "ChatGPT",
-    detail: "Your ChatGPT Plus or Pro plan, signed in with ChatGPT. No key needed.",
-    defaultUrl: CHATGPT_API_URL,
-    keyHint: "",
-  },
   grok: {
     name: "Grok plan",
     short: "Grok",
@@ -53,7 +44,7 @@ export const PROVIDER_LABELS: Record<ProviderKind, { name: string; short: string
 
 /** Bearer auth and OpenAI's paths; a plan talks the Responses API on them, a key chat completions. */
 export function isOpenAiShaped(kind: ProviderKind): boolean {
-  return kind === "openai" || kind === "chatgpt" || kind === "grok";
+  return kind === "openai" || kind === "grok";
 }
 
 export type ProviderMeta = {
@@ -74,11 +65,6 @@ export function isXaiUrl(url: string): boolean {
   }
 }
 
-/**
- * Where a bot's pictures are made, best first: a Grok plan is already paid for, then the OpenAI-compatible
- * key, on xAI's images (`xai`) when it points at xAI. A ChatGPT plan can't: OpenAI's Sign in with
- * ChatGPT leaves image generation out.
- */
 export const IMAGE_SOURCES = ["grok", "xai", "openai"] as const;
 export type ImageSource = (typeof IMAGE_SOURCES)[number];
 export const IMAGE_MODELS: Record<ImageSource, { model: string; editModel: string; label: string }> = {
@@ -100,10 +86,10 @@ export function isImageAspect(value: unknown): value is ImageAspect {
   return typeof value === "string" && (IMAGE_ASPECTS as readonly string[]).includes(value);
 }
 
-export const CLI_ENGINES = ["claude"] as const;
+export const CLI_ENGINES = ["claude", "codex"] as const;
 export type CliEngine = (typeof CLI_ENGINES)[number];
 
-export const ENGINES = [...CLI_ENGINES, "chatgpt", "grok", "api"] as const;
+export const ENGINES = [...CLI_ENGINES, "grok", "api"] as const;
 export type Engine = (typeof ENGINES)[number];
 
 export function isCliEngine(engine: Engine): engine is CliEngine {
@@ -133,6 +119,18 @@ export type EngineInfo = {
 };
 
 export const ENGINE_LABELS: Record<Engine, EngineInfo> = {
+  codex: {
+    name: "Codex",
+    vendor: "OpenAI",
+    detail: "OpenAI's agent on your ChatGPT plan. It runs on the computer and can generate and edit pictures.",
+    plan: "Your ChatGPT plan",
+    signIn: "codex login --device-auth",
+    signInAt: "OpenAI",
+    provider: "openai",
+    providers: [],
+    defaultModel: "",
+    modelHint: "Any model Codex lists",
+  },
   claude: {
     name: "Claude Code",
     vendor: "Anthropic",
@@ -154,18 +152,6 @@ export const ENGINE_LABELS: Record<Engine, EngineInfo> = {
     signInAt: "accounts.x.ai",
     provider: "grok",
     providers: ["grok"],
-    defaultModel: "",
-    modelHint: "Any model your plan lists",
-  },
-  chatgpt: {
-    name: "ChatGPT",
-    vendor: "OpenAI",
-    detail: "Your ChatGPT plan, signed in with ChatGPT. Gond runs the model itself; your bots still have the computer.",
-    plan: "Your ChatGPT plan",
-    signIn: "",
-    signInAt: "chatgpt.com",
-    provider: "chatgpt",
-    providers: ["chatgpt"],
     defaultModel: "",
     modelHint: "Any model your plan lists",
   },
@@ -217,9 +203,9 @@ export type EngineSettings = { access: EngineAccess; model: string; provider?: P
 export const MODEL_ID_PATTERN = /^(?:[A-Za-z0-9._:/-]{1,120}(?:\[1m\])?)?$/;
 
 export const DEFAULT_ENGINES: Record<Engine, EngineSettings> = {
+  codex: { access: "plan", model: "" },
   claude: { access: "plan", model: DEFAULT_MODEL },
   grok: { access: "api", model: "", provider: "grok" },
-  chatgpt: { access: "api", model: "", provider: "chatgpt" },
   api: { access: "api", model: "", provider: null },
 };
 
@@ -253,6 +239,7 @@ export type EngineSignIn = {
   url: string | null;
 
   needsCode: boolean;
+  deviceCode?: string | null;
 
   error: string | null;
   startedAt: string;

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
-import { AgentSession, sessionArgs, streamText } from "../agents.mjs";
+import { AgentSession, sessionOptions, streamText } from "../agents.mjs";
 
 test("a reply's words come through as the model writes them, and a tool call ends the text before it", () => {
   assert.deepEqual(streamText({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hel" } }), { type: "text_delta", text: "Hel" });
@@ -16,14 +16,14 @@ test("a reply's words come through as the model writes them, and a tool call end
 });
 
 test("the CLI is asked for partial messages, and only the top level's words reach the turn", async () => {
-  const args = sessionArgs({ model: "opus", systemPromptFile: "/tmp/p", mcpConfigFile: "/tmp/m", sessionId: "s", resume: false, allowed: new Set(["--include-partial-messages"]) });
-  assert.ok(args.includes("--include-partial-messages"));
+  assert.equal(sessionOptions({}).includePartialMessages, true);
 
   const session = new AgentSession({ id: "stream-test", cwd: "/tmp", env: {}, socketDir: "/tmp", mcpScript: "/dev/null" });
-  session.child = { exitCode: null, killed: false, stdin: { writable: true, destroyed: false, write: (_line, done) => (done?.(), true) } };
+  session.child = { exitCode: null, killed: false };
+  session.input = { write: () => true };
   const events = [];
   const turn = session.turnWith({ prompt: "hi", timeoutMs: 60_000, onEvent: (event) => events.push(event), systemPrompt: "" });
-  const emit = (event) => session.onLine(JSON.stringify(event));
+  const emit = (event) => session.onMessage(event);
   emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hi " } } });
   emit({ type: "stream_event", parent_tool_use_id: "sub", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "subagent" } } });
   emit({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "there" } } });
@@ -51,32 +51,48 @@ async function launches(file, count) {
   throw new Error(`the CLI wasn't launched ${count} time(s)`);
 }
 
-test("a CLI that refuses an optional flag ends the turn so the route can launch it again without them", async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gond-flags-"));
-  const bin = path.join(dir, "claude");
-  fs.writeFileSync(bin, "#!/bin/sh\necho \"error: unknown option '--include-partial-messages'\" >&2\nexit 1\n", { mode: 0o755 });
-  const session = new AgentSession({ id: "flags-test", cwd: dir, env: {}, socketDir: dir, mcpScript: "/dev/null", bin });
-  cleanUp(t, session, dir);
-  const launch = await session.spawn(["-p", "--include-partial-messages"], { resume: false });
-  assert.equal(launch.failed, false);
-  const done = await session.turnWith({ prompt: "hi", timeoutMs: 10_000, onEvent: () => undefined, systemPrompt: "" }).catch(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    return { flagRejected: session.flagRejected };
+for (const failure of ["result", "exception"]) test(`an SDK ${failure} before init reports a missing conversation so the box can send the full prompt`, async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gond-sdk-"));
+  const session = new AgentSession({
+    id: "resume", cwd: dir, env: {}, socketDir: dir, mcpScript: "/dev/null",
+    query({ prompt, options }) {
+      session.child = { exitCode: null, killed: false };
+      assert.equal(options.resume, "lost");
+      return (async function* () {
+        for await (const message of prompt) {
+          assert.equal(message.message.content, "hi");
+          if (failure === "exception") throw new Error("No conversation found");
+          session.child.exitCode = 1;
+          yield { type: "result", is_error: true, errors: ["No conversation found with session ID: lost"] };
+          return;
+        }
+      })();
+    },
   });
-  if (!done.flagRejected) await new Promise((resolve) => setTimeout(resolve, 200));
-  assert.equal(done.flagRejected || session.flagRejected, true);
-  assert.equal(session.withoutOptional, true);
+  cleanUp(t, session, dir);
+  session.sessionId = "lost";
+  await session.ensure({ model: "opus", tools: [], systemPrompt: "" });
+  const done = await session.turnWith({ prompt: "hi", timeoutMs: 2000, onEvent() {}, systemPrompt: "" });
+  assert.equal(done.resumeFailed, true);
 });
 
 test("on an API key, a refused key ends the turn at once with words instead of minutes of retries", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gond-refused-"));
-  const bin = path.join(dir, "claude");
-  const retry = JSON.stringify({ type: "system", subtype: "api_retry", attempt: 1, max_retries: 10, retry_delay_ms: 1000, error_status: 401, error: "authentication_failed" });
-  fs.writeFileSync(bin, `#!/bin/sh\nread line\necho '${retry}'\nsleep 30\n`, { mode: 0o755 });
-  const session = new AgentSession({ id: "refused-test", cwd: dir, env: {}, socketDir: dir, mcpScript: "/dev/null", bin });
+  const session = new AgentSession({
+    id: "refused-test", cwd: dir, env: {}, socketDir: dir, mcpScript: "/dev/null",
+    query({ prompt }) {
+      session.child = { exitCode: null, killed: false, kill() {} };
+      return (async function* () {
+        for await (const message of prompt) {
+          assert.equal(message.message.content, "hi");
+          yield { type: "system", subtype: "api_retry", error_status: 401 };
+          return;
+        }
+      })();
+    },
+  });
   cleanUp(t, session, dir);
-  session.access = { kind: "api", baseUrl: "http://api:8790/api/llm/anthropic", token: "tok_abcdefghijklmnop" };
-  await session.spawn(["-p"], { resume: false });
+  await session.ensure({ model: "opus", tools: [], systemPrompt: "", access: { kind: "api", baseUrl: "http://api:8790/api/llm/anthropic", token: "tok_abcdefghijklmnop" } });
   const started = Date.now();
   const done = await session.turnWith({ prompt: "hi", timeoutMs: 20_000, onEvent: () => undefined, systemPrompt: "" });
   assert.equal(done.ok, false);
@@ -99,12 +115,12 @@ test("moving between the plan and a key starts a fresh session instead of resumi
   assert.equal(onPlan.resumed, true);
   // The plan's CLI has written how it was launched before the switch stops it; on a slow machine it hadn't yet.
   const [first] = await launches(calls, 1);
-  assert.match(first, /--resume s-from-the-plan/);
+  assert.match(first, /--resume[= ]s-from-the-plan/);
   const onKey = await session.ensure({ ...settings, access: { kind: "api", baseUrl: "http://api:8790/api/llm/anthropic", token: "tok_abcdefghijklmnop", smallModel: "k3.1-pro" } });
   assert.equal(onKey.resumed, false);
   assert.notEqual(session.sessionId, "s-from-the-plan");
   assert.match(session.backend, /^api:/);
   const [, second] = await launches(calls, 2);
-  assert.match(second, /--session-id /);
+  assert.match(second, /--session-id[= ]/);
   assert.doesNotMatch(second, /s-from-the-plan/);
 });

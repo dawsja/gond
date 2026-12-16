@@ -59,6 +59,8 @@ export function clipParts(parts: ToolPart[]): ToolPart[] {
   return parts.map((part) => (part.type === "text" ? { ...part, text: clipToolResult(part.text) } : part));
 }
 
+export type PictureEvent = { id: string; state: "making" | "done" | "failed"; data?: string };
+
 type CliTurn = {
   box: BoxConfig;
   engine: Engine;
@@ -90,6 +92,7 @@ type CliTurn = {
   // The reply's words so far as the model writes them, or null when a tool call ends them.
   onText?: (text: string | null) => void;
   onUsage?: (usage: ModelUsage) => void;
+  onPicture?: (event: PictureEvent) => Promise<void>;
   onLimits?: (limits: Record<string, { used: number; resetsAt: string }>) => void;
 };
 
@@ -185,6 +188,7 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
 
   const context: ToolLabelContext = { home: turn.home ?? null, servers: (turn.mcpServers ?? []).flatMap((server) => (typeof (server as { name?: unknown }).name === "string" ? [{ name: (server as { name: string }).name }] : [])) };
 
+  let pictureError: string | null = null;
   let segment = "";
   const result = await runAgentTurn(
     turn.box,
@@ -210,6 +214,8 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
       onEvent: (event) => {
         if (event.type === "tool_call") {
           inflight.push(handleCall(event.callId, event.name, event.input));
+        } else if (event.type === "picture" && turn.onPicture) {
+          inflight.push(turn.onPicture(event).catch(() => { pictureError = "Couldn't save the picture from Codex."; }));
         } else if (event.type === "text_delta") {
           segment += event.text;
           // A handoff sends a paragraph break, which on its own is nothing to show.
@@ -237,10 +243,10 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
   ).finally(() => Promise.allSettled(inflight));
   if (!result) return { ok: false, text: "", stopReason: "no_result", error: "The box closed the stream without a result", recovered: false };
   return {
-    ok: result.ok,
+    ok: result.ok && !pictureError,
     text: result.text,
     stopReason: result.stopReason,
-    error: result.error ?? null,
+    error: pictureError ?? result.error ?? null,
     recovered: result.recovered,
     launch: result.resumed ? "resumed" : result.launched ? "launched" : "warm",
     sessionId: typeof result.sessionId === "string" ? result.sessionId : null,

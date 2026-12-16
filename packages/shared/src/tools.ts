@@ -92,6 +92,7 @@ export function placeOf(value: unknown, home?: string | null): string | null {
   const skill = /(^|\/)\.skills\/([^/]+)/.exec(path);
   if (skill) return `the ${skill[2]} skill`;
   if (/(^|\/)\.skills$/.test(path)) return "the skills";
+  if (/(^|\/)\.codex(\/|$)/.test(path)) return "Codex settings";
   if (/(^|\/)\.claude(\.json)?(\/|$)/.test(path)) return "Claude Code's settings";
   return short(baseName(path)) ?? short(path);
 }

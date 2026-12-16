@@ -267,9 +267,9 @@ function riskyCommand(command: string, bot: Pick<Bot, "id" | "userId">): boolean
 }
 
 export const ENGINE_FILES_TEXT =
-  "Not run: ~/.claude holds the settings and sign-in of the tool you run in, and it is not yours to read or change. Make bots, skills and routines with Gond's tools (create_bot, update_bot, set_profile, save_skill, create_routine) instead.";
+  "Not run: The sign-ins and settings in ~/.claude and ~/.codex are private. Make bots, skills and routines with Gond's tools (create_bot, update_bot, set_profile, save_skill, create_routine) instead.";
 
-const ENGINE_DIR = String.raw`(?:~|\$HOME|\$\{HOME\}|/home/[^/\s"']+|/root)/\.claude(?:\.json)?`;
+const ENGINE_DIR = String.raw`(?:~|\$HOME|\$\{HOME\}|/home/[^/\s"']+|/root)/(?:\.claude(?:\.json)?|\.codex)`;
 const ENGINE_PATH = new RegExp(`^${ENGINE_DIR}(?:/|$)`);
 const ENGINE_IN_COMMAND = new RegExp(`(?:^|[\\s"'=:(<>])${ENGINE_DIR}(?=$|[/\\s"';|&)<>])`);
 
@@ -282,11 +282,11 @@ function reachesEngine(given: string, bot?: Pick<Bot, "id">): boolean {
   // A CLI session runs in the bot's own folder, so a relative path starts there.
   if (bot) return ENGINE_PATH.test(posix.normalize(`~/${botHome(bot.id)}/${path}`));
   const clean = posix.normalize(path);
-  return clean.split("/").includes("..") && /(?:^|\/)\.claude(?:\.json)?(?:\/|$)/.test(clean);
+  return clean.split("/").includes("..") && /(?:^|\/)(?:\.claude(?:\.json)?|\.codex)(?:\/|$)/.test(clean);
 }
 
 export function touchesEngine(tool: string, input: Record<string, unknown>, bot?: Pick<Bot, "id">): boolean {
-  if (tool === "Bash") return typeof input.command === "string" && ENGINE_IN_COMMAND.test(input.command);
+  if (tool === "Bash") return typeof input.command === "string" && (ENGINE_IN_COMMAND.test(input.command) || /\$\{?(?:CODEX_HOME|CLAUDE_CONFIG_DIR)\b/.test(input.command));
   if (!FILE_TOOLS.has(tool) && !FILE_READS.has(tool)) return false;
   const keys = tool === "Glob" ? [...PATH_KEYS, "pattern"] : PATH_KEYS;
   return keys.some((key) => typeof input[key] === "string" && reachesEngine(input[key] as string, bot));

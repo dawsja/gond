@@ -26,13 +26,6 @@ function toAi(row: Row | null): AiSettings {
   const engines = readEngines(row.engines, null);
   let engine = isEngine(row.engine) ? row.engine : DEFAULT_AI.engine;
   let enabled = readEnabled(row.enabled, engine);
-  // A ChatGPT plan was first run as the api engine on the chatgpt provider; it is an engine of its own now.
-  if (engines.api.provider === "chatgpt") {
-    engines.chatgpt = { ...engines.chatgpt, model: engines.chatgpt.model || engines.api.model };
-    engines.api = { ...DEFAULT_ENGINES.api };
-    if (engine === "api") engine = "chatgpt";
-    enabled = readEnabled(JSON.stringify(enabled.map((name) => (name === "api" ? "chatgpt" : name))), engine);
-  }
   // Grok was its CLI on the computer, or an xAI key; it is the plan signed in to here now, and a key is the api engine's.
   if (engines.grok.provider !== "grok" || engines.grok.access !== "api") {
     const key = engines.grok.access === "api" ? engines.grok.provider : null;

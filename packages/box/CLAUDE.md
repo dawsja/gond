@@ -18,8 +18,8 @@ commit, things that stay true) hold here too.
   Unix permissions in one container: real, not a hard boundary. Without
   root (a dev checkout) every account shares the process's user.
 - Everything a bot runs is as its owner with `agentEnv(account)`;
-  credentials are stripped first. Each person's `.claude` is never
-  readable through the files API and survives Reset.
+  credentials are stripped first. Each person's `.claude` and `.codex` are never
+  readable through the files API and survive Reset.
 - In every home: `~/.team` (the person's `.team/<user id>`, its
   `MEMORY.md` loaded into their bots' turns), `~/.skills` (a link to
   `/srv/gond/skills/<linux name>`, root's, group-readable, written by the
@@ -49,11 +49,12 @@ commit, things that stay true) hold here too.
   deadline, one lookup in flight; shared files stream from their checked
   descriptor; a skill folder's writes run one change at a time; `/stats`
   reads `/proc` asynchronously.
-- **Sessions** (`agents.mjs`): `AgentSession.spawn` resolves as soon as
-  Claude Code runs and the prompt goes to stdin at once. A CLI too old
-  for an optional flag (`OPTIONAL_FLAGS`, `FLAG_FLOORS`) exits before
-  init, the turn ends `flagRejected` and is relaunched without them, as
-  after a failed resume. Usage per result
+- **Sessions** (`agents.mjs`, `codex.mjs`): the Claude Agent SDK runs
+  a streaming query per agent. Its spawn callback drops to the owner.
+  Codex speaks app-server over stdio per agent, with a persistent thread.
+  Both use the Gond MCP bridge, the bot's working directory and the
+  person's account. Codex handles ChatGPT device sign-in and credentials
+  itself. The API receives only the link, code and status. Usage per result
   (`model_usage_since_last_result`, or the change in `modelUsage` on an
   older CLI) is a `usage` event; `rate_limit_event` is a `limits` event
   (`usageSince`, `planLimits`, `countUsage`). A changed system prompt
@@ -64,8 +65,7 @@ commit, things that stay true) hold here too.
   what only one engine would see. Notes kept there before are moved into
   the bot's MEMORY.md once (`foldClaudeMemory`, `fold-memory`).
 - **Models** (`models.mjs`): the list is the CLI's own, asked as the
-  person (`claudeModelInfo`: the `models` of its answer to an `initialize`
-  control request, no model called, the person's hooks off with
+  person (`claudeModelInfo`: the SDK’s `supportedModels()`, no model called, the person's hooks off with
   `disableAllHooks` since the handshake starts a session, the process
   stopped once it answers or at its timeout). `modelsFromInfo` keeps its
   order and leaves out only broken or repeated rows, the `default` pointer
@@ -78,7 +78,7 @@ commit, things that stay true) hold here too.
   aliases (a test fails on a digit), so the list is never empty, a
   retired model is gone within a day at worst, and nothing in it is
   edited by hand. A sign-in, an update or a reset forgets the lists.
-- **Sign-in** (`sign-in.mjs`): the CLI's own login in a pty as the
+- **Claude sign-in** (`sign-in.mjs`): the CLI's own login in a pty as the
   person (wide so links don't wrap, `CI` dropped), the link parsed out,
   the code written back, the result confirmed by the CLI. Only the link,
   the code and a short error leave; never the transcript. Pure and tested

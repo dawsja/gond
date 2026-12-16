@@ -35,7 +35,7 @@ export function parseRoute(text: string, members: Bot[]): Bot[] | null {
 }
 
 function routerModel(run: EngineRun): string {
-  if (run.native) return run.model;
+  if (run.native || run.engine === "codex") return run.model;
   return run.access.kind === "plan" ? "haiku" : run.access.smallModel || run.model;
 }
 

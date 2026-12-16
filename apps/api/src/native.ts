@@ -1,4 +1,4 @@
-import { CHATGPT_USAGE_URL, PROVIDER_LABELS, isOpenAiShaped, isPlanProvider, toolLabel, toolLine, type ProviderKind } from "@gond/shared";
+import { isOpenAiShaped, isPlanProvider, toolLabel, toolLine, type ProviderKind } from "@gond/shared";
 import type { ModelUsage, StepUsage } from "./data/usage.ts";
 import { clipParts, clipToolResult, isToolParts, resultAsText, type DriverTool, type ToolPart } from "./driver.ts";
 import { sseStream } from "./sse.ts";
@@ -49,8 +49,6 @@ type NativeTurn = {
   onStep?: (step: StepUpdate) => void;
 
   steers?: SteerQueue;
-  // Keeps one conversation's requests on the same cache, where the API takes a key (a ChatGPT plan).
-  cacheKey?: string;
   // The reply's words so far as the model writes them, or null when a tool call ends them.
   onText?: TextSink;
   onUsage?: (usage: ModelUsage) => void;
@@ -182,13 +180,9 @@ export function toolList(access: NativeAccess, tools: Record<string, DriverTool>
     if (isPlanProvider(access.kind)) return { type: "function", name, description: tool.description, parameters, strict: false };
     return isOpenAiShaped(access.kind) ? { type: "function", function: { name, description: tool.description, parameters } } : { name, description: tool.description, input_schema: parameters };
   });
-  // A ChatGPT plan takes function tools only inside a namespace.
-  if (access.kind === "chatgpt") return list.length ? [{ type: "namespace", name: TOOL_NAMESPACE, description: "Gond's tools for this bot.", tools: list }] : [];
   const search = serverSearch(access, model);
   return search ? [...list, search] : list;
 }
-
-const TOOL_NAMESPACE = "gond";
 
 function betaHeaders(access: NativeAccess, tools: Record<string, DriverTool>): Record<string, string> {
   return anthropicNative(access) && Object.values(tools).some((tool) => tool.native?.anthropic) ? { "anthropic-beta": COMPUTER_USE_BETA } : {};
@@ -205,15 +199,6 @@ export function providerError(status: number, body: unknown): string {
   return `The API answered ${status}${detail ? `: ${detail}` : "."}`;
 }
 
-const PLAN_ERRORS: Record<string, string> = {
-  subscription_sharing_usage_limit_exceeded: `Usage limit reached on your ChatGPT plan. Manage usage at ${CHATGPT_USAGE_URL}.`,
-  subscription_sharing_user_not_eligible: "This ChatGPT account's plan can't be used in other apps.",
-  subscription_sharing_invalid_user: "Your ChatGPT sign-in ended. Sign in again in Settings → AI.",
-  chatpass_v2_scope_not_authorized: "ChatGPT didn't let Gond use your plan. Sign in again in Settings → AI and allow it.",
-  subscription_sharing_usage_unavailable: "ChatGPT couldn't check your plan's usage just now. Try again in a moment.",
-  subscription_sharing_user_unavailable: "ChatGPT couldn't check your plan just now. Try again in a moment.",
-};
-
 export function grokError(status: number, body: unknown): string {
   const data = (body ?? {}) as { code?: unknown; error?: unknown; message?: unknown };
   const nested = data.error && typeof data.error === "object" ? (data.error as { code?: unknown; message?: unknown }) : null;
@@ -225,20 +210,6 @@ export function grokError(status: number, body: unknown): string {
   if (status === 401) return "Your Grok sign-in ended. Sign in again in Settings → AI.";
   if (status === 403) return /subscription/i.test(detail) ? "This Grok account's plan can't be used here. It needs SuperGrok or X Premium+." : `Grok refused the request${detail ? `: ${detail}` : "."}`;
   if (!status) return detail ? `Grok stopped: ${detail}` : "Grok stopped without saying why.";
-  return providerError(status, body);
-}
-
-export function planError(status: number, body: unknown): string {
-  const error = (body as { error?: unknown; response?: { error?: unknown } })?.error ?? (body as { response?: { error?: unknown } })?.response?.error;
-  const code = (error as { code?: unknown })?.code ?? (body as { code?: unknown })?.code;
-  if (typeof code === "string" && PLAN_ERRORS[code]) return PLAN_ERRORS[code];
-  const message = (error as { message?: unknown })?.message ?? (body as { detail?: unknown; message?: unknown })?.detail ?? (body as { message?: unknown })?.message;
-  const detail = typeof message === "string" && message.trim() ? message.trim() : "";
-  if (code === "subscription_sharing_unsupported_capability") return `Your ChatGPT plan can't do that here${detail ? `: ${detail}` : "."}`;
-  if (status === 401) return "Your ChatGPT sign-in ended. Sign in again in Settings → AI.";
-  if (status === 403) return `ChatGPT refused the request${detail ? `: ${detail}` : "."}`;
-  if (status === 429) return `Usage limit reached on your ChatGPT plan. Manage usage at ${CHATGPT_USAGE_URL}.`;
-  if (!status) return detail ? `ChatGPT stopped: ${detail}` : "ChatGPT stopped without saying why.";
   return providerError(status, body);
 }
 
@@ -373,8 +344,8 @@ export function responsesText(onText?: TextSink) {
 type ResponseItem = { type?: string; id?: string; role?: string; content?: unknown; call_id?: string; name?: string; arguments?: string; namespace?: string; encrypted_content?: unknown };
 
 /** One Responses API stream into a step. Items go back without their ids, since nothing is stored to point at. */
-export function readResponses(events: unknown[], kind: ProviderKind = "chatgpt"): Step {
-  const failed = (body: unknown) => (kind === "grok" ? grokError(0, body) : planError(0, body));
+export function readResponses(events: unknown[]): Step {
+  const failed = (body: unknown) => grokError(0, (body as { response?: unknown })?.response ?? body);
   let output: ResponseItem[] | null = null;
   const done: ResponseItem[] = [];
   let stopReason: string | null = null;
@@ -389,7 +360,7 @@ export function readResponses(events: unknown[], kind: ProviderKind = "chatgpt")
       stopReason = event.type === "response.completed" ? "completed" : reason === "max_output_tokens" ? "max_tokens" : typeof reason === "string" ? reason : "incomplete";
     }
   }
-  if (!stopReason) throw new Error(`${isPlanProvider(kind) ? PROVIDER_LABELS[kind].short : "The model"}'s answer broke off before it finished.`);
+  if (!stopReason) throw new Error("Grok's answer broke off before it finished.");
   // Nothing is stored, so a model that thinks gets its reasoning back only as the encrypted copy it handed over.
   const items = (output ?? done).filter((item) => item.type === "message" || item.type === "function_call" || (item.type === "reasoning" && typeof item.encrypted_content === "string"));
   const text = items
@@ -407,7 +378,7 @@ export function readResponses(events: unknown[], kind: ProviderKind = "chatgpt")
       } catch {
         /* a model that writes broken JSON gets the tool's own complaint back */
       }
-      const name = item.name!.startsWith(`${TOOL_NAMESPACE}.`) ? item.name!.slice(TOOL_NAMESPACE.length + 1) : item.name!;
+      const name = item.name!;
       return { id: String(item.call_id ?? ""), name, input };
     });
   const raw = items.map(({ id: _id, ...item }) => item);
@@ -416,12 +387,11 @@ export function readResponses(events: unknown[], kind: ProviderKind = "chatgpt")
 
 async function sendResponses(turn: NativeTurn, input: unknown[], onText?: TextSink): Promise<Step> {
   const { baseUrl, token } = turn.access;
-  const grok = turn.access.kind === "grok";
   const tools = toolList(turn.access, turn.tools, turn.model);
   const res = await fetch(upstreamUrl(baseUrl, "responses", ""), {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream", authorization: `Bearer ${token}` },
-    body: JSON.stringify({ model: turn.model, instructions: turn.instructions, input, ...(tools.length ? { tools } : {}), store: false, stream: true, ...(grok ? { include: ["reasoning.encrypted_content"] } : {}), ...(turn.access.kind === "chatgpt" && turn.cacheKey ? { prompt_cache_key: turn.cacheKey } : {}) }),
+    body: JSON.stringify({ model: turn.model, instructions: turn.instructions, input, ...(tools.length ? { tools } : {}), store: false, stream: true, include: ["reasoning.encrypted_content"] }),
     redirect: "manual",
     signal: turn.signal,
   });
@@ -432,7 +402,7 @@ async function sendResponses(turn: NativeTurn, input: unknown[], onText?: TextSi
       payload = JSON.parse(raw);
     } catch {
     }
-    throw new Error(grok ? grokError(res.status, payload) : planError(res.status, payload));
+    throw new Error(grokError(res.status, payload));
   }
   const events: unknown[] = [];
   const words = responsesText(onText);
@@ -440,7 +410,7 @@ async function sendResponses(turn: NativeTurn, input: unknown[], onText?: TextSi
     events.push(event);
     words(event);
   }
-  return readResponses(events, turn.access.kind);
+  return readResponses(events);
 }
 
 /**

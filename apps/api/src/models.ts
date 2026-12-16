@@ -1,6 +1,5 @@
 import { ENGINE_LABELS, PROVIDER_LABELS, isCliEngine, isOpenAiShaped, isPlanProvider, type AiSettings, type Engine, type ModelChoice, type ModelCurrent, type ModelGroup, type ProviderKind } from "@gond/shared";
 import { boxConfig, engineModels } from "./box.ts";
-import { chatGptAccessToken } from "./chatgpt.ts";
 import { getAi } from "./data/ai.ts";
 import { getProvider, providerBaseUrl, providerKey } from "./data/providers.ts";
 import { currentModel } from "./engines.ts";
@@ -8,7 +7,6 @@ import { grokAccessToken } from "./grok.ts";
 import { ANTHROPIC_VERSION, authHeaders, upstreamUrl } from "./providers.ts";
 
 export async function keyFor(userId: string, kind: ProviderKind): Promise<string | null> {
-  if (kind === "chatgpt") return chatGptAccessToken(userId);
   if (kind === "grok") return grokAccessToken(userId);
   return providerKey(userId, kind);
 }
@@ -25,7 +23,6 @@ export function readModels(payload: unknown, ranked = false): ModelChoice[] {
   const rows = (payload as { data?: unknown; models?: unknown })?.data ?? (payload as { models?: unknown })?.models;
   if (!Array.isArray(rows)) return [];
   const out: ModelChoice[] = [];
-  // A ChatGPT plan lists `slug`s, best first, with the ones to offer marked `visibility: "list"`.
   for (const row of rows) {
     const entry = row as { id?: unknown; slug?: unknown; display_name?: unknown; visibility?: unknown };
     if (typeof entry?.slug === "string") {

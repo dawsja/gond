@@ -1237,6 +1237,7 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
   ALTER TABLE gond_approvals ADD COLUMN check_reason TEXT;
   `,
   `ALTER TABLE gond_security_settings ADD COLUMN hide_hidden_email_text INTEGER NOT NULL DEFAULT 1;`,
+  useCodex,
 ];
 
 /**
@@ -1426,6 +1427,36 @@ function foldXaiKeys(db: Database) {
     }
     db.query("UPDATE gond_user_ai SET engines = ? WHERE user_id = ?").run(JSON.stringify(engines), row.user_id);
   }
+}
+
+function useCodex(db: Database) {
+  const rows = db.query("SELECT user_id, engine, enabled, engines FROM gond_user_ai").all() as { user_id: string; engine: string; enabled: string | null; engines: string }[];
+  for (const row of rows) {
+    let engines: Record<string, { provider?: string; model?: string }> = {};
+    let enabled: string[] = [];
+    try {
+      const settings = JSON.parse(row.engines);
+      if (settings && typeof settings === "object" && !Array.isArray(settings)) engines = settings;
+      const list = JSON.parse(row.enabled ?? "[]");
+      if (Array.isArray(list)) enabled = list;
+    } catch {
+    }
+    const legacy = engines.api?.provider === "chatgpt";
+    const rename = (engine: string) => engine === "chatgpt" || (legacy && engine === "api") ? "codex" : engine;
+    if (!legacy && !engines.chatgpt && row.engine !== "chatgpt" && !enabled.includes("chatgpt")) continue;
+    const model = engines.chatgpt?.model || (legacy ? engines.api?.model : "") || engines.codex?.model || "";
+    const next = { ...engines, codex: { access: "plan", model } } as Record<string, unknown>;
+    delete next.chatgpt;
+    if (legacy) delete next.api;
+    db.query("UPDATE gond_user_ai SET engine = ?, enabled = ?, engines = ? WHERE user_id = ?")
+      .run(rename(row.engine), JSON.stringify([...new Set(enabled.map(rename))]), JSON.stringify(next), row.user_id);
+  }
+  db.exec(`
+    UPDATE gond_bots SET model_for = 'codex:plan' WHERE model_for IN ('chatgpt', 'api:chatgpt');
+    UPDATE gond_usage SET source = 'codex' WHERE source = 'chatgpt';
+    DELETE FROM gond_providers WHERE kind = 'chatgpt';
+    ALTER TABLE gond_user_prefs DROP COLUMN chatgpt_client;
+  `);
 }
 
 function hasTable(db: Database, name: string) {

@@ -46,7 +46,6 @@ export function engineRun(ai: AiSettings, userId: string, bot?: Pick<Bot, "model
     const kind = apiKindOf(ai, userId);
     const token = providerProxyToken(userId, kind);
     if (!getProvider(userId, kind) || !token) {
-      if (kind === "chatgpt") throw new EngineSetupError("Your bots are set to run on your ChatGPT plan, but you haven't signed in. Use Continue with ChatGPT under Settings → AI.");
       if (kind === "grok") throw new EngineSetupError("Your bots are set to run on your Grok plan, but you haven't signed in. Use Sign in with Grok under Settings → AI.");
       throw new EngineSetupError("Your bots are set to run on an API key, but none is saved. Add one under Settings → AI: pick An API key, then add the key.");
     }

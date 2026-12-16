@@ -33,7 +33,7 @@ export type DirectLlmResult =
 
 type ResolvedTarget =
   | { ok: true; via: "http"; kind: ProviderKind; baseUrl: string; key: string; model: string }
-  | { ok: true; via: "claude_plan"; model: string }
+  | { ok: true; via: "claude_plan" | "codex_plan"; model: string }
   | { ok: false; code: "no_ai" | "unsupported" };
 
 const DEFAULT_MAX_TOKENS = 1024;
@@ -52,7 +52,8 @@ async function resolveTarget(userId: string): Promise<ResolvedTarget> {
 
   let kind: ProviderKind;
   if (isCliEngine(ai.engine)) {
-    if (ai.engine !== "claude" || config.access !== "api") {
+    if (ai.engine === "codex") return boxConfig(userId) ? { ok: true, via: "codex_plan", model: config.model } : { ok: false, code: "unsupported" };
+    if (config.access !== "api") {
       return boxConfig(userId) ? { ok: true, via: "claude_plan", model: "haiku" } : { ok: false, code: "unsupported" };
     }
     kind = "anthropic";
@@ -117,7 +118,7 @@ export async function callDirectLlm(req: DirectLlmRequest): Promise<DirectLlmRes
   }, timeoutMs);
 
   try {
-    if (target.via === "claude_plan") {
+    if (target.via !== "http") {
       const box = boxConfig(req.userId);
       if (!box) return { ok: false, code: "unsupported" };
       const agentId = `sec-${req.purpose}-${crypto.randomUUID().slice(0, 12)}`;
@@ -126,7 +127,7 @@ export async function callDirectLlm(req: DirectLlmRequest): Promise<DirectLlmRes
           box,
           agentId,
           botId: req.botId ?? "security-checker",
-          engine: "claude",
+          engine: target.via === "codex_plan" ? "codex" : "claude",
           access: { kind: "plan" },
           modelId: target.model,
           maxTurns: 1,
@@ -136,7 +137,7 @@ export async function callDirectLlm(req: DirectLlmRequest): Promise<DirectLlmRes
           tools: {},
           timeoutMs,
           signal: controller.signal,
-          onUsage: (usage) => recordDirectUsage(req, "claude", usage.model || target.model, usage),
+          onUsage: (usage) => recordDirectUsage(req, target.via === "codex_plan" ? "codex" : "claude", usage.model || target.model, usage),
         });
         if (!result.ok) return { ok: false, code: result.signedOut ? "no_ai" : "network_error" };
         return { ok: true, text: result.text, model: target.model };
@@ -155,7 +156,7 @@ export async function callDirectLlm(req: DirectLlmRequest): Promise<DirectLlmRes
         input: [{ role: "user", content: req.prompt }],
         store: false,
         stream: true,
-        ...(kind === "grok" ? { include: ["reasoning.encrypted_content"] } : {}),
+        include: ["reasoning.encrypted_content"],
       };
       const res = await fetch(url, {
         method: "POST",
@@ -175,7 +176,7 @@ export async function callDirectLlm(req: DirectLlmRequest): Promise<DirectLlmRes
       if (!res.body) return { ok: false, code: "network_error" };
       const events: unknown[] = [];
       for await (const event of sseStream(res.body)) events.push(event);
-      const step = readResponses(events, kind);
+      const step = readResponses(events);
       recordDirectUsage(req, kind, model, step.usage);
       return { ok: true, text: step.text, model };
     }

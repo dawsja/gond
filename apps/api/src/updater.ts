@@ -8,7 +8,7 @@ import { syncSkills } from "./skills.ts";
 import { memoriesOnComputer } from "./data/memories.ts";
 import { forgetAgentSessions } from "./data/sessions.ts";
 import { moveWaitingMemory } from "./memory-moves.ts";
-import { forgetClaudeCheck } from "./status.ts";
+import { forgetEngineChecks } from "./status.ts";
 
 const holder = globalThis as typeof globalThis & { __gondBoxUpdate?: BoxUpdate };
 
@@ -137,13 +137,13 @@ async function run(options: { pull: boolean }): Promise<void> {
       }
     }
 
-    phase("patching", "Patching the box in place: Debian, Bun, Claude Code…");
+    phase("patching", "Patching Debian and Bun…");
     const patched = await patchInPlace(box);
     set({ patched });
 
     phase("resuming", "Bringing the computer back…");
     await waitForBox(box, 60_000);
-    forgetClaudeCheck();
+    forgetEngineChecks();
     set({ phase: "done", finishedAt: new Date().toISOString() });
     log(pulled ? "Updated to the newest image and patched. The bots are back." : patched ? "Patched. The bots are back." : "Finished with warnings; the bots are back.");
     for (const threadId of stopped) postMessage({ threadId, author: "system", kind: "event", body: "The computer is back.", answered: true });
@@ -190,7 +190,7 @@ async function runReset(): Promise<void> {
       const left = memoriesOnComputer().length;
       if (left) throw new Error(`The memory of ${left === 1 ? "a bot or team" : `${left} bots or teams`} couldn't be moved off the computer, so nothing was wiped. Try again in a minute.`);
     }
-    phase("resetting", "Wiping the computer (only the Claude Code sign-ins stay)…");
+    phase("resetting", "Wiping the computer (Claude Code and Codex sign-ins stay)…");
     const result = await resetBox(box);
     forgetAgentSessions();
 
@@ -209,7 +209,7 @@ async function runReset(): Promise<void> {
     }
     phase("resuming", "Bringing the computer back…");
     await waitForBox(box, 60_000);
-    forgetClaudeCheck();
+    forgetEngineChecks();
 
     forgetSouls();
     log("Writing the skills library back…");
