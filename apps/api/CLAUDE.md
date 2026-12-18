@@ -117,6 +117,8 @@ commit, things that stay true) hold here too.
 
 ## Turns
 
+- Weather (`get_weather` in `src/tools.ts`, `src/weather.ts`) joins the final
+  reply as a snapshot on `gond_messages`. A quiet routine posts nothing.
 - Long work is started by the dispatcher (`src/dispatcher.ts`) and
   awaited in the responder (`src/responder.ts`); a tick stays quick. The
   tick is every 2 s, but a new message or a bot coming free wakes it

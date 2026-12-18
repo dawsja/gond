@@ -1,4 +1,5 @@
 import { artifactTools } from "./artifact-tools.ts";
+import { getWeather, weatherReport } from "./weather.ts";
 import { BOT_LIMITS, CHECK_IN_HOURS, isCheckInHours, type CheckIns, isNoteKind, NOTE_KINDS, type NoteKind, AVATAR_MAX_BYTES, CARD_FIELDS, cardLabel, IMAGE_ASPECTS, IMAGE_MODELS, MAX_IMAGE_REFERENCES, isImageAspect, ROOM_MAX_BOTS, draftIdOf, emailDraftOf, emailName, sendDraftAction, QUIET_REPLY, REACTIONS, isReaction, BOT_COLORS, BOT_EXPRESSIONS, BOT_SHAPES, LOGIN_FIELD_KINDS, MAX_SENT_FILE_BYTES, SKILL_LIMITS, botInputSchema, botModelFor, composioCard, handleOf, joinCommandLine, mentionsIn, mediaTypeFor, mcpServerInputSchema, hasKeyHeader, pickBotName, plainMarkdown, skillFilePath, type Bot, type BotExpression, type BotShape, type McpServer, type McpServerInput, type Message, type RoutineTrigger, type SkillInput, type Thread } from "@gond/shared";
 import { getAi } from "./data/ai.ts";
 import { protectEmailResult } from "./mail-check.ts";
@@ -19,7 +20,7 @@ import { createDelegation, finishDelegation, getDelegation, handoffWorkedOn, lis
 import { cancelFollowUp, createFollowUp, listFollowUps } from "./data/follow-ups.ts";
 import { createMcpServer, getMcpServer, listMcpServers, markMcpRefreshed, updateMcpServer } from "./data/mcp.ts";
 import { allSecretValues, containsSecret, deleteSecret, hasSecret, hideSecrets, listSecrets, readLogin, secretHider } from "./data/secrets.ts";
-import { userTimezone } from "./data/prefs.ts";
+import { userTimezone, userWeatherUnit } from "./data/prefs.ts";
 import { checkInsText, gmailConnected } from "./check-ins.ts";
 import { setCheckIns } from "./data/check-ins.ts";
 import { listConnections } from "./data/settings.ts";
@@ -96,6 +97,7 @@ function onComputer(note: string): { note: string; computer: true } {
 }
 
 const NOTES: (string | { note: string; computer: true })[] = [
+  "For current weather or a forecast, including morning briefings and routines, call get_weather. Use a city the person gave you in the request, conversation or memory. Ask if missing or ambiguous, never guess from a time zone or IP. When scheduling, include the city and region so each run calls get_weather afresh. Omit the unit in calls and schedules unless the person explicitly requests one for that forecast or routine. The tool applies their current settings. The forecast card accompanies your final reply automatically. Give a short useful takeaway without repeating the chart. If the lookup fails, say so and never invent a forecast.",
   "set_profile changes your own name, job title, how you work (your SOUL), mascot colour, expression or shape, or your picture. When the person tells you who you are or what you do from now on, update your instructions (the description field; the app calls it Instructions) so your SOUL.md carries it. Use it too when the person gives you a lasting new job. Which bot is their primary one is set in the app, not here.",
   `Your memory lives in Gond, not on the computer, and only these change it, never file tools or the shell. memory_update replaces MEMORY.md, the notes that load into every turn, up to ${kb(MAX_MEMORY_BYTES)} (its heading says how full it is): keep it to stable preferences, how the person works and what you learned, with a pointer line to each topic. Detail goes in topics: memory_read lists them or reads one, and memory_write writes one whole (read it first; empty removes it).`,
   onComputer("send_file hands the person a file from the computer as a download in this conversation (a document, an HTML page, an image, a spreadsheet, up to 100 MB). When the person asks for a file, or a teammate made one for them, send it; don't only say where it is on the computer. To show them the screen (a cart before they buy, a confirmation, or whenever they ask to see it), call send_screenshot; never save a screenshot to a file."),
@@ -165,6 +167,7 @@ type Context = {
 
   memoryRead?: MemoryRead;
   artifactPosted?: () => void;
+  weatherReady?: (forecast: NonNullable<Message["weather"]>) => void;
 };
 
 export type MemoryRead = { own: LoadedMemory; team: LoadedMemory; topics?: Map<string, string | null> };
@@ -583,6 +586,23 @@ export function baseTools(context: Context): Record<string, DriverTool> {
 
   return withoutComputer(box, validateCoordination({
     ...artifactTools(context),
+    get_weather: {
+      description: "Get current weather and six days of hourly forecasts from Open-Meteo. The last successful lookup appears as a card with your final answer to the person.",
+      inputSchema: schema({
+        location: { type: "string", description: "City with state or country, e.g. Austin, Texas or Porto, Portugal. Never a street address.", maxLength: 120 },
+        unit: { type: "string", enum: ["C", "F"], description: "Only if explicitly requested for this forecast. Omit to use the person's saved units." },
+      }, ["location"]),
+      execute: async ({ location, unit }) => {
+        if (typeof location !== "string" || location.trim().length < 2 || location.length > 120 || hideSecrets(location) !== location) return "Give just the town and state or country.";
+        if (unit !== undefined && unit !== "C" && unit !== "F") return "Choose C or F, or omit the unit.";
+        const weather = await getWeather(location.trim(), unit ?? userWeatherUnit(thread.userId), context.signal);
+        if (typeof weather === "string") return weather;
+        if (unit) weather.fixedUnit = true;
+        weather.place = hideSecrets(weather.place);
+        context.weatherReady?.(weather);
+        return weatherReport(weather);
+      },
+    },
     ...(box ? shoppingTools(bot, thread) : {}),
     ...detailsTools({ bot, thread, signal: context.signal, computer: Boolean(box) }),
     set_profile: {

@@ -4,6 +4,78 @@
 
 @custom-variant dark (&:is(.dark *));
 
+.forecast {
+  --sky: #fff;
+  --shade: #14284e;
+  --sun: #ffe04e;
+  --rain: #a9e4ff;
+  --control: var(--sky);
+  --control-foreground: var(--shade);
+  --primary-edge: transparent;
+  --primary: rgb(255 255 255 / 15%);
+  --primary-hover: var(--primary);
+  --muted: var(--primary);
+  --primary-edge-focus: rgb(255 255 255 / 45%);
+  --foreground: var(--sky);
+  --ring: var(--sky);
+  --card-spacing: clamp(0.75rem, 3.5cqi, 1.25rem);
+  color: var(--sky);
+  border-radius: 1.5rem;
+  background:
+    linear-gradient(var(--dusk, transparent), var(--dusk, transparent)),
+    radial-gradient(ellipse 46% 55% at 10% 12%, rgb(35 52 94 / 33%), transparent),
+    radial-gradient(ellipse 37% 40% at 93% 9%, rgb(35 52 94 / 35%), transparent),
+    linear-gradient(175deg, rgb(186 198 239 / 17%), rgb(174 210 250 / 8%) 31%, rgb(89 109 154 / 30%) 48%, rgb(160 143 183 / 18%) 65%, rgb(52 65 112 / 59%)),
+    var(--shade) var(--scene, url("/forecast-sky.webp")) var(--focal-point, 50%) center / cover;
+  text-shadow: 0 1px 3px rgb(27 44 88 / 50%);
+}
+
+.forecast-temperature {
+  font-family: system-ui, sans-serif;
+  text-shadow: 0 2px 8px rgb(34 49 94 / 24%);
+}
+
+.forecast[data-sky="clear"] { --scene: url("/forecast-clear.webp"); }
+.forecast[data-sky="clouds"] { --focal-point: 70%; }
+.forecast[data-sky="twilight"] { --scene: url("/forecast-twilight.webp"); }
+.forecast[data-sky="night"] {
+  --scene: url("/forecast-night.webp");
+  --focal-point: 80%;
+}
+.forecast[data-sky="storm"] { --scene: url("/forecast-storm.webp"); }
+.forecast[data-sky="overcast"] {
+  --scene: url("/forecast-overcast.webp");
+  --dusk: rgb(34 49 80 / 14%);
+}
+.forecast[data-night]:is([data-sky="storm"], [data-sky="overcast"]) {
+  --dusk: rgb(6 18 44 / 59%);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .forecast-fall path {
+    animation: forecast-fall linear infinite paused;
+  }
+  .forecast-fall[data-visible]:not([data-paused]) path {
+    animation-play-state: running;
+  }
+}
+@keyframes forecast-fall {
+  to { transform: translateY(100%); }
+}
+
+.forecast [data-variant="forecast"] {
+  text-shadow: 0 1px 3px rgb(18 38 81 / 55%), 0 0 8px rgb(21 41 86 / 30%);
+}
+
+.forecast [data-variant="pill"] {
+  border-radius: 999px;
+  font-size: 0.75rem;
+}
+
+.forecast [aria-pressed="true"][data-variant="pill"] {
+  text-shadow: none;
+}
+
 /*
  * The phone layout applies under md, and always inside the Android and
  * iPhone apps (the theme init script marks <html data-shell="phone"> before

@@ -18,6 +18,7 @@ type ThreadRow = {
 };
 
 type MessageRow = {
+  weather: string | null;
   commerce_id: string | null;
   id: string;
   thread_id: string;
@@ -62,6 +63,7 @@ type QuotedRow = Pick<MessageRow, "id" | "author" | "body" | "attachments">;
 
 function messageFrom(row: MessageRow, reactions: Reaction[], quote: Quote | null): Message {
   return {
+    ...(row.weather ? { weather: JSON.parse(row.weather) } : {}),
     commerceId: row.commerce_id ?? null,
     id: row.id,
     threadId: row.thread_id,
@@ -328,6 +330,7 @@ export function markThreadRead(id: string) {
 }
 
 type NewMessage = {
+  weather?: Message["weather"];
   commerceId?: string;
   threadId: string;
   author: MessageAuthor;
@@ -358,9 +361,9 @@ export function insertMessage(db: Database, input: NewMessage): string {
   const kind = input.kind ?? "message";
   const needsAnswer = !input.answered && !input.steered && ((kind === "message" && (input.author === "you" || input.author === "routine" || Boolean(input.fromThreadId) || Boolean(input.wake))) || kind === "prompt");
   db.query(
-    `INSERT INTO gond_messages (id, thread_id, author, kind, body, attachments, depth, approval_id, from_thread_id, answered_at, steered, note, reply_to, answering, claimed_by, check_in, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-  ).run(id, input.threadId, input.author, kind, input.body, JSON.stringify(input.attachments ?? []), input.depth ?? 0, input.approvalId ?? null, input.fromThreadId ?? null, needsAnswer ? null : at, input.steered ? 1 : 0, input.note ?? null, input.replyTo ?? null, input.answering ?? null, needsAnswer && input.routing ? ROUTING : null, input.checkIn ? 1 : 0, at);
+    `INSERT INTO gond_messages (id, thread_id, author, kind, body, attachments, depth, approval_id, from_thread_id, answered_at, steered, note, reply_to, answering, claimed_by, check_in, created_at, weather)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, input.threadId, input.author, kind, input.body, JSON.stringify(input.attachments ?? []), input.depth ?? 0, input.approvalId ?? null, input.fromThreadId ?? null, needsAnswer ? null : at, input.steered ? 1 : 0, input.note ?? null, input.replyTo ?? null, input.answering ?? null, needsAnswer && input.routing ? ROUTING : null, input.checkIn ? 1 : 0, at, input.weather ? JSON.stringify(input.weather) : null);
   db.query("UPDATE gond_threads SET updated_at = ? WHERE id = ?").run(at, input.threadId);
   if (input.commerceId) db.query("UPDATE gond_messages SET commerce_id = ? WHERE id = ?").run(input.commerceId, id);
   if (input.author === "you") db.query("UPDATE gond_threads SET last_read_at = ? WHERE id = ?").run(at, input.threadId);

@@ -643,6 +643,20 @@ describe("data", () => {
     expect(userAccent("u-color")).toBe("blue");
   });
 
+  test("temperature units follow the profile and leave its other settings alone", async () => {
+    const { setUserAccent, setUserWeatherUnit, userAccent, userWeatherUnit } = await import("../src/data/prefs.ts");
+    const { getUser } = await import("../src/data/users.ts");
+    await seedUsers(["u-units", "user"]);
+    expect(getUser("u-units")?.weatherUnit).toBe("auto");
+    setUserAccent("u-units", "purple");
+    setUserWeatherUnit("u-units", "C");
+    expect(getUser("u-units")?.weatherUnit).toBe("C");
+    expect(userWeatherUnit("u-other")).toBe("auto");
+    setUserWeatherUnit("u-units", "auto");
+    expect(userWeatherUnit("u-units")).toBe("auto");
+    expect(userAccent("u-units")).toBe("purple");
+  });
+
   test("how each person's bots talk to them is their own, the defaults until they pick", async () => {
     const { setUserAccent, setUserTalk, userAccent, userTalk } = await import("../src/data/prefs.ts");
     expect(userTalk("u-talk")).toEqual({ style: "default", emoji: "default" });
@@ -5900,7 +5914,70 @@ describe("failed turns, Try again, and taking lines back", () => {
       else process.env.GOND_BOX_TOKEN = boxToken;
     }
   }
-  const sse = (event: unknown) => new Response(`data: ${JSON.stringify(event)}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+  const sse = (...events: unknown[]) => new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+
+  test("weather stays on its chat or routine reply and incomplete data never makes a card", async () => {
+    const { setUserWeatherUnit, userWeatherUnit } = await import("../src/data/prefs.ts");
+    const { createBot } = await import("../src/data/bots.ts");
+    const { postMessage, getThread, listMessages } = await import("../src/data/threads.ts");
+    const { botTurn } = await import("../src/responder.ts");
+    const { botInputSchema } = await import("@gond/shared");
+    const bot = createBot(botInputSchema.parse({ name: "Sky" }), "u-weather");
+    const thread = getThread(bot.threadId)!;
+    const dates = Array.from({ length: 6 }, (_, i) => `2026-06-0${i + 1}`);
+    const times = dates.flatMap((date) => Array.from({ length: 24 }, (_, h) => `${date}T${String(h).padStart(2, "0")}:00`));
+    let unit: "C" | undefined;
+    const requests: string[] = [];
+    const provider = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const url = new URL(request.url);
+        if (url.pathname === "/v1/search") return Response.json({ results: [{ name: "Porto", country: "Portugal", country_code: "PT", latitude: 41.15, longitude: -8.61 }] });
+        if (url.searchParams.get("latitude") !== "41.15" || url.searchParams.get("timezone") !== "auto") return new Response(null, { status: 400 });
+        requests.push(`${url.searchParams.get("temperature_unit")} ${url.searchParams.get("wind_speed_unit")}`);
+        const temperature = url.searchParams.get("temperature_unit") === "fahrenheit" ? 57.2 : 14;
+        return Response.json({
+          current: { time: "2026-06-01T08:15", temperature_2m: temperature, weather_code: 2, is_day: 1, relative_humidity_2m: 70, wind_speed_10m: 12, wind_direction_10m: 315 },
+          daily: { time: dates, sunrise: dates.map((date) => `${date}T07:50`), temperature_2m_max: dates.map(() => 19), temperature_2m_min: dates.map(() => 9), weather_code: dates.map(() => 2) },
+          hourly: { time: times, temperature_2m: times.map(() => 14.5), precipitation_probability: times.map((_, i) => i % 100), wind_speed_10m: times.map(() => 12) },
+        });
+      },
+    });
+    const restoreGeo = routeHost("geocoding-api.open-meteo.com", provider.port);
+    const restoreWeather = routeHost("api.open-meteo.com", provider.port);
+    try {
+      await withBox(
+        (request) => new URL(request.url).pathname.endsWith("/turn")
+          ? sse({ type: "tool_call", callId: "forecast", name: "get_weather", input: { location: "Porto, Portugal", unit } },
+              { type: "result", ok: true, text: "Morning report", stopReason: null, recovered: false })
+          : Response.json({}),
+        async () => {
+          const ask = async (author: "you" | "routine") => {
+            await botTurn(bot, thread, postMessage({ threadId: thread.id, author, body: "Weather in Porto?" }));
+          };
+          await ask("you");
+          setUserWeatherUnit(thread.userId, "F");
+          await ask("routine");
+          unit = "C";
+          await ask("you");
+          expect(userWeatherUnit(thread.userId)).toBe("F");
+          unit = undefined;
+          times.pop();
+          await ask("you");
+          const replies = listMessages(thread.id).filter((m) => m.body === "Morning report");
+          expect(requests).toEqual(["celsius kmh", "fahrenheit mph", "celsius kmh", "fahrenheit mph"]);
+          expect(replies.map((m) => m.weather?.temperature)).toEqual([14, 57.2, 14, undefined]);
+          expect(replies[1].weather).toMatchObject({ place: "Porto, Portugal", unit: "F", localUnit: "C", direction: "NW", twilight: true });
+          expect(replies[1].weather?.days[1].rain[0]).toBe(24);
+          expect(replies[2].weather).toMatchObject({ unit: "C", fixedUnit: true });
+        },
+      );
+    } finally {
+      restoreWeather();
+      restoreGeo();
+      provider.stop(true);
+    }
+  });
 
   async function routes(person: string) {
     const { threadsRoutes } = await import("../src/routes/threads.ts");

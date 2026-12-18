@@ -10,6 +10,7 @@ const toggleVariants = cva(
     variants: {
       variant: {
         default: "bg-transparent",
+        forecast: "flex-col rounded-2xl border border-current/30 bg-linear-to-br from-current/15 to-(--shade)/15 text-xs hover:bg-current/15 hover:text-current focus-visible:ring-current aria-pressed:border-current/85 aria-pressed:bg-current/25",
         outline: "border border-primary-edge bg-transparent hover:border-primary-edge-focus hover:bg-primary",
 
         pill: "rounded-full border border-primary-edge bg-transparent hover:border-primary-edge-focus hover:bg-primary data-pressed:border-control data-pressed:bg-control data-pressed:text-control-foreground aria-pressed:border-control aria-pressed:bg-control aria-pressed:text-control-foreground",

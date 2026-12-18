@@ -2,6 +2,7 @@
 // types, constants and helpers from here never ships zod to the browser.
 export * from "./bots.ts";
 export * from "./messages.ts";
+export * from "./weather.ts";
 export * from "./artifacts.ts";
 export * from "./approvals.ts";
 export * from "./routines.ts";

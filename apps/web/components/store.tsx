@@ -17,7 +17,7 @@ type Store = {
   threads: ThreadRow[];
   approvals: Approval[];
   me: Me;
-  setMe: (me: Me) => void;
+  setMe: React.Dispatch<React.SetStateAction<Me>>;
   /** Every profile of the person's, the open one included (`me.profile`). */
   profiles: Profile[];
 

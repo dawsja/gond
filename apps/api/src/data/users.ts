@@ -5,7 +5,7 @@ import { now } from "../ids.ts";
 import { adoptLegacyAi } from "./ai.ts";
 import { ensurePrimary } from "./bots.ts";
 import { pictureType } from "../images.ts";
-import { userAccent, userTalk } from "./prefs.ts";
+import { userAccent, userTalk, userWeatherUnit } from "./prefs.ts";
 import { isExtraProfile, personOf, profileIds, profileOf } from "./profiles.ts";
 
 type UserRow = { id: string; name: string; email: string; role: string | null; createdAt: string | number };
@@ -89,6 +89,7 @@ export function getUser(id: string): Me | null {
     provider: providerOf(person.id),
     avatar: avatarUrl(row.id),
     accent: userAccent(row.id),
+    weatherUnit: userWeatherUnit(row.id),
     ...userTalk(row.id),
     profile: { id: profile.id, label: profile.label, isDefault: profile.isDefault, icon: profile.icon },
   };

@@ -6,6 +6,46 @@ import { MCP_TRANSPORTS } from "./mcp.ts";
 import { SKILL_LIMITS } from "./skills.ts";
 import { BOT_TEMPLATE_FORMAT } from "./templates.ts";
 
+export const weatherLocationSchema = z.object({
+  name: z.string().min(1).max(120),
+  admin1: z.string().max(120).optional(),
+  country: z.string().max(120).optional(),
+  country_code: z.string().length(2),
+  latitude: z.number().min(-90).max(90),
+  longitude: z.number().min(-180).max(180),
+});
+
+const degrees = z.number().min(-180).max(180);
+const percent = z.number().min(0).max(100);
+const speed = z.number().min(0).max(500);
+const weatherCode = z.int().min(0).max(99);
+const localTime = z.iso.datetime({ local: true, precision: -1 });
+export const weatherResponseSchema = z.object({
+  current: z.object({
+    time: localTime,
+    is_day: z.union([z.literal(0), z.literal(1)]),
+    weather_code: weatherCode,
+    temperature_2m: degrees,
+    relative_humidity_2m: percent,
+    wind_speed_10m: speed,
+    wind_direction_10m: z.number().min(0).max(360),
+  }),
+  daily: z.object({
+    time: z.array(z.iso.date()).length(6),
+    sunrise: z.array(localTime.nullable()).optional(),
+    sunset: z.array(localTime.nullable()).optional(),
+    weather_code: z.array(weatherCode).length(6),
+    temperature_2m_max: z.array(degrees).length(6),
+    temperature_2m_min: z.array(degrees).length(6),
+  }),
+  hourly: z.object({
+    time: z.array(z.string()).length(144),
+    temperature_2m: z.array(degrees).length(144),
+    precipitation_probability: z.array(percent).length(144),
+    wind_speed_10m: z.array(speed).length(144),
+  }),
+});
+
 export const securitySettingsPatchSchema = z.strictObject({ mailPrivacy: z.boolean().optional(), hideHiddenEmailText: z.boolean().optional() })
   .refine((settings) => settings.mailPrivacy !== undefined || settings.hideHiddenEmailText !== undefined);
 

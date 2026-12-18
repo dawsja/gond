@@ -1,10 +1,10 @@
-import { isAccent, isEmojiLevel, isReplyStyle } from "@gond/shared";
+import { isAccent, isEmojiLevel, isReplyStyle, isWeatherPreference } from "@gond/shared";
 import { Hono } from "hono";
 import type { Session } from "./auth.ts";
 import { personId, requireAdmin, userId } from "./access.ts";
 import { countAccounts, getAuth, getSession, isSameOrigin, registerAccount } from "./auth.ts";
 import { AVATAR_MAX_BYTES, clearAvatar, getAvatar, getUser, setAvatar } from "./data/users.ts";
-import { setUserAccent, setUserTalk, userTalk } from "./data/prefs.ts";
+import { setUserAccent, setUserTalk, setUserWeatherUnit, userTalk } from "./data/prefs.ts";
 import { activeProfile } from "./data/profiles.ts";
 import { artifactRoutes } from "./routes/artifacts.ts";
 import { approvalsRoutes } from "./routes/approvals.ts";
@@ -125,6 +125,13 @@ export function createApp() {
     if (!isAccent(body.accent)) return c.json({ error: "Pick one of the colors on offer" }, 400);
     setUserAccent(userId(c), body.accent);
     return c.json({ accent: body.accent });
+  });
+
+  app.put("/api/me/weather-unit", async (c) => {
+    const body = await readBody(c);
+    if (!isWeatherPreference(body.unit)) return c.json({ error: "Choose Auto, Celsius or Fahrenheit" }, 400);
+    setUserWeatherUnit(userId(c), body.unit);
+    return c.json({ unit: body.unit });
   });
 
   app.put("/api/me/talk", async (c) => {

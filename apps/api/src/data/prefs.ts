@@ -1,4 +1,4 @@
-import { DEFAULT_ACCENT, isAccent, isEmojiLevel, isReplyStyle, type Accent, type EmojiLevel, type ReplyStyle } from "@gond/shared";
+import { DEFAULT_ACCENT, isAccent, isEmojiLevel, isReplyStyle, isWeatherPreference, type Accent, type EmojiLevel, type ReplyStyle, type WeatherPreference } from "@gond/shared";
 import { ensureDatabase } from "../db/init.ts";
 import { emit, settingsChanged } from "../events.ts";
 import { now } from "../ids.ts";
@@ -62,6 +62,18 @@ export function setUserAccent(userId: string, accent: Accent) {
   ensureDatabase()
     .query("INSERT INTO gond_user_prefs (user_id, accent, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET accent = excluded.accent, updated_at = excluded.updated_at")
     .run(userId, accent === DEFAULT_ACCENT ? null : accent, now());
+  emit({ topic: "me", userId });
+}
+
+export function userWeatherUnit(userId: string): WeatherPreference {
+  const row = ensureDatabase().query("SELECT weather_unit FROM gond_user_prefs WHERE user_id = ?").get(userId) as { weather_unit: string } | null;
+  return isWeatherPreference(row?.weather_unit) ? row.weather_unit : "auto";
+}
+
+export function setUserWeatherUnit(userId: string, unit: WeatherPreference) {
+  ensureDatabase()
+    .query("INSERT INTO gond_user_prefs (user_id, weather_unit, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET weather_unit = excluded.weather_unit, updated_at = excluded.updated_at")
+    .run(userId, unit, now());
   emit({ topic: "me", userId });
 }
 

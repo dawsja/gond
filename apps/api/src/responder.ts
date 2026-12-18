@@ -701,7 +701,8 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     const memoryRead: MemoryRead = { own: memory, team: teamMemory };
     const pictures = run.engine === "codex" ? codexPictures(context) : null;
     let postedArtifact = false;
-    const base = baseTools({ ...context, memoryRead, artifactPosted: () => { postedArtifact = true; } });
+    let weather: Message["weather"];
+    const base = baseTools({ ...context, memoryRead, artifactPosted: () => { postedArtifact = true; }, weatherReady: (forecast) => { weather = forecast; } });
     if (pictures) delete base.create_image;
     const tools = {
       ...base,
@@ -800,7 +801,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       // Nothing for the person (in a room, often a line meant for another bot): nothing is posted.
     } else if (said) {
       reply = scrub(said);
-      deliverReply(bot, thread, message, reply);
+      deliverReply(bot, thread, message, reply, weather);
 
       if (bot.notify && (message.author === "you" || message.author === "routine")) {
         void sendPush({ title: bot.name, body: plainMarkdown(reply).slice(0, 140), url: `/app/t/${thread.id}`, tag: thread.id, threadId: thread.id, botId: bot.id }, thread.userId);
@@ -902,7 +903,7 @@ export function reportTo(bot: Bot, fromThreadId: string, asker: Bot, body: strin
  * result goes up the chain from reportBack. Only a result coming back to the
  * bot that handed the task out is for the person.
  */
-export function deliverReply(bot: Bot, thread: Thread, message: Message, reply: string) {
+export function deliverReply(bot: Bot, thread: Thread, message: Message, reply: string, weather?: Message["weather"]) {
   const route = answerGoesTo(message);
   const handoff = route === "chain" ? handoffWorkedOn(message.id) : null;
   if (handoff) {
@@ -916,7 +917,7 @@ export function deliverReply(bot: Bot, thread: Thread, message: Message, reply: 
     postMessage({ threadId: sender.id, author: bot.id, body: reply, depth: message.depth + 1, fromThreadId: thread.id, answered: true, note: "info" });
     return;
   }
-  postReply(bot, thread, message, reply);
+  postReply(bot, thread, message, reply, weather);
 }
 
 /**
@@ -939,15 +940,15 @@ function roomLineText(name: string, line: string, same = true): string {
   return `${name} just said in the room, ${same ? "answering the same message as you" : "while you were working"}:\n\n${line}\n\nRead it as you would in a group chat: don't repeat what ${name} covered or ask ${name} for it, and if it names you, that's about the part you're already answering, so cover it in your one answer. ${name}'s part stands as ${name} gave it: don't revise, reorder, correct or restate it; if yours has to fit it, fit yours around it, and keep yours as short as it would be on its own. Don't answer this line on its own: if you already wrote your answer, you're done, so end your turn with no more text and never a second version of it; and never add ${QUIET_REPLY} to an answer.`;
 }
 
-function postReply(bot: Bot, thread: Thread, message: Message, reply: string) {
+function postReply(bot: Bot, thread: Thread, message: Message, reply: string, weather?: Message["weather"]) {
   if (thread.kind !== "room") {
-    postMessage({ threadId: thread.id, author: bot.id, body: reply, depth: message.depth + 1, answered: true, answering: message.author === "you" ? message.id : null });
+    postMessage({ threadId: thread.id, author: bot.id, body: reply, weather, depth: message.depth + 1, answered: true, answering: message.author === "you" ? message.id : null });
     return;
   }
   const bots = listBots({ includeHidden: true, userId: thread.userId });
   const woken = wokenBy({ author: bot.id, body: reply }, thread, message, bots);
   const room = woken.length > 0 && botLinesSincePerson(thread.id) < MAX_ROOM_LINES;
-  postMessage({ threadId: thread.id, author: bot.id, body: reply, depth: woken.length ? message.depth : message.depth + 1, answered: !room, wake: room, answering: message.id });
+  postMessage({ threadId: thread.id, author: bot.id, body: reply, weather, depth: woken.length ? message.depth : message.depth + 1, answered: !room, wake: room, answering: message.id });
   if (woken.length && !room) postMessage({ threadId: thread.id, author: "system", kind: "event", body: `The bots have said ${MAX_ROOM_LINES} things since you last wrote here, so the room waits for you. Write to carry on.`, answered: true });
   // Every other bot still answering the person here sees this line arrive, as in a group chat, whichever
   // of their messages it answers: so none asks for what was just said, and one it names covers it in the

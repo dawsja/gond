@@ -31,6 +31,7 @@ import { DetailsSheet, RightPanel } from "@/components/right-panel";
 import { ScreenPanel, useScreenDrivers } from "@/components/screen-panel";
 import { SecretCard } from "@/components/secret-card";
 import { ShoppingCard } from "@/components/shopping-card";
+import { WeatherCard } from "@/components/weather-card";
 import { failed } from "@/components/failed";
 import { openShellDialog } from "@/components/shell";
 import { SignInCard } from "@/components/signin-card";
@@ -238,6 +239,11 @@ function revealIn(message: Message, reveals: Record<string, PictureReveal>): Pic
   return undefined;
 }
 
+function MessageWeather({ forecast }: { forecast: NonNullable<Message["weather"]> }) {
+  const { me } = useStore();
+  return <WeatherCard forecast={forecast} preference={me.weatherUnit} />;
+}
+
 type ReplyTarget = Pick<Message, "id" | "author" | "artifact" | "body" | "attachments">;
 
 function quoteText(message: ReplyTarget): string {
@@ -373,6 +379,7 @@ const Line = memo(function Line({ message, threadId, bots, other, bot, approval,
         {showName ? (
           <MessageHeader>{author?.name ?? (message.author === "routine" ? "Routine" : "Gond")}</MessageHeader>
         ) : null}
+        {message.weather ? <MessageWeather forecast={message.weather} /> : null}
 
         {message.checkIn ? (
           <p className="flex items-center gap-1.5 pl-1 text-xs text-muted-foreground">

@@ -1266,6 +1266,8 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
   );
   `,
   `ALTER TABLE gond_user_prefs ADD COLUMN artifact_keep_days INTEGER NOT NULL DEFAULT 0 CHECK (artifact_keep_days IN (0, 30, 60, 90));`,
+  `ALTER TABLE gond_messages ADD COLUMN weather TEXT;`,
+  `ALTER TABLE gond_user_prefs ADD COLUMN weather_unit TEXT NOT NULL DEFAULT 'auto' CHECK (weather_unit IN ('auto', 'C', 'F'));`,
 ];
 
 /**

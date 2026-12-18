@@ -424,6 +424,8 @@ export function describeTool(name: string, input: Record<string, unknown> = {}, 
       return { verb: "Requesting approval", detail: null };
     case "send_screenshot":
       return { verb: "Showing the screen", detail: null };
+    case "get_weather":
+      return { verb: "Checking the weather", detail: short(input.location) };
     case "hand_over":
       return { verb: "Handing over the screen", detail: null };
     case "computer":

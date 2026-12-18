@@ -1,7 +1,23 @@
 import { describe, expect, test } from "bun:test";
+import { isWeatherPreference, weatherInUnit, type WeatherForecast } from "../src/weather.ts";
 import { BOT_TEMPLATE_FORMAT, botTemplateSchema, cardBrand, cardFieldValue, checkCard, looseCards, luhnValid, parseExpiry, MODEL_ID_PATTERN, addressedIn, newerVersion, BOT_TEMPLATES, draftIdOf, editedEmailInput, emailDraftOf, emailEditable, emailName, emailText, sendDraftAction, wordDiff, MOBILE_SIGN_IN_CALLBACK, SIGN_IN_APPS, approvalLine, botInputSchema, composioCard, composioCardToolkit, fromNativeAction, gerund, handleOf, isClosing, isQuietReply, isQuietTool, withoutQuietReply, isStopRequest, routineName, joinCommandLine, mentionsIn, isXaiUrl, pickBotName, plainMarkdown, roomAnswerer, roomNameFor, roomTargets, ruleLabel, splitCommandLine, toolLabel, toolLine, withoutPaths } from "../src/index.ts";
 
 describe("shared", () => {
+  test("changing units updates the whole forecast from the original readings", () => {
+    const original: WeatherForecast = {
+      place: "Porto", unit: "C", localUnit: "C", time: "2026-06-01T08:15", daylight: true, twilight: false,
+      code: 2, temperature: 12.5, wind: 16.09344, direction: "NW", humidity: 62,
+      days: [{ date: "2026-06-01", code: 2, high: 20, low: -5, temperature: [-5, 10], wind: [0, 16.09344], rain: [12, 46] }],
+    };
+    const converted = weatherInUnit(original, "F");
+    expect(converted).toMatchObject({ temperature: 54.5, wind: 10, unit: "F", humidity: 62 });
+    expect(converted.days[0]).toMatchObject({ high: 68, low: 23, temperature: [23, 50], wind: [0, 10], rain: [12, 46] });
+    expect(weatherInUnit(converted, "auto")).toEqual(original);
+    expect(original.days[0].temperature).toEqual([-5, 10]);
+    expect(weatherInUnit({ ...original, fixedUnit: true }, "F").unit).toBe("C");
+    expect(isWeatherPreference("K")).toBe(false);
+  });
+
   test("a model id may end in Claude Code's [1m] mark, and nothing else in brackets", () => {
     for (const id of ["", "opus", "k3.1-pro", "k3.1-pro[1m]", "claude-sonnet-5-5", "moonshot/kimi-k3"]) expect(MODEL_ID_PATTERN.test(id)).toBe(true);
     for (const id of ["[1m]", "k3.1-pro[2m]", "k3 pro", "k3.1-pro[1m][1m]", "x".repeat(121)]) expect(MODEL_ID_PATTERN.test(id)).toBe(false);

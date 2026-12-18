@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { oidcPatchSchema } from "./schemas.ts";
+import type { WeatherPreference } from "./weather.ts";
 
 export const USER_ROLES = ["admin", "user"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
@@ -30,6 +31,7 @@ export type Me = {
 
   avatar: string | null;
   accent: Accent;
+  weatherUnit: WeatherPreference;
   style: ReplyStyle;
   emoji: EmojiLevel;
   /** The profile this is: on `/api/me`, the one open on this device. */
@@ -68,7 +70,7 @@ export function isAccent(value: unknown): value is Accent {
   return typeof value === "string" && (ACCENTS as readonly string[]).includes(value);
 }
 
-export type UserSummary = Omit<Me, "profile"> & { createdAt: string; bots: number; profiles: number };
+export type UserSummary = Omit<Me, "profile" | "weatherUnit"> & { createdAt: string; bots: number; profiles: number };
 
 /**
  * A person's profiles: each a world of its own (bots, chats, memories, keys, apps, its account on the

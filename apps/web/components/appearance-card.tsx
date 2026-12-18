@@ -1,8 +1,8 @@
 "use client";
 
-import { ACCENT_LABELS, ACCENTS, isAccent, type Accent } from "@gond/shared";
+import { ACCENT_LABELS, ACCENTS, isAccent, isWeatherPreference, type Accent } from "@gond/shared";
 import { Eye, Mail, Moon, Sun, SunMoon } from "lucide-react";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { useStore } from "@/components/store";
 import { useTheme } from "@/components/theme-provider";
 import { Button } from "@/components/ui/button";
@@ -51,6 +51,7 @@ function Swatch({ accent }: { accent: Accent }) {
 export function AppearanceCard() {
   const { theme, setTheme } = useTheme();
   const { me, setMe } = useStore();
+  const [savingUnit, setSavingUnit] = useState(false);
   const mounted = useSyncExternalStore(subscribeNever, () => true, () => false);
   const size = useSyncExternalStore(subscribeSize, readStoredSize, () => "default" as const);
   const offersSize = useSyncExternalStore(subscribeNever, sizeOffered, () => true);
@@ -67,11 +68,24 @@ export function AppearanceCard() {
     }
   }
 
+  async function pickUnit(unit: string) {
+    if (savingUnit || !isWeatherPreference(unit) || unit === me.weatherUnit) return;
+    setSavingUnit(true);
+    try {
+      await api("/api/me/weather-unit", { method: "PUT", body: JSON.stringify({ unit }) });
+      setMe((current) => current.profile.id === me.profile.id ? { ...current, weatherUnit: unit } : current);
+    } catch {
+      toast.add({ type: "error", title: "Couldn't save the temperature unit." });
+    } finally {
+      setSavingUnit(false);
+    }
+  }
+
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Theme and color</CardTitle>
-        <CardDescription>{offersSize ? "The theme and size are this device's own." : "The theme is this device's own."} Your color follows you to every device.</CardDescription>
+        <CardTitle>Display preferences</CardTitle>
+        <CardDescription>{offersSize ? "Theme and size apply to this device." : "Theme applies to this device."} Your color and temperature unit follow this profile across devices.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
         <FieldGroup>
@@ -143,6 +157,20 @@ export function AppearanceCard() {
                 </SelectGroup>
               </SelectContent>
             </Select>
+          </Field>
+          <FieldSeparator />
+          <Field orientation="responsive">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <FieldTitle id="temperature-label">Temperature</FieldTitle>
+              <FieldDescription>
+                {me.weatherUnit === "F" ? "Fahrenheit with wind in mph." : me.weatherUnit === "C" ? "Celsius with wind in km/h." : "Auto uses °F for U.S. locations and °C elsewhere."}
+              </FieldDescription>
+            </div>
+            <ToggleGroup aria-labelledby="temperature-label" variant="pill" disabled={savingUnit} value={[me.weatherUnit]} onValueChange={([unit]) => void pickUnit(unit)} className="@md/field-group:min-w-44">
+              <ToggleGroupItem value="auto" className="flex-1">Auto</ToggleGroupItem>
+              <ToggleGroupItem value="F" aria-label="Fahrenheit" className="flex-1">°F</ToggleGroupItem>
+              <ToggleGroupItem value="C" aria-label="Celsius" className="flex-1">°C</ToggleGroupItem>
+            </ToggleGroup>
           </Field>
         </FieldGroup>
 

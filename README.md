@@ -143,6 +143,22 @@ through the API's LLM proxy, which adds the key on the way out.
 
 ## Running it
 
+**Weather in chat.** Ask a bot “What's the weather in Porto, Portugal?”
+or “Send me Austin, Texas weather every morning at 7.” Pick Fahrenheit
+(mph) or Celsius (km/h) in **Settings → Appearance → Temperature**.
+Auto uses Fahrenheit for U.S. locations and Celsius elsewhere. The choice
+follows this profile across devices and updates saved cards. You can also
+ask for a specific unit for one forecast or routine. Select a day, then move across the chart
+or use the arrow keys to check an hour. Each reply keeps its own forecast.
+
+Gond sends the town or city to [Open-Meteo](https://open-meteo.com/)
+for a location match and uses the resulting coordinates for the forecast.
+The hosted [free API](https://open-meteo.com/en/terms) is for noncommercial
+use and has rate limits. Weather data and GeoNames locations are
+[attributed by Open-Meteo](https://open-meteo.com/en/licence) under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Gond rounds
+readings and draws a curve between hourly forecasts.
+
 **The box keeps its state.** Homes, package caches and CLI sign-ins live on
 volumes, so they survive restarts and updates.
 

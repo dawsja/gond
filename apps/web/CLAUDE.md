@@ -470,3 +470,5 @@ One line each: where to start, and what must not change.
   payment (Pay is `tint`) and folds to one line once it ends, and the
   order with its shipments. A card reloads on its conversation's
   `thread` event, never on a poll of its own.
+- **Weather** (`weather-card.tsx`) reads `Message.weather` in the forecast
+  city's local time. Opening history never requests a new forecast.
