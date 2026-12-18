@@ -1,6 +1,7 @@
 "use client";
 
 import type { ArtifactRef } from "@gond/shared";
+import { cn } from "cn";
 import { Check, ChevronDown, Copy, CornerUpLeft, Download, History, RotateCcw, Trash2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Confirm } from "@/components/confirm-dialog";
@@ -135,7 +136,11 @@ export function ArtifactViewer({ threadId, initial, onClose, onAsk }: Props) {
 
   if (sheet) return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent data-no-swipe-back="" showCloseButton={false} className={`gap-0 pt-(--safe-top) pb-(--safe-bottom) data-[side=right]:w-full ${mobile ? "data-[side=right]:sm:max-w-none" : "data-[side=right]:sm:max-w-3xl"}`}>
+      <SheetContent data-no-swipe-back="" showCloseButton={false} className={cn(
+        "gap-0 pt-(--safe-top) pb-(--safe-bottom) data-[side=right]:w-full",
+        mobile ? "data-[side=right]:sm:max-w-none" : "data-[side=right]:sm:max-w-3xl",
+        "desktop:island desktop:m-2 desktop:mt-(--safe-top) wide:desktop:mt-16 desktop:h-auto desktop:w-[calc(100%-1rem)] desktop:max-w-3xl desktop:overflow-hidden desktop:border desktop:pt-0",
+      )}>
         <SheetTitle className="sr-only">{version?.title ?? "Artifact"}</SheetTitle>
         {content}
       </SheetContent>
