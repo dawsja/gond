@@ -526,6 +526,8 @@ export function promptFor(bot: Bot, thread: Thread, message: Message, bots: Bot[
   if (message.kind === "prompt") {
     return [earlier, `${heading}\n${history || (since ? "(nothing new)" : "(nothing yet)")}`, `Gond, not the person, asks you this; nobody else sees it. Do it, and address your answer to the person:\n${message.body}${toPerson}`, talk].filter(Boolean).join("\n\n");
   }
+  const quoted = message.replyTo && message.author === "you" ? getMessage(message.replyTo.id) : null;
+  const target = quoted?.threadId === thread.id ? quoted.artifact : null;
   const sender = names.get(message.author) ?? "a teammate";
   const result = message.fromThreadId && !PEOPLE_AND_GOND.has(message.author) && isDelegationResult(message.id);
   const from = !message.fromThreadId || PEOPLE_AND_GOND.has(message.author)
@@ -543,6 +545,7 @@ export function promptFor(bot: Bot, thread: Thread, message: Message, bots: Bot[
     earlier,
     `${heading}\n${history}`,
     files,
+    target ? `The person replied to artifact ${target.id} revision ${target.revision}${target.removed ? " (removed)" : ""}.` : "",
     `Now answer the last message, which is from ${who}.${from}${toPerson}${room}\n${message.author === "routine" ? "This is a scheduled routine: do the job and report, addressing the person." : ""}`,
     message.author === "you" && isClosing(message.body) ? `It reads as the person closing the exchange (a thanks, an "I will", a goodbye). Unless it answers a question you asked, react to it with the react tool (👍 or ❤️) and answer with exactly ${QUIET_REPLY}, so nothing more is posted.` : "",
     talk,
@@ -697,7 +700,8 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     // Both memory tools keep this up to date as they save, so a later save in this turn compares with that.
     const memoryRead: MemoryRead = { own: memory, team: teamMemory };
     const pictures = run.engine === "codex" ? codexPictures(context) : null;
-    const base = baseTools({ ...context, memoryRead });
+    let postedArtifact = false;
+    const base = baseTools({ ...context, memoryRead, artifactPosted: () => { postedArtifact = true; } });
     if (pictures) delete base.create_image;
     const tools = {
       ...base,
@@ -716,6 +720,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       teamMemory,
       connections: listConnections(bot.userId),
       toolNotes: toolNotesFor(box !== null, Boolean(pictures)),
+      artifacts: Boolean(base.create_artifact),
       timezone: userTimezone(thread.userId),
       skillsIndex: skillsIndex(skills),
       talk: userTalk(thread.userId),
@@ -787,6 +792,8 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     const silent = result.ok && !said && Boolean(result.text.trim());
     if (silent && message.author === "routine") {
       quiet = true;
+    } else if (postedArtifact && !said && (result.ok || result.error === "The API answered with nothing.")) {
+      reply = "";
     } else if (result.ok && !said && (pictures?.posted || reactedOnly(bot, message))) {
       // The reaction was the whole answer, as a thumbs up is between people.
     } else if (silent && active.route === "person") {

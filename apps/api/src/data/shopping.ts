@@ -23,7 +23,7 @@ type Row = {
   updated_at: string;
 };
 
-const cards = new Map<string, { card: CardDetails; until: number }>();
+const cards = new Map<string, { userId: string; card: CardDetails; until: number }>();
 
 /** Refuse ambiguous totals, including when the old approved amount appears only as the subtotal. */
 export function liveTotalMatches(text: string, total: ShoppingQuote["total"]): boolean {
@@ -215,7 +215,7 @@ export function approveCheckout(id: string, userId: string, revision: number, ca
     const row = shoppingRow(id, userId);
     const checkout = checkoutRecord(id, userId);
     if (checkout.revision !== revision || checkout.state !== "review" || !checkout.quote || !checkout.expiresAt || checkout.expiresAt <= now()) throw new Error("This quote changed or expired. Review it again before paying");
-    cards.set(id, { card, until: Date.now() + 10 * 60_000 });
+    cards.set(id, { userId, card, until: Date.now() + 10 * 60_000 });
     save(row, { ...checkout, paymentLabel: label }, "approved");
     return checkoutRecord(id, userId);
   });
@@ -238,9 +238,9 @@ export function approvedCard(checkout: ShoppingCheckout): CardDetails | null {
   return held.card;
 }
 
-export function shoppingCardValues(): string[] {
+export function shoppingCardValues(userId?: string): string[] {
   for (const [id, held] of cards) if (held.until <= Date.now()) cards.delete(id);
-  return [...cards.values()].flatMap((c) => Object.values(c.card));
+  return [...cards.values()].flatMap((c) => !userId || c.userId === userId ? Object.values(c.card) : []);
 }
 
 export function claimSubmission(id: string, userId: string, revision: number): ShoppingCheckout {

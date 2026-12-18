@@ -109,6 +109,7 @@ export function chatMarkdown(chat: ExportChat, messages: Message[], context: Exp
     out.push(`**${context.nameOf(message.author)}**${between} · ${when}${steered}`, "");
     if (message.replyTo) out.push(`> ${context.nameOf(message.replyTo.author)}: "${context.redact(message.replyTo.text).replace(/\s+/g, " ")}"`, "");
     if (message.kind === "message") {
+      if (message.artifact) out.push(`_${context.redact(message.artifact.title)} · ${message.artifact.kind} · v${message.artifact.revision}${message.artifact.removed ? " (removed)" : ""}_`, "");
       if (message.body.trim()) out.push(context.redact(message.body).trim(), "");
     } else out.push(cardLine(message, context), "");
     for (const file of message.attachments) {
@@ -144,6 +145,7 @@ function chatJson(chat: ExportChat, messages: Message[], context: ExportContext,
         author: m.author,
         authorName: context.nameOf(m.author),
         body: context.redact(m.body),
+        ...(m.artifact ? { artifact: redactDeep(m.artifact, context.redact) } : {}),
         betweenBots: m.fromThreadId ? { fromChatId: m.fromThreadId, fromChat: context.chatName(m.fromThreadId) } : null,
         sentWhileWorking: m.steered,
         replyTo: m.replyTo ? { id: m.replyTo.id, author: m.replyTo.author, authorName: context.nameOf(m.replyTo.author), text: context.redact(m.replyTo.text) } : null,

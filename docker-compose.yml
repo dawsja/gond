@@ -30,6 +30,7 @@ services:
       - COMPOSIO_API_KEY
       - COMPOSIO_TOOLKITS
       - GOND_APPROVAL_TIMEOUT_MINUTES
+      - GOND_ARTIFACT_WRITES
       - GOND_BOX_URL=http://box:8787
       # Where the box reaches this API: your HTTP MCP servers go through it.
       - GOND_API_INTERNAL_URL=http://api:8790

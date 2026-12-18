@@ -145,6 +145,7 @@ export function threadsRoutes() {
     const type = c.req.header("content-type") ?? "";
     if (type.startsWith("multipart/form-data")) {
       const form = await c.req.formData();
+      if (form.has("artifact") || form.has("source")) return c.json({ error: "Reply to an artifact card to ask for changes" }, 400);
       body = String(form.get("body") ?? "");
       after = form.get("after") === "1";
       replyTo = typeof form.get("replyTo") === "string" ? String(form.get("replyTo")) : null;
@@ -167,6 +168,7 @@ export function threadsRoutes() {
       }
     } else {
       const json = await readBody(c);
+      if ("artifact" in json || "source" in json) return c.json({ error: "Reply to an artifact card to ask for changes" }, 400);
       body = String(json.body ?? "");
       after = json.after === true;
       replyTo = typeof json.replyTo === "string" ? json.replyTo : null;
@@ -176,7 +178,7 @@ export function threadsRoutes() {
     body = body.trim();
     if (!body && attachments.length === 0) return c.json({ error: "Say something" }, 400);
     if (body.length > MAX_BODY) return c.json({ error: "That message is too long" }, 400);
-    const message = await postFromPerson(thread, { body, attachments, after, replyTo });
+    const message = await postFromPerson(thread, { body, attachments, after: after || Boolean(quoted?.artifact), replyTo });
     return c.json({ message }, 201);
   });
 

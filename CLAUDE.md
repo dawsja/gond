@@ -23,6 +23,9 @@ the code you touch before changing it.
   and one cookie.
 - `apps/api`: owns the database, drives the box, runs the dispatcher that
   answers messages and fires routines.
+- Artifacts live in `apps/api/src/data/artifacts.ts` and
+  `apps/web/components/artifacts/`. Keep source out of messages and work
+  logs, check the owning profile on every access and keep markup inert.
 - `packages/box`: the bots' computer. Plain Node ESM (`.mjs`), no build
   step, runs as root only to drop to each person's user. Claude Agent SDK
   sessions in `agents.mjs` and Codex app-server sessions in `codex.mjs`

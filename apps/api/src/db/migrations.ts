@@ -1238,6 +1238,33 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
   `,
   `ALTER TABLE gond_security_settings ADD COLUMN hide_hidden_email_text INTEGER NOT NULL DEFAULT 1;`,
   useCodex,
+  `
+  CREATE TABLE gond_artifacts (
+    id TEXT PRIMARY KEY NOT NULL,
+    thread_id TEXT NOT NULL REFERENCES gond_threads(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('markdown','html','svg','dashboard','calculator')),
+    created_at TEXT NOT NULL,
+    removed_at TEXT
+  );
+  CREATE INDEX gond_artifacts_thread ON gond_artifacts(thread_id, created_at);
+
+  CREATE TABLE gond_artifact_versions (
+    artifact_id TEXT NOT NULL REFERENCES gond_artifacts(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL CHECK (revision > 0),
+    message_id TEXT UNIQUE REFERENCES gond_messages(id) ON DELETE SET NULL,
+    actor TEXT NOT NULL,
+    write_key TEXT NOT NULL UNIQUE,
+    request_hash TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source TEXT,
+    source_sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL CHECK (bytes >= 0),
+    format_version INTEGER NOT NULL,
+    restored_from INTEGER,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, revision)
+  );
+  `,
 ];
 
 /**
@@ -1387,6 +1414,8 @@ export const MEMORY_MOVES_VERSION = MIGRATIONS.indexOf(markMemoryOnComputer) + 1
 export const BOT_PICTURES_GONE_VERSION = MIGRATIONS.findIndex((step) => typeof step === "string" && step.includes("DROP TABLE IF EXISTS gond_bot_avatars")) + 1;
 export const VOICE_GONE_VERSION = MIGRATIONS.findIndex((step) => typeof step === "string" && step.includes("ALTER TABLE gond_messages DROP COLUMN spoken")) + 1;
 export const SPACES_GONE_VERSION = MIGRATIONS.findIndex((step) => typeof step === "string" && step.includes("CREATE TABLE gond_server_identity")) + 1;
+export const CODEX_VERSION = MIGRATIONS.indexOf(useCodex) + 1;
+export const ARTIFACTS_VERSION = MIGRATIONS.findIndex((step) => typeof step === "string" && step.includes("CREATE TABLE gond_artifacts (")) + 1;
 export const LATEST_VERSION = MIGRATIONS.length;
 
 type Named = { name: string; sql: string | null };

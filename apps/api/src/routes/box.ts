@@ -186,10 +186,13 @@ export function boxRoutes() {
     }),
   );
 
-  app.get(
-    "/box/desktop",
-    withBox(async (c) => c.json({ desktop: await desktopState(userId(c)) })),
-  );
+  app.get("/box/desktop", async (c) => {
+    try {
+      return c.json({ desktop: await desktopState(userId(c)) });
+    } catch (error) {
+      return boxErrorResponse(c, error);
+    }
+  });
 
   app.post(
     "/box/desktop/:bot",
@@ -267,6 +270,11 @@ export function boxRoutes() {
 
   app.get(
     "/bots/:id/files",
+    (c, next) => {
+      if ((c.req.query("path") ?? ".") !== "." || boxConfig(userId(c))) return next();
+      if (!ownBot(c, c.req.param("id") ?? "")) return c.json({ error: "Couldn't find that bot" }, 404);
+      return c.json({ file: { entries: [] } });
+    },
     withBot("id", async (c, box, bot) => {
       const target = botFilePath(bot.id, c.req.query("path") ?? ".");
       if (!target) return c.json({ error: "Give a path inside the bot's folder" }, 400);

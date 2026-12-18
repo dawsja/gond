@@ -1,3 +1,4 @@
+import { artifactTools } from "./artifact-tools.ts";
 import { BOT_LIMITS, CHECK_IN_HOURS, isCheckInHours, type CheckIns, isNoteKind, NOTE_KINDS, type NoteKind, AVATAR_MAX_BYTES, CARD_FIELDS, cardLabel, IMAGE_ASPECTS, IMAGE_MODELS, MAX_IMAGE_REFERENCES, isImageAspect, ROOM_MAX_BOTS, draftIdOf, emailDraftOf, emailName, sendDraftAction, QUIET_REPLY, REACTIONS, isReaction, BOT_COLORS, BOT_EXPRESSIONS, BOT_SHAPES, LOGIN_FIELD_KINDS, MAX_SENT_FILE_BYTES, SKILL_LIMITS, botInputSchema, botModelFor, composioCard, handleOf, joinCommandLine, mentionsIn, mediaTypeFor, mcpServerInputSchema, hasKeyHeader, pickBotName, plainMarkdown, skillFilePath, type Bot, type BotExpression, type BotShape, type McpServer, type McpServerInput, type Message, type RoutineTrigger, type SkillInput, type Thread } from "@gond/shared";
 import { getAi } from "./data/ai.ts";
 import { protectEmailResult } from "./mail-check.ts";
@@ -163,6 +164,7 @@ type Context = {
   signal?: AbortSignal;
 
   memoryRead?: MemoryRead;
+  artifactPosted?: () => void;
 };
 
 export type MemoryRead = { own: LoadedMemory; team: LoadedMemory; topics?: Map<string, string | null> };
@@ -580,6 +582,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
   };
 
   return withoutComputer(box, validateCoordination({
+    ...artifactTools(context),
     ...(box ? shoppingTools(bot, thread) : {}),
     ...detailsTools({ bot, thread, signal: context.signal, computer: Boolean(box) }),
     set_profile: {

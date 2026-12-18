@@ -17,6 +17,10 @@ affiliated with xAI, Meta or Anthropic.
 
 - **Chat with your bots.** One conversation per bot, group rooms, @mentions,
   files, and streaming replies with a live line of what the bot is doing.
+- **Artifacts in chat.** Ask a bot for a dashboard, calculator, Markdown
+  document, HTML page or SVG illustration. Open the card to preview it,
+  ask for changes, restore an earlier version or download it. Dashboards
+  and calculators are interactive. HTML and SVG previews are static.
 - **Bots work together.** They run in parallel, message each other and hand
   work off. Your first bot is your primary one: it answers in rooms when
   nobody is named and hears first when a teammate's run breaks; transfer it
@@ -189,6 +193,7 @@ need. These also work in `.env`, and nothing needs them:
 | `COMPOSIO_TOOLKITS` | Narrows the app list, comma-separated slugs | every app in the list |
 | `GOND_MCP_CLIENT_ID`, `GOND_MCP_CLIENT_SECRET` | An OAuth client for an MCP server that won't register one | none |
 | `GOND_APPROVAL_TIMEOUT_MINUTES` | How long a card that needs you (an approval, a sign-in, a key) waits before it expires | `15` |
+| `GOND_ARTIFACT_WRITES` | Set to `0` to disable creating, updating and restoring artifacts. Existing versions can still be opened, downloaded and deleted. | `1` |
 | `GOND_NUDGE_MINUTES` | How long a handed-off task waits before a nudge | `120` |
 | `GOND_TURN_TIMING` | Set to `1` to log how long each bot turn took and where the time went | off |
 | `GOND_SHOPPING_PREVIEW` | Set to `1` for read-only shopping demos: block payment approval and submission, card injection, and browser form actions | off |

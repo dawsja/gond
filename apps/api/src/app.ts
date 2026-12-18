@@ -6,6 +6,7 @@ import { countAccounts, getAuth, getSession, isSameOrigin, registerAccount } fro
 import { AVATAR_MAX_BYTES, clearAvatar, getAvatar, getUser, setAvatar } from "./data/users.ts";
 import { setUserAccent, setUserTalk, userTalk } from "./data/prefs.ts";
 import { activeProfile } from "./data/profiles.ts";
+import { artifactRoutes } from "./routes/artifacts.ts";
 import { approvalsRoutes } from "./routes/approvals.ts";
 import { botsRoutes } from "./routes/bots.ts";
 import { boxRoutes } from "./routes/box.ts";
@@ -140,6 +141,7 @@ export function createApp() {
   app.route("/api", profilesRoutes());
   app.route("/api", botsRoutes());
   app.route("/api", threadsRoutes());
+  app.route("/api", artifactRoutes());
   app.route("/api", approvalsRoutes());
   app.route("/api", routinesRoutes());
   app.route("/api", settingsRoutes());

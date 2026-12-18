@@ -18,7 +18,17 @@ export function clipOutput(text: string, max = WORK_OUTPUT_MAX): string {
   return `${text.slice(0, head)}\n[… ${text.length - max} characters …]\n${text.slice(text.length - (max - head))}`;
 }
 
+const privateSteps = new WeakSet<WorkStep>();
+
+function isArtifactTool(name?: string) {
+  return name !== undefined && /^(create|read|update)_artifact$/.test(bareToolName(name));
+}
+
 export function labelStep(update: StepUpdate, context: ToolLabelContext = {}): StepUpdate {
+  if (update.tool && isArtifactTool(update.tool)) {
+    const { id, status, tool } = update;
+    return { id, status, tool, kind: "tool", title: toolLine(describeTool(tool, {}, context)) ?? "", detail: null, output: null };
+  }
   if (update.title !== undefined || !update.tool) return update;
   const input = update.input ?? {};
   const command = update.tool === "Bash" && typeof input.command === "string" ? input.command : null;
@@ -51,6 +61,12 @@ export function recordStep(threadId: string, botId: string, raw: StepUpdate, con
     ...(quiet ? { quiet: true } : {}),
     at: known?.at ?? new Date().toISOString(),
   };
+  if (isArtifactTool(update.tool) || (known && privateSteps.has(known))) {
+    privateSteps.add(step);
+    step.title = known?.title ?? step.title;
+    step.detail = null;
+    step.output = null;
+  }
   log.set(step.id, step);
   while (log.size > WORK_STEPS_MAX) log.delete(log.keys().next().value!);
   emit({ topic: "work", threadId, botId, step });

@@ -58,7 +58,8 @@ function stats(file: string): Stats {
     return {
       totalBytes: size(file) + walBytes + size(`${file}-shm`),
       walBytes,
-      messagesBytes: scalar("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS n FROM gond_messages"),
+      messagesBytes: scalar("SELECT COALESCE(SUM(LENGTH(CAST(body AS BLOB))), 0) AS n FROM gond_messages")
+        + scalar("SELECT COALESCE(SUM(bytes), 0) AS n FROM gond_artifact_versions WHERE source IS NOT NULL"),
       attachmentsBytes: Number(files.bytes),
       usageBytes: usage * USAGE_ROW_BYTES,
       exportsBytes: scalar("SELECT COALESCE(SUM(LENGTH(data)), 0) AS n FROM gond_export_files"),

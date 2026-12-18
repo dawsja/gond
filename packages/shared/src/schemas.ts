@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { ARTIFACT_BYTES, ARTIFACT_KINDS, ARTIFACT_TITLE, type Expression } from "./artifacts.ts";
 import { MAX_APPROVAL_NOTE } from "./approvals.ts";
 import { APPROVAL_LEVELS, BOT_COLORS, BOT_EXPRESSIONS, BOT_LIMITS, BOT_SHAPES } from "./bots.ts";
 import { MCP_TRANSPORTS } from "./mcp.ts";
@@ -135,4 +136,67 @@ export const mcpServerInputSchema = z.object({
   enabled: z.boolean().default(true),
 
   oauthRedirect: z.enum(["app", "localhost"]).optional(),
+});
+
+const artifactTitle = z.string().trim().min(1).max(ARTIFACT_TITLE).regex(/^[^\p{Cc}\p{Cf}]+$/u);
+const artifactId = z.string().regex(/^art-[a-zA-Z0-9]{12}$/);
+const revision = z.int().positive();
+const source = z.string().max(ARTIFACT_BYTES).refine((s) => !!s.trim() && !s.includes("\0") && new TextEncoder().encode(s).length <= ARTIFACT_BYTES);
+export const artifactKindSchema = z.enum(ARTIFACT_KINDS);
+export const artifactRefSchema = z.strictObject({ id: artifactId, kind: artifactKindSchema, title: artifactTitle, revision, removed: z.literal(true).optional() });
+export const createArtifactSchema = z.strictObject({ kind: artifactKindSchema, title: artifactTitle, source });
+export const readArtifactSchema = z.strictObject({ id: artifactId, revision: revision.optional() });
+export const updateArtifactSchema = z.strictObject({ id: artifactId, baseRevision: revision, title: artifactTitle.optional(), source });
+export const restoreArtifactSchema = z.strictObject({ revision, baseRevision: revision, requestId: z.uuid() });
+export const deleteArtifactSchema = z.strictObject({ baseRevision: revision });
+
+const label = z.string().trim().min(1).max(80);
+const amount = z.number().min(-1e15).max(1e15);
+const format = z.enum(["number", "currency", "percent"]).default("number");
+const chartPanel = z.strictObject({
+  type: z.enum(["bar", "line", "doughnut", "table"]),
+  title: label,
+  format,
+  labels: z.array(label).min(1).max(1000),
+  series: z.array(z.strictObject({ label, values: z.array(amount).min(1).max(1000) })).min(1).max(6),
+});
+const metricPanel = z.strictObject({ type: z.literal("metric"), title: label, value: amount, format, note: label.optional() });
+export const dashboardSchema = z.strictObject({
+  description: z.string().max(240).optional(),
+  panels: z.array(z.discriminatedUnion("type", [metricPanel, chartPanel])).min(1).max(8),
+}).refine(({ panels }) => {
+  let count = 0;
+  for (const p of panels) {
+    if (p.type === "metric") continue;
+    if (p.series.some((s) => s.values.length !== p.labels.length)) return false;
+    if (new Set(p.series.map((s) => s.label)).size !== p.series.length) return false;
+    if (p.type === "doughnut" && (p.series.length !== 1 || p.series[0].values.some((v) => v < 0))) return false;
+    count += p.labels.length * p.series.length;
+  }
+  return count <= 1000;
+});
+
+const fieldName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/);
+const calculatorInput = z.strictObject({
+  id: fieldName, label, value: amount, min: amount.optional(), max: amount.optional(), unit: z.string().max(16).optional(),
+}).refine((i) => (i.min ?? -Infinity) <= i.value && i.value <= (i.max ?? Infinity));
+
+function validExpression(value: unknown, depth = 0): value is Expression {
+  if (depth > 10) return false;
+  if (typeof value === "number") return amount.safeParse(value).success;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const keys = Object.keys(value);
+  if ("field" in value) return keys.length === 1 && fieldName.safeParse(value.field).success;
+  return keys.length === 3 && "op" in value && typeof value.op === "string" && ["+", "-", "*", "/"].includes(value.op)
+    && "left" in value && validExpression(value.left, depth + 1) && "right" in value && validExpression(value.right, depth + 1);
+}
+
+export const calculatorSchema = z.strictObject({
+  description: z.string().max(240).optional(),
+  inputs: z.array(calculatorInput).min(1).max(12),
+  outputs: z.array(z.strictObject({ label, format, expression: z.custom<Expression>((v) => validExpression(v)) })).min(1).max(8),
+}).refine(({ inputs, outputs }) => {
+  const ids = new Set(inputs.map((i) => i.id));
+  const known = (v: Expression): boolean => typeof v === "number" || ("field" in v ? ids.has(v.field) : known(v.left) && known(v.right));
+  return ids.size === inputs.length && outputs.every((o) => validExpression(o.expression) && known(o.expression));
 });

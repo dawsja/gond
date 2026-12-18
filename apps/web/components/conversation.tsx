@@ -1,11 +1,12 @@
 "use client";
 
-import { handleOf, joinNames, plainMarkdown, REACTIONS, roomTargets, type Approval, type ApprovalAnswer, type Bot, type ChatAttachment, type Message, type ReactionEmoji, type Routine, type Thread } from "@gond/shared";
+import { handleOf, joinNames, plainMarkdown, REACTIONS, roomTargets, type Approval, type ApprovalAnswer, type ArtifactRef, type Bot, type ChatAttachment, type Message, type ReactionEmoji, type Routine, type Thread } from "@gond/shared";
 import { ChevronLeft, Copy, CornerUpLeft, Download, Eye, EllipsisVertical, File as FileIcon, FileArchive, FileHeadphone, FilePlay, FileSpreadsheet, FileText, FileX, ImageOff, Monitor, PanelRight, Paperclip, Pencil, RotateCcw, TextSelect, Undo2 } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { ArtifactCard } from "@/components/artifacts/artifact-card";
 import { ApprovalCard } from "@/components/approval-card";
 import { ControlCard, handOffOpen } from "@/components/control-card";
 import { QuoteInBubble } from "@/components/reply-quote";
@@ -68,6 +69,7 @@ import { sentHistory } from "@/lib/sent-history";
 import { askNative, useNativeApp, useNativeUi, type NativeMenuItem } from "@/lib/native-ui";
 import { cn } from "@/lib/utils";
 
+const ArtifactViewer = dynamic(() => import("@/components/artifacts/artifact-viewer").then((m) => m.ArtifactViewer), { ssr: false });
 const ExchangeDialog = dynamic(() => import("@/components/exchange-dialog").then((m) => m.ExchangeDialog));
 
 const POLL_MS = 4_000;
@@ -236,11 +238,14 @@ function revealIn(message: Message, reveals: Record<string, PictureReveal>): Pic
   return undefined;
 }
 
-function quoteText(message: Message): string {
+type ReplyTarget = Pick<Message, "id" | "author" | "artifact" | "body" | "attachments">;
+
+function quoteText(message: ReplyTarget): string {
+  if (message.artifact) return message.artifact.title + " · v" + message.artifact.revision;
   return plainMarkdown(message.body).slice(0, 280) || message.attachments[0]?.name || "";
 }
 
-const Line = memo(function Line({ message, threadId, bots, other, bot, approval, isRoom, editing, latestHandOff, stops, touch, picks, closedBy, sentTo, noticed, reveal, highlighted, unread, onPick, onView, onViewPdf, onDecide, onOpenExchange, onEdit, onUnsend, onSelectText, onReacted, onReply, onJump }: { message: Message; threadId: string; bots: Bot[]; other: ThreadRow | undefined; bot: Bot | null; approval: Approval | null | undefined; isRoom: boolean; editing: boolean; latestHandOff: boolean; stops: boolean; touch: boolean; picks: string; closedBy: string | null; sentTo: string | undefined; noticed: Noticed | undefined; reveal: PictureReveal | undefined; highlighted: boolean; unread: string | undefined; onPick: (option: string, from: Message) => Promise<void>; onView: (attachmentId: string) => void; onViewPdf: (file: ViewerPdf) => void; onDecide: (id: string, answer: ApprovalAnswer) => Promise<void>; onOpenExchange: (withThreadId: string) => void; onEdit: (message: Message | null, text?: string) => Promise<boolean>; onUnsend: (message: Message) => void; onSelectText: (text: string) => void; onReacted: (message: Message) => void; onReply: (message: Message) => void; onJump: (id: string) => void }) {
+const Line = memo(function Line({ message, threadId, bots, other, bot, approval, isRoom, editing, latestHandOff, stops, touch, picks, closedBy, sentTo, noticed, reveal, highlighted, unread, onPick, onView, onViewPdf, onArtifact, onDecide, onOpenExchange, onEdit, onUnsend, onSelectText, onReacted, onReply, onJump }: { message: Message; threadId: string; bots: Bot[]; other: ThreadRow | undefined; bot: Bot | null; approval: Approval | null | undefined; isRoom: boolean; editing: boolean; latestHandOff: boolean; stops: boolean; touch: boolean; picks: string; closedBy: string | null; sentTo: string | undefined; noticed: Noticed | undefined; reveal: PictureReveal | undefined; highlighted: boolean; unread: string | undefined; onPick: (option: string, from: Message) => Promise<void>; onView: (attachmentId: string) => void; onViewPdf: (file: ViewerPdf) => void; onArtifact: (ref: ArtifactRef) => void; onDecide: (id: string, answer: ApprovalAnswer) => Promise<void>; onOpenExchange: (withThreadId: string) => void; onEdit: (message: Message | null, text?: string) => Promise<boolean>; onUnsend: (message: Message) => void; onSelectText: (text: string) => void; onReacted: (message: Message) => void; onReply: (message: Message) => void; onJump: (id: string) => void }) {
   const mine = message.author === "you";
   const bubble = useRef<HTMLDivElement>(null);
   const nativeApp = useNativeApp();
@@ -303,7 +308,7 @@ const Line = memo(function Line({ message, threadId, bots, other, bot, approval,
   const showName = !mine && (isRoom || message.author === "routine" || message.author === "system");
   const pictures = message.attachments.filter(isPicture);
   const files = message.attachments.filter((file) => !isPicture(file));
-  const hasBubble = Boolean(message.replyTo || message.body || files.length);
+  const hasBubble = Boolean(message.artifact || message.replyTo || message.body || files.length);
   const editable = mine && Boolean(message.body.trim()) && message.attachments.length === 0;
   // Not read yet: it changes in place (attachments stay) and can be taken back; otherwise an edit is sent again.
   const takeBack = Boolean(unread);
@@ -422,7 +427,7 @@ const Line = memo(function Line({ message, threadId, bots, other, bot, approval,
           {hasBubble ? (
           <BubbleContent className={cn("rounded-2xl px-3.5 py-2", RING, highlighted && RINGED)}>
             {message.replyTo ? <QuoteInBubble quote={message.replyTo} name={nameOf(message.replyTo.author, bots)} color={colorOf(message.replyTo.author, bots)} onJump={onJump} /> : null}
-            {message.body ? (
+            {message.artifact ? <ArtifactCard artifact={message.artifact} open={onArtifact} /> : message.body ? (
               <ChoicesContext.Provider value={choices}>
                 <Markdown text={message.body} className="flex flex-col gap-2 text-[14px] leading-6" />
               </ChoicesContext.Provider>
@@ -548,6 +553,7 @@ type HistoryProps = {
   onPick: (option: string, from: Message) => Promise<void>;
   onView: (attachmentId: string) => void;
   onViewPdf: (file: ViewerPdf) => void;
+  onArtifact: (ref: ArtifactRef) => void;
   onDecide: (id: string, answer: ApprovalAnswer) => Promise<void>;
   onOpenExchange: (withThreadId: string) => void;
   onEdit: (message: Message | null, text?: string) => Promise<boolean>;
@@ -753,7 +759,18 @@ export function Conversation({ threadId }: { threadId: string }) {
   const [exchange, setExchange] = useState<string | null>(null);
 
   const [editing, setEditing] = useState<string | null>(null);
-  const [replying, setReplying] = useState<Message | null>(null);
+  const [replying, setReplying] = useState<ReplyTarget | null>(null);
+  const [artifact, setArtifact] = useState<{ ref: ArtifactRef; key: number } | null>(null);
+  const openArtifact = useCallback((ref: ArtifactRef) => {
+    setArtifact((current) => ({ ref, key: (current?.key ?? 0) + 1 }));
+    setScreen(null);
+  }, []);
+  function toggleDetails() {
+    if (artifact) {
+      setArtifact(null);
+      setPanel(true);
+    } else setPanel((p) => !p);
+  }
   // A tap on a reply's quote; the count makes a second tap on the same quote go again.
   const [jump, setJump] = useState<{ id: string; n: number } | null>(null);
   const [flash, setFlash] = useState<string | null>(null);
@@ -898,7 +915,7 @@ export function Conversation({ threadId }: { threadId: string }) {
   const mentionable = useMemo(() => (isRoom ? chips : bots.filter((b) => !b.hidden).map(mentionOfBot)), [isRoom, chips, bots]);
   const reply = useMemo<Replying | null>(() => (replying ? { id: replying.id, name: nameOf(replying.author, bots), color: colorOf(replying.author, bots), text: quoteText(replying) } : null), [replying, bots]);
 
-  function replyTo(message: Message) {
+  function replyTo(message: ReplyTarget) {
     setReplying(message);
     setEditing(null);
     window.requestAnimationFrame(() => composer.current?.focus());
@@ -1078,7 +1095,7 @@ export function Conversation({ threadId }: { threadId: string }) {
           <span className="flex-1" />
 
           <Tooltip>
-            <TooltipTrigger render={<Button size="icon-xl" aria-label="Toggle details" aria-pressed={panel} onClick={() => setPanel((p) => !p)} className={cn("pointer-events-auto hidden xwide:inline-flex", panel && "bg-primary-hover")} />}>
+            <TooltipTrigger render={<Button size="icon-xl" aria-label="Toggle details" aria-pressed={panel && !artifact} onClick={toggleDetails} className={cn("pointer-events-auto hidden xwide:inline-flex", panel && !artifact && "bg-primary-hover")} />}>
               <PanelRight aria-hidden="true" />
             </TooltipTrigger>
             <TooltipContent>Details</TooltipContent>
@@ -1183,6 +1200,7 @@ export function Conversation({ threadId }: { threadId: string }) {
                   onPick={onPick}
                   onView={setViewing}
                   onViewPdf={setViewingPdf}
+                  onArtifact={openArtifact}
                   onDecide={onDecide}
                   onOpenExchange={setExchange}
                   onEdit={onEdit}
@@ -1231,7 +1249,7 @@ export function Conversation({ threadId }: { threadId: string }) {
           onChromeEvent={(event) => {
             if (event.type === "back") router.push("/app");
             else if (event.type === "details") {
-              if (document.documentElement.dataset.shell === "mac") setPanel((p) => !p);
+              if (document.documentElement.dataset.shell === "mac") toggleDetails();
               else openPill();
             }
             else if (event.type === "menu") actions.flat().find((action) => action.id === event.id)?.run();
@@ -1241,7 +1259,10 @@ export function Conversation({ threadId }: { threadId: string }) {
           }}
         />
       </section>
-      {panel && info ? <RightPanel thread={info.thread} bot={bot} screen={screenProps} /> : null}
+      {artifact ? (
+        <ArtifactViewer key={artifact.key} threadId={threadId} initial={artifact.ref} onClose={() => setArtifact(null)}
+          onAsk={(id, author, ref) => replyTo({ id, author, artifact: ref, body: "", attachments: [] })} />
+      ) : panel && info ? <RightPanel thread={info.thread} bot={bot} screen={screenProps} /> : null}
       {info ? <DetailsSheet open={details} onOpenChange={setDetails} thread={info.thread} bot={bot} screen={screenProps} /> : null}
       {screen ? <ScreenPanel botId={screen} expanded onExpand={() => setScreen(screen)} onCollapse={() => setScreen(null)} /> : null}
       {nativeChrome && chips.length ? (

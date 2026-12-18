@@ -95,11 +95,11 @@ export function boundSite(site: string | null | undefined): string | null {
   return HOST.test(host) ? registrableDomain(host) : null;
 }
 
-export function heldLoginValues(): string[] {
+export function heldLoginValues(owns?: (threadId: string) => boolean): string[] {
   const out: string[] = [];
   for (const [key, hit] of held()) {
     if (Date.now() > hit.until) held().delete(key);
-    else out.push(hit.value);
+    else if (!owns || owns(key.split("\n")[0])) out.push(hit.value);
   }
   return out;
 }

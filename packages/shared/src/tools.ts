@@ -346,6 +346,10 @@ export function describeTool(name: string, input: Record<string, unknown> = {}, 
       return context.plain ? commandLine(input, home) : { verb: "Running", detail: typeof input.command === "string" ? short(input.command) : null };
     case "react":
       return { verb: "Reacting", detail: typeof input.emoji === "string" ? input.emoji : null };
+    case "create_artifact":
+    case "read_artifact":
+    case "update_artifact":
+      return { verb: tool === "create_artifact" ? "Creating an artifact" : tool === "read_artifact" ? "Reading an artifact" : "Updating an artifact", detail: null };
     case "create_image":
       return { verb: "Making a picture", detail: short(input.prompt) };
     case "send_file": {

@@ -1,7 +1,9 @@
-import { isNoteKind, isWatchRun, plainMarkdown, QUOTE_CHARS, routineName, type ChatAttachment, type Quote, type Message, type MessageAuthor, type MessageKind, type NoteKind, type Reaction, type ReactionEmoji, type Thread } from "@gond/shared";
+import type { Database } from "bun:sqlite";
+import { isNoteKind, isWatchRun, plainMarkdown, QUOTE_CHARS, routineName, type ArtifactRef, type ChatAttachment, type Quote, type Message, type MessageAuthor, type MessageKind, type NoteKind, type Reaction, type ReactionEmoji, type Thread } from "@gond/shared";
 import { ensureDatabase, transaction } from "../db/init.ts";
 import { botsChanged, emit, threadChanged } from "../events.ts";
 import { newId, now } from "../ids.ts";
+import { artifactRedactor } from "./artifact-secrets.ts";
 
 type ThreadRow = {
   id: string;
@@ -89,8 +91,37 @@ function isUnread(row: Pick<MessageRow, "kind" | "author" | "answered_at" | "cla
   return row.kind === "message" && row.author === "you" && row.answered_at === null && row.claimed_by === null && row.steered === 0;
 }
 
+function withArtifacts(messages: Message[]): Message[] {
+  const refs = ensureDatabase().query(
+    `SELECT v.message_id, a.thread_id, t.user_id, a.id, a.kind, v.title, v.revision, a.removed_at
+     FROM gond_artifact_versions v JOIN gond_artifacts a ON a.id = v.artifact_id
+     JOIN gond_threads t ON t.id = a.thread_id
+     WHERE v.message_id IN (SELECT value FROM json_each(?))`,
+  ).all(JSON.stringify(messages.map((m) => m.id))) as (ArtifactRef & { user_id: string; message_id: string; thread_id: string; removed_at: string | null })[];
+  const scanners = new Map<string, ReturnType<typeof artifactRedactor>>();
+  const byMessage = new Map(refs.map((ref) => [ref.message_id, ref]));
+  for (const message of messages) {
+    const ref = byMessage.get(message.id);
+    if (ref && ref.thread_id === message.threadId) {
+      const { id, kind, revision } = ref;
+      let title = "Removed artifact";
+      if (!ref.removed_at) {
+        try {
+          const redact = scanners.get(ref.user_id) ?? artifactRedactor(ref.user_id);
+          scanners.set(ref.user_id, redact);
+          title = redact(ref.title);
+        } catch {
+          title = "Private artifact";
+        }
+      }
+      message.artifact = { id, kind, title, revision, ...(ref.removed_at ? { removed: true } : {}) };
+    }
+  }
+  return messages;
+}
+
 function toMessage(row: MessageRow): Message {
-  return messageFrom(row, reactionsOf(row.id), row.reply_to ? quoteOf(row.reply_to) : null);
+  return withArtifacts([messageFrom(row, reactionsOf(row.id), row.reply_to ? quoteOf(row.reply_to) : null)])[0];
 }
 
 /** A page of messages with their reactions and quotes: two queries for the lot rather than two each. */
@@ -109,7 +140,7 @@ function toMessages(rows: MessageRow[]): Message[] {
     const found = db.query("SELECT id, author, body, attachments FROM gond_messages WHERE id IN (SELECT value FROM json_each(?))").all(JSON.stringify(quotedIds)) as QuotedRow[];
     for (const row of found) quoted.set(row.id, row);
   }
-  return rows.map((row) => messageFrom(row, reactions.get(row.id) ?? [], row.reply_to ? quoteFrom(row.reply_to, quoted.get(row.reply_to) ?? null) : null));
+  return withArtifacts(rows.map((row) => messageFrom(row, reactions.get(row.id) ?? [], row.reply_to ? quoteFrom(row.reply_to, quoted.get(row.reply_to) ?? null) : null)));
 }
 
 function quoteOf(id: string): Quote | null {
@@ -321,21 +352,24 @@ type NewMessage = {
   checkIn?: boolean;
 };
 
-export function postMessage(input: NewMessage): Message {
+export function insertMessage(db: Database, input: NewMessage): string {
   const id = newId("m");
   const at = now();
   const kind = input.kind ?? "message";
   const needsAnswer = !input.answered && !input.steered && ((kind === "message" && (input.author === "you" || input.author === "routine" || Boolean(input.fromThreadId) || Boolean(input.wake))) || kind === "prompt");
-  transaction((db) => {
-    db.query(
-      `INSERT INTO gond_messages (id, thread_id, author, kind, body, attachments, depth, approval_id, from_thread_id, answered_at, steered, note, reply_to, answering, claimed_by, check_in, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, input.threadId, input.author, kind, input.body, JSON.stringify(input.attachments ?? []), input.depth ?? 0, input.approvalId ?? null, input.fromThreadId ?? null, needsAnswer ? null : at, input.steered ? 1 : 0, input.note ?? null, input.replyTo ?? null, input.answering ?? null, needsAnswer && input.routing ? ROUTING : null, input.checkIn ? 1 : 0, at);
-    db.query("UPDATE gond_threads SET updated_at = ? WHERE id = ?").run(at, input.threadId);
-    if (input.commerceId) db.query("UPDATE gond_messages SET commerce_id = ? WHERE id = ?").run(input.commerceId, id);
-    if (input.author === "you") db.query("UPDATE gond_threads SET last_read_at = ? WHERE id = ?").run(at, input.threadId);
-    for (const file of input.attachments ?? []) db.query("UPDATE gond_attachments SET message_id = ? WHERE id = ?").run(id, file.id);
-  });
+  db.query(
+    `INSERT INTO gond_messages (id, thread_id, author, kind, body, attachments, depth, approval_id, from_thread_id, answered_at, steered, note, reply_to, answering, claimed_by, check_in, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, input.threadId, input.author, kind, input.body, JSON.stringify(input.attachments ?? []), input.depth ?? 0, input.approvalId ?? null, input.fromThreadId ?? null, needsAnswer ? null : at, input.steered ? 1 : 0, input.note ?? null, input.replyTo ?? null, input.answering ?? null, needsAnswer && input.routing ? ROUTING : null, input.checkIn ? 1 : 0, at);
+  db.query("UPDATE gond_threads SET updated_at = ? WHERE id = ?").run(at, input.threadId);
+  if (input.commerceId) db.query("UPDATE gond_messages SET commerce_id = ? WHERE id = ?").run(input.commerceId, id);
+  if (input.author === "you") db.query("UPDATE gond_threads SET last_read_at = ? WHERE id = ?").run(at, input.threadId);
+  for (const file of input.attachments ?? []) db.query("UPDATE gond_attachments SET message_id = ? WHERE id = ?").run(id, file.id);
+  return id;
+}
+
+export function postMessage(input: NewMessage): Message {
+  const id = transaction((db) => insertMessage(db, input));
   threadChanged(input.threadId);
   return getMessage(id)!;
 }

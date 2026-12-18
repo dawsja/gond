@@ -11,7 +11,7 @@ import { Toggle } from "@/components/ui/toggle";
 import { badgeOf, calloutOf, choiceRowOf, definitionsOf, questionsOf, isLineBreak, meterOf, parseMarkdown, plainText, prepareMarkdown, safeHref, sourceOf, type CalloutKind, type Definitions } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 
-type Doc = { source: string; definitions: Definitions };
+type Doc = { documentMode: boolean; source: string; definitions: Definitions };
 
 function Walk({ nodes, doc, depth = 0 }: { nodes: Nodes[]; doc: Doc; depth?: number }) {
   return nodes.map((node, i) => <NodeView key={i} node={node} doc={doc} depth={depth} />);
@@ -291,7 +291,7 @@ function NodeView({ node, doc, depth }: { node: Nodes; doc: Doc; depth: number }
       );
     case "link":
       return (
-        <Anchor href={safeHref(node.url)}>
+        <Anchor href={doc.documentMode ? null : safeHref(node.url)}>
           <Walk nodes={node.children} doc={doc} />
         </Anchor>
       );
@@ -299,17 +299,17 @@ function NodeView({ node, doc, depth }: { node: Nodes; doc: Doc; depth: number }
       const target = doc.definitions.get(node.identifier);
       if (!target) return <Raw node={node} doc={doc} />;
       return (
-        <Anchor href={safeHref(target.url)}>
+        <Anchor href={doc.documentMode ? null : safeHref(target.url)}>
           <Walk nodes={node.children} doc={doc} />
         </Anchor>
       );
     }
     case "image":
-      return <Anchor href={safeHref(node.url)}>{node.alt?.trim() || node.url}</Anchor>;
+      return <Anchor href={doc.documentMode ? null : safeHref(node.url)}>{node.alt?.trim() || node.url}</Anchor>;
     case "imageReference": {
       const target = doc.definitions.get(node.identifier);
       if (!target) return <Raw node={node} doc={doc} />;
-      return <Anchor href={safeHref(target.url)}>{node.alt?.trim() || target.url}</Anchor>;
+      return <Anchor href={doc.documentMode ? null : safeHref(target.url)}>{node.alt?.trim() || target.url}</Anchor>;
     }
     case "break":
       return <br />;
@@ -319,6 +319,7 @@ function NodeView({ node, doc, depth }: { node: Nodes; doc: Doc; depth: number }
     case "definition":
       return null;
     case "textDirective": {
+      if (doc.documentMode) return <Raw node={node} doc={doc} />;
       const badge = badgeOf(node);
       if (!badge) return <Raw node={node} doc={doc} />;
       return (
@@ -328,6 +329,7 @@ function NodeView({ node, doc, depth }: { node: Nodes; doc: Doc; depth: number }
       );
     }
     case "leafDirective": {
+      if (doc.documentMode) return <Raw node={node} doc={doc} />;
       const row = choiceRowOf(node);
       if (row) return <Choices row={row} />;
       const meter = meterOf(node);
@@ -339,6 +341,7 @@ function NodeView({ node, doc, depth }: { node: Nodes; doc: Doc; depth: number }
       );
     }
     case "containerDirective": {
+      if (doc.documentMode) return <Raw node={node} doc={doc} />;
       const questions = questionsOf(node);
       if (!questions) return <Raw node={node} doc={doc} block />;
       // One question needs no steps: it reads as its words and its row.
@@ -352,11 +355,11 @@ function NodeView({ node, doc, depth }: { node: Nodes; doc: Doc; depth: number }
   }
 }
 
-export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+export const Markdown = memo(function Markdown({ text, className, documentMode = false }: { text: string; className?: string; documentMode?: boolean }) {
   const { root, doc } = useMemo(() => {
     const root = parseMarkdown(text);
-    return { root, doc: { source: prepareMarkdown(text), definitions: definitionsOf(root) } };
-  }, [text]);
+    return { root, doc: { documentMode, source: prepareMarkdown(text), definitions: definitionsOf(root) } };
+  }, [text, documentMode]);
   return (
     <div className={className ?? "flex flex-col gap-2 text-[14px] leading-6"}>
       <Walk nodes={root.children} doc={doc} />

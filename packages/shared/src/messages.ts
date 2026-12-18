@@ -1,3 +1,5 @@
+import type { ArtifactRef } from "./artifacts.ts";
+
 export const THREAD_KINDS = ["bot", "room"] as const;
 export type ThreadKind = (typeof THREAD_KINDS)[number];
 
@@ -62,6 +64,7 @@ export type ChatAttachment = {
 };
 
 export type Message = {
+  artifact?: ArtifactRef;
   commerceId?: string | null;
   id: string;
   threadId: string;

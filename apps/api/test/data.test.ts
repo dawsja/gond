@@ -1079,10 +1079,10 @@ describe("data", () => {
 
   test("Codex replaces direct ChatGPT and the older API plan without touching other keys", async () => {
     const { Database } = await import("bun:sqlite");
-    const { runMigrations, LATEST_VERSION } = await import("../src/db/migrations.ts");
+    const { runMigrations, CODEX_VERSION } = await import("../src/db/migrations.ts");
     const db = new Database(":memory:");
     try {
-      runMigrations(db, LATEST_VERSION - 1);
+      runMigrations(db, CODEX_VERSION - 1);
       const add = db.query("INSERT INTO gond_user_ai (user_id, engine, enabled, engines, updated_at) VALUES (?, ?, ?, ?, ?)");
       add.run("direct", "chatgpt", '["claude","chatgpt","api"]', JSON.stringify({ chatgpt: { model: "gpt-6.1" }, api: { provider: "openai", model: "other" } }), "now");
       add.run("old", "api", '["api"]', JSON.stringify({ api: { provider: "chatgpt", model: "gpt-5" } }), "now");
