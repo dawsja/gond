@@ -8,7 +8,7 @@ const schema = (properties: Record<string, unknown>, required: string[]) => ({ t
 const id = { type: "string" };
 const title = { type: "string", maxLength: ARTIFACT_TITLE };
 const revision = { type: "integer", minimum: 1 };
-const source = { type: "string", description: "Complete source up to 16 KiB. For dashboard or calculator, pass the JSON as a string." };
+const source = { type: "string", description: "Complete source up to 16 KiB. Encode dashboard or calculator JSON as a string. Dashboards take panels. Use metric values for numbers or text, table columns and rows for mixed data, and labels and numeric series for charts." };
 
 export function artifactTools({ bot, thread, message, signal, artifactPosted }: Context): Record<string, DriverTool> {
   if (message.kind !== "message" || message.author !== "you" || message.fromThreadId || message.threadId !== thread.id || thread.userId !== bot.userId) return {};
@@ -26,7 +26,7 @@ export function artifactTools({ bot, thread, message, signal, artifactPosted }: 
       artifactPosted?.();
       return receipt;
     } catch (error) {
-      if (error instanceof ArtifactError) throw new Error(error.code + ": " + error.message);
+      if (error instanceof ArtifactError) throw new Error(error.code + ": " + (error.toolHint ?? error.message));
       throw new Error("Couldn't process the artifact. Try again.");
     }
   };

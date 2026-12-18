@@ -141,7 +141,8 @@ export const mcpServerInputSchema = z.object({
 const artifactTitle = z.string().trim().min(1).max(ARTIFACT_TITLE).regex(/^[^\p{Cc}\p{Cf}]+$/u);
 const artifactId = z.string().regex(/^art-[a-zA-Z0-9]{12}$/);
 const revision = z.int().positive();
-const source = z.string().max(ARTIFACT_BYTES).refine((s) => !!s.trim() && !s.includes("\0") && new TextEncoder().encode(s).length <= ARTIFACT_BYTES);
+const source = z.string().max(ARTIFACT_BYTES).refine((s) => !!s.trim() && !s.includes("\0") && new TextEncoder().encode(s).length <= ARTIFACT_BYTES,
+  "Supply nonempty source up to 16 KiB without null characters.");
 export const artifactKindSchema = z.enum(ARTIFACT_KINDS);
 export const artifactRefSchema = z.strictObject({ id: artifactId, kind: artifactKindSchema, title: artifactTitle, revision, removed: z.literal(true).optional() });
 export const createArtifactSchema = z.strictObject({ kind: artifactKindSchema, title: artifactTitle, source });
@@ -176,20 +177,52 @@ const chartPanel = z.strictObject({
   labels: z.array(label).min(1).max(1000),
   series: z.array(z.strictObject({ label, values: z.array(amount).min(1).max(1000) })).min(1).max(6),
 });
-const metricPanel = z.strictObject({ type: z.literal("metric"), title: label, value: amount, format, note: label.optional() });
+const status = z.enum(["success", "warning", "error", "info", "neutral"]);
+const calendarDate = z.iso.date();
+const metricPanel = z.strictObject({
+  type: z.literal("metric"), title: label, note: label.optional(),
+  value: z.union([amount, label]), status: status.optional(),
+  format: z.enum(["number", "currency", "percent", "text", "date"]).optional(),
+}).superRefine(({ value, format }, ctx) => {
+  if (!format) return;
+  if (format === "date") {
+    if (!calendarDate.safeParse(value).success) ctx.addIssue({ code: "custom", path: ["value"], message: "Use YYYY-MM-DD for date format or omit format for plain text." });
+  } else if ((format === "text") !== (typeof value === "string")) {
+    ctx.addIssue({ code: "custom", path: ["format"], message: "Use a numeric format for numbers or omit format for text." });
+  }
+}).transform((metric) => ({
+  ...metric,
+  format: metric.format ?? (typeof metric.value === "number" ? "number" : calendarDate.safeParse(metric.value).success ? "date" : "text"),
+} as const));
+const cell = z.union([z.string().max(240), amount, z.boolean(), z.null(), z.strictObject({ value: label, status })]);
+const rowTable = z.strictObject({
+  type: z.literal("table"), title: label,
+  columns: z.array(label).min(1).max(12),
+  rows: z.array(z.array(cell).min(1).max(12)).min(1).max(1000),
+});
+const dashboardPanel = z.union([z.discriminatedUnion("type", [metricPanel, chartPanel]), rowTable]);
 export const dashboardSchema = z.strictObject({
   description: z.string().max(240).optional(),
-  panels: z.array(z.discriminatedUnion("type", [metricPanel, chartPanel])).min(1).max(8),
-}).refine(({ panels }) => {
+  panels: z.array(dashboardPanel).min(1).max(8),
+}).superRefine(({ panels }, ctx) => {
   let count = 0;
-  for (const p of panels) {
+  for (const [index, p] of panels.entries()) {
     if (p.type === "metric") continue;
-    if (p.series.some((s) => s.values.length !== p.labels.length)) return false;
-    if (new Set(p.series.map((s) => s.label)).size !== p.series.length) return false;
-    if (p.type === "doughnut" && (p.series.length !== 1 || p.series[0].values.some((v) => v < 0))) return false;
+    const issue = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path: ["panels", index, ...path], message });
+    if ("rows" in p) {
+      if (new Set(p.columns).size !== p.columns.length) issue(["columns"], "Use unique column names.");
+      const bad = p.rows.findIndex((row) => row.length !== p.columns.length);
+      if (bad !== -1) issue(["rows", bad], "Supply one cell per column. Use null for missing data.");
+      count += p.rows.length * p.columns.length;
+      continue;
+    }
+    const bad = p.series.findIndex((s) => s.values.length !== p.labels.length);
+    if (bad !== -1) issue(["series", bad, "values"], "Supply one number per label.");
+    if (new Set(p.series.map((s) => s.label)).size !== p.series.length) issue(["series"], "Use unique series names.");
+    if (p.type === "doughnut" && (p.series.length !== 1 || p.series[0].values.some((v) => v < 0))) issue(["series"], "Use one series of non-negative numbers for a doughnut.");
     count += p.labels.length * p.series.length;
   }
-  return count <= 1000;
+  if (count > 1000) ctx.addIssue({ code: "custom", path: ["panels"], message: "Use at most 1000 chart points and table cells combined." });
 });
 
 const fieldName = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,39}$/);

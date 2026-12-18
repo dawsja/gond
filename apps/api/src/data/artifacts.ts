@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import {
-  ARTIFACT_BYTES, ARTIFACT_QUOTA, calculatorSchema, createArtifactSchema, dashboardSchema, restoreArtifactSchema, updateArtifactSchema,
+  ARTIFACT_BYTES, ARTIFACT_QUOTA, artifactValidationHint, calculatorSchema, createArtifactSchema, dashboardSchema, restoreArtifactSchema, updateArtifactSchema,
   type ArtifactHistory, type ArtifactKind, type ArtifactLibrary, type ArtifactRef, type ArtifactRetention, type ArtifactRevision, type ArtifactSummary, type ArtifactVersion,
   type ArtifactFilters, type ArtifactDeletion,
 } from "@gond/shared";
@@ -20,7 +20,7 @@ type Writer = Scope & { botId: string; messageId: string; depth: number; signal?
 type Change = { type: "create" | "update"; actor: Writer; input: unknown } | { type: "restore"; actor: Scope; input: unknown; id: string };
 
 export class ArtifactError extends Error {
-  constructor(public status: 400 | 403 | 404 | 409 | 410 | 413 | 503, public code: string, message: string) {
+  constructor(public status: 400 | 403 | 404 | 409 | 410 | 413 | 503, public code: string, message: string, public toolHint?: string) {
     super(message);
   }
 }
@@ -29,8 +29,8 @@ function missing(): never {
   throw new ArtifactError(404, "missing", "Couldn't find that artifact");
 }
 
-function invalid(reason = "Check the title, format and size. Artifacts can be up to 16 KB."): never {
-  throw new ArtifactError(400, "invalid_source", reason);
+function invalid(reason = "Check the title, format and size. Artifacts can be up to 16 KB.", toolHint?: string): never {
+  throw new ArtifactError(400, "invalid_source", reason, toolHint);
 }
 
 function conflict(revision: number): never {
@@ -82,10 +82,13 @@ function prepare(userId: string, kind: ArtifactKind, title: string, raw: string)
         return value;
       });
       const parsed = (kind === "dashboard" ? dashboardSchema : calculatorSchema).safeParse(json);
-      if (!parsed.success) invalid(`Check the fields and values in the ${kind}.`);
+      if (!parsed.success) invalid(`Check the fields and values in the ${kind}.`, artifactValidationHint(parsed.error, json));
     }
   } catch (error) {
     if (error instanceof ArtifactError) throw error;
+    if (error instanceof SyntaxError && (kind === "dashboard" || kind === "calculator")) {
+      invalid(`Couldn't read the ${kind}. Check its format and try again.`, "source must be a JSON string containing a single object without markdown fences or comments.");
+    }
     invalid(`Couldn't read the ${kind}. Check its format and try again.`);
   }
   if (!source.trim()) invalid("There's nothing safe to display in this artifact");
@@ -131,7 +134,7 @@ export function saveArtifact(change: Change): ArtifactRef {
   }
   const data = change.type === "create" ? createArtifactSchema.safeParse(change.input)
     : change.type === "update" ? updateArtifactSchema.safeParse(change.input) : restoreArtifactSchema.safeParse(change.input);
-  if (!data.success) invalid();
+  if (!data.success) invalid(undefined, artifactValidationHint(data.error, change.input));
   const input = data.data;
   const id = change.type === "restore" ? change.id : "id" in input ? input.id : newId("art");
   const requestHash = hash(JSON.stringify([change.type, change.type === "restore" ? id : null, input]));
@@ -171,7 +174,11 @@ export function saveArtifact(change: Change): ArtifactRef {
     const at = now();
     if (!current) db.query("INSERT INTO gond_artifacts (id, thread_id, kind, created_at) VALUES (?, ?, ?, ?)").run(id, threadId, kind, at);
     const author = "botId" in actor ? actor.botId : "you";
-    const message = insertMessage(db, { threadId, author, depth: "depth" in actor ? actor.depth + 1 : 0, answered: true, body: `${restored ? "Restored" : current ? "Updated" : "Created"} an artifact · v${revision}` });
+    const message = insertMessage(db, {
+      threadId, author, depth: "depth" in actor ? actor.depth + 1 : 0, answered: true,
+      answering: "botId" in actor ? actor.messageId : null,
+      body: `${restored ? "Restored" : current ? "Updated" : "Created"} an artifact · v${revision}`,
+    });
     db.query(`INSERT INTO gond_artifact_versions (artifact_id, revision, message_id, actor, write_key, request_hash, title, source, source_sha256, bytes, format_version, restored_from, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(id, revision, message, author, key, requestHash, title, source, hash(source), bytes, restored?.revision ?? null, at);
     return { id, kind, title, revision };

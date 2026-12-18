@@ -89,16 +89,27 @@ These are the validated service signatures. Adapt them to `DriverTool` with clos
 - **Confidentiality.** The existing `allSecretValues` spans profiles and skips unreadable entries. Use a scoped scan for this profile and applicable server secrets that can signal decryption failure. Refuse on failure and give a generic error. Never let the response reveal another profile's values. Matching known values cannot detect every transformed secret or personal detail.
 - **v2 edits.** Add an alternative `edits: [{oldText,newText}]` to update, mutually exclusive with `source`. Require nonempty, unique, non-overlapping matches against the specified base. Apply in reverse offset order, validate the whole result and save a full snapshot. On ambiguity or stale state, reject the entire change and return the current revision for a reread. History never depends on replaying a patch chain.
 
-This minimal dashboard source is shown decoded for readability.
+### Dashboard data
+
+Send the dashboard object as a JSON string in `source`. This example shows the decoded object.
 
 ```json
 {
   "panels": [
+    { "type": "metric", "title": "Latest delivery", "value": "2026-03-12", "format": "date" },
+    { "type": "metric", "title": "Dispatch", "value": "On time", "status": "success" },
+    { "type": "table", "title": "Shipments", "columns": ["City", "Orders", "State"],
+      "rows": [["Rome", 42, {"value": "Sent", "status": "success"}], ["Berlin", 57, null]] },
     { "type": "bar", "title": "Orders", "labels": ["Week 1", "Week 2"],
       "series": [{ "label": "Orders", "values": [42, 57] }] }
   ]
 }
 ```
+
+- Metrics accept numbers and short text. Use `number`, `currency` or `percent` for numbers. A `date` is a calendar day in `YYYY-MM-DD` form. Use `text` for literal strings such as partial dates. A metric can include a short `note`.
+- Each table row has one cell per column. Supply up to 12 unique column names. Cells accept strings, numbers, booleans, `null` for missing data, or a badge with `value` and `status`. Metrics and badges support `success`, `warning`, `error`, `info` and `neutral`.
+- Charts and earlier numeric tables keep the `labels` and `series` format. Each series needs one number per label. The dashboard budget is 8 panels and 1,000 chart points and table cells combined.
+- When a write fails validation, the bot receives `invalid_source` with field paths and correction hints. It can retry the corrected source once in the same turn. Rejected writes consume no revision.
 
 ## Persistence and API
 

@@ -24,6 +24,15 @@ describe("mergeMessages", () => {
     expect(mergeMessages(shown, [line("a", 1, { body: "again" })])).toBe(shown);
     expect(mergeMessages(shown, [])).toBe(shown);
   });
+
+  test("a catch-up clears only confirmed read markers and a delayed send cannot restore them", () => {
+    const sent = line("mine", 1, { waiting: true });
+    const queued = line("next", 2, { waiting: true });
+    const read = mergeMessages([sent, queued], [{ ...sent, body: "older copy", waiting: false }]);
+    expect(read[0]).toEqual({ ...sent, waiting: false });
+    expect(read[1]).toBe(queued);
+    expect(mergeMessages(read, [sent])).toBe(read);
+  });
 });
 
 describe("cursors", () => {

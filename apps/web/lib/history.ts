@@ -7,6 +7,10 @@ export const APPROVALS_PER_REQUEST = 100;
 export function mergeMessages(current: Message[], page: readonly Message[]): Message[] {
   if (!page.length) return current;
   const seen = new Set(current.map((m) => m.id));
+  const read = new Set(page.filter((m) => seen.has(m.id) && m.author === "you" && m.waiting === false).map((m) => m.id));
+  if (read.size && current.some((m) => m.waiting && read.has(m.id))) {
+    current = current.map((m) => m.waiting && read.has(m.id) ? { ...m, waiting: false } : m);
+  }
   const fresh = page.filter((m) => !seen.has(m.id) && seen.add(m.id));
   if (!fresh.length) return current;
   // Both lists are in time order, so one pass merges them; among equal times what was shown stays first.

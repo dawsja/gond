@@ -2841,10 +2841,12 @@ describe("stop", () => {
   test("a bot's line says which message it answered", async () => {
     const { createBot } = await import("../src/data/bots.ts");
     const { botInputSchema } = await import("@gond/shared");
-    const { getMessage, listMessages, postMessage } = await import("../src/data/threads.ts");
+    const { getMessage, getThread, listMessages, postMessage } = await import("../src/data/threads.ts");
+    const { deliverReply } = await import("../src/responder.ts");
     const bot = createBot(botInputSchema.parse({ name: "Answerer" }), "u-answering");
     const asked = postMessage({ threadId: bot.threadId, author: "you", body: "Pickup or delivery?", answered: true });
-    const said = postMessage({ threadId: bot.threadId, author: bot.id, body: "::choices[Pickup | Delivery]", answered: true, answering: asked.id });
+    deliverReply(bot, getThread(bot.threadId)!, asked, "::choices[Pickup | Delivery]");
+    const said = listMessages(bot.threadId).at(-1)!;
     expect(getMessage(said.id)!.answering).toBe(asked.id);
     expect(listMessages(bot.threadId).find((m) => m.id === said.id)!.answering).toBe(asked.id);
     expect(getMessage(asked.id)!.answering).toBeNull();

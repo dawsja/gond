@@ -941,7 +941,7 @@ function roomLineText(name: string, line: string, same = true): string {
 
 function postReply(bot: Bot, thread: Thread, message: Message, reply: string) {
   if (thread.kind !== "room") {
-    postMessage({ threadId: thread.id, author: bot.id, body: reply, depth: message.depth + 1, answered: true });
+    postMessage({ threadId: thread.id, author: bot.id, body: reply, depth: message.depth + 1, answered: true, answering: message.author === "you" ? message.id : null });
     return;
   }
   const bots = listBots({ includeHidden: true, userId: thread.userId });

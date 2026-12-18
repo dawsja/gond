@@ -1,14 +1,32 @@
 import { expect, test } from "bun:test";
-import { calculatorSchema, type ArtifactVersion } from "@gond/shared";
+import { calculatorSchema, dashboardSchema, type ArtifactVersion } from "@gond/shared";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ArtifactCard } from "../components/artifacts/artifact-card";
 import { ArtifactPreview } from "../components/artifacts/artifact-preview";
+import { DashboardView } from "../components/artifacts/dashboard";
 import { affectsArtifacts } from "../hooks/use-artifact-refresh";
 
 const ref = { id: "art-123456789012", revision: 2, title: "Sales report", kind: "markdown" } as const;
 const meta = { ...ref, author: "bot", createdAt: "2026-01-01", messageId: "m", restoredFrom: null, formatVersion: 1 } as const;
 const render = (version: ArtifactVersion) => renderToStaticMarkup(createElement(ArtifactPreview, { version }));
+
+test("dashboard rows and badges show escaped text, calendar dates, missing values and numeric formats", () => {
+  const data = dashboardSchema.parse({ panels: [
+    { type: "metric", title: "Latest", value: "2026-12-12", format: "date" },
+    { type: "metric", title: "Complete", value: 97.5, format: "percent" },
+    { type: "metric", title: "Checksum", value: "<b>Passed</b>", status: "success" },
+    { type: "table", title: "Jobs", columns: ["Name", "Count", "Encrypted", "Check"], rows: [
+      ["<script>bad</script>", 1200, true, { value: "Missing", status: "warning" }], ["Vault", 0, false, null],
+    ] },
+    { type: "table", title: "Costs", format: "currency", labels: ["Jan"], series: [{ label: "USD", values: [3] }] },
+  ] });
+  const html = renderToStaticMarkup(createElement(DashboardView, { data }));
+  for (const text of ["2026-12-12", "Dec 12, 2026", "97.5%", "&lt;b&gt;Passed", "tone-ok", 'aria-label="Jobs"', "1,200", "Yes", "No data", "Missing", "tone-warn", "$3.00"]) {
+    expect(html).toContain(text);
+  }
+  expect(html).not.toMatch(/<script>|<b>/);
+});
 
 test("a live reply leaves the viewer alone until a matching revision is published or removed", () => {
   const thread = { topic: "thread", threadId: "chat" } as const;

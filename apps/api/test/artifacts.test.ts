@@ -83,6 +83,7 @@ test("tool calls publish one card per trigger, pin old versions and resolve quot
   expect(ref.revision).toBe(1);
   expect(JSON.stringify(listMessages(thread.id))).not.toContain(input.source);
   const m = listMessages(thread.id).at(-1)!;
+  expect(m.answering).toBe(first.message.id);
   expect(getMessage(m.id)?.artifact).toEqual(ref);
   expect(await first.call("read_artifact", { id: ref.id })).toContain(input.source);
   const second = turn();
@@ -95,6 +96,31 @@ test("tool calls publish one card per trigger, pin old versions and resolve quot
   for (let i = 0; i < 32; i++) postMessage({ threadId: thread.id, author: bot.id, body: "Hello" });
   expect(promptFor(bot, thread, turn(m.id).message, [bot])).toContain(`artifact ${ref.id} revision 1`);
   expect(artifactHistory(scope, ref.id).versions.map((v) => v.revision)).toEqual([2, 1]);
+});
+
+test("dashboard tools give safe field paths and accept a corrected create and update in the same turns", async () => {
+  const { turn, scope, thread } = fixture();
+  const first = turn();
+  const create = (panels: unknown[]) => first.call("create_artifact", { kind: "dashboard", title: "Backups", source: JSON.stringify({ panels }) });
+  const metric = { type: "metric", title: "Last weekly", value: "December 12" };
+  const table = { type: "table", title: "Weekly", columns: ["Job", "Copies", "Check"], rows: [["Vaultwarden", 7, { value: "Passed", status: "success" }]] };
+  await expect(create([metric, { ...table, rows: [["B2"]] }])).rejects.toThrow("panels[1].rows[0]");
+  await expect(create([{ ...table, rows: [["B2", 3, { value: "Passed", status: "unknown" }]] }])).rejects.toThrow("panels[0].rows[0][2].status");
+  await expect(create([{ type: "bar", title: "Copies", labels: ["Weekly"], series: [{ label: "Count", values: ["oops"] }] }])).rejects.toThrow("panels[0].series[0].values[0]");
+  await expect(create([{ ...metric, privateKeyToHide: "privateValueToHide" }])).rejects.toThrow(/^invalid_source: panels\[0\] has unsupported fields\. Remove extra keys\.$/);
+  await expect(first.call("create_artifact", { ...input, kind: "dashboard", source: "{secret" })).rejects.toThrow("source must be a JSON string");
+  expect(listMessages(thread.id)).toHaveLength(1);
+  const ref = await create([metric, table]) as ArtifactRef;
+  expect(readArtifact(scope, ref.id)).toMatchObject({ data: { panels: [metric, table] } });
+  const second = turn();
+  const update = (value: string) => second.call("update_artifact", {
+    id: ref.id, baseRevision: 1, source: JSON.stringify({ panels: [{ ...metric, value, format: "date" }, table] }),
+  });
+  await expect(update("2026-02-30")).rejects.toThrow("panels[0].value");
+  await expect(update("2026-12-12")).resolves.toMatchObject({ revision: 2 });
+  expect(listMessages(thread.id).filter((m) => m.artifact).map((m) => m.answering)).toEqual([first.message.id, second.message.id]);
+  setSecret(scope.userId, "KEY", "Vaultwarden");
+  expect(() => readArtifact(scope, ref.id)).toThrow("private");
 });
 
 test("REST ownership, downloads, restore, conflicts, tombstones and thread isolation", async () => {
@@ -183,7 +209,7 @@ test("invalid and aborted writes leave no card, and private work results never e
   clearWork(scope.threadId, actor.botId);
 });
 
-test("a native provider creates and reads a card without putting the source in activity or chat exports", async () => {
+test("a native provider can correct a rejected dashboard and read the saved card without leaking source to activity or exports", async () => {
   const { scope, thread, turn, bot } = fixture();
   const { message } = turn();
   const tools = baseTools({
@@ -192,13 +218,16 @@ test("a native provider creates and reads a card without putting the source in a
   });
   const logs: string[] = [];
   const requests: string[] = [];
+  const draft = (format: string) => ({ kind: "dashboard", title: "Backups",
+    source: JSON.stringify({ panels: [{ type: "metric", title: "Last run", value: "December 12", format }] }),
+  });
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
     async fetch(request) {
       requests.push(await request.text());
-      if (requests.length === 3) return Response.json({ choices: [{ message: { content: "Saved." }, finish_reason: "stop" }] });
-      const create = requests.length === 1;
-      const args = create ? input : { id: listMessages(thread.id).at(-1)?.artifact?.id };
+      if (requests.length === 4) return Response.json({ choices: [{ message: { content: "Saved." }, finish_reason: "stop" }] });
+      const create = requests.length < 3;
+      const args = create ? draft(requests.length === 1 ? "date" : "text") : { id: listMessages(thread.id).at(-1)?.artifact?.id };
       const call = { id: "call" + requests.length, function: { name: create ? "create_artifact" : "read_artifact", arguments: JSON.stringify(args) } };
       return Response.json({ choices: [{ message: { tool_calls: [call] }, finish_reason: "tool_calls" }] });
     },
@@ -206,20 +235,21 @@ test("a native provider creates and reads a card without putting the source in a
   try {
     const result = await nativeTurn({
       access: { kind: "openai", baseUrl: `http://127.0.0.1:${server.port}`, token: "test" },
-      model: "test", instructions: "Make a document", prompt: message.body, tools, maxSteps: 3,
+      model: "test", instructions: "Make a dashboard", prompt: message.body, tools, maxSteps: 4,
       onLog: (line) => logs.push(line),
       onStep: (step) => recordStep(scope.threadId, bot.id, step),
     });
     expect(result.text).toBe("Saved.");
     expect(requests[0]).toContain("update_artifact");
-    expect(requests[2]).toContain(input.source);
-    expect(logs.join("")).not.toContain(input.source);
-    expect(JSON.stringify(workFor(thread.id))).not.toContain(input.source);
+    expect(JSON.parse(requests[1]).messages.at(-1).content).toContain("invalid_source: panels[0].value");
+    expect(JSON.parse(requests[3]).messages.at(-1).content).toContain(draft("text").source);
+    expect(logs.join("")).not.toContain("December 12");
+    expect(JSON.stringify(workFor(thread.id))).not.toContain("December 12");
     const text = chatMarkdown({ id: thread.id, name: bot.name, kind: "bot", members: [] }, listMessages(thread.id), {
       nameOf: (id) => id, redact: (s) => s, fileOf: () => null, chatName: () => null, cardOf: () => null, timeZone: "UTC",
     });
-    expect(text).toContain("Notes · markdown · v1");
-    expect(text).not.toContain(input.source);
+    expect(text).toContain("Backups · dashboard · v1");
+    expect(text).not.toContain("December 12");
   } finally {
     clearWork(thread.id, bot.id);
     await server.stop(true);

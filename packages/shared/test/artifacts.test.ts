@@ -28,3 +28,20 @@ test("dashboard schemas reject unknown configuration, invalid series and oversiz
   const many = { ...panel, labels: Array(501).fill("x"), series: [{ label: "A", values: Array(501).fill(1) }] };
   expect(dashboardSchema.safeParse({ panels: [many, many] }).success).toBe(false);
 });
+
+test("dashboards mix text, dates, status and row tables with earlier numeric panels", () => {
+  const metric = { type: "metric", title: "Last backup", value: "December 12" };
+  const badge = { value: "Passed", status: "success" };
+  const table = { type: "table", title: "B2", columns: ["Job", "Copies", "Result"], rows: [["Weekly", 3, null], ["Vaultwarden", 7, badge]] };
+  const series = { type: "table", title: "History", labels: ["Mon"], series: [{ label: "Copies", values: [5] }] };
+  const panels = [metric, { ...metric, ...badge }, { ...metric, value: "2024-02-29", format: "date" }, table, series, { ...metric, value: 98, format: "percent" }];
+  expect(dashboardSchema.parse({ panels }).panels).toMatchObject(panels);
+  for (const invalid of [
+    { ...metric, status: "url" }, { ...metric, value: "2025-02-29", format: "date" }, { ...metric, format: "currency" },
+    { ...metric, value: " " }, { ...metric, value: Infinity }, { ...table, columns: ["Job", "Job", "Other"] },
+    { ...table, rows: [["Weekly", 3]] }, { ...table, rows: [["Weekly", 3, { ...badge, html: "x" }]] },
+    { ...table, rows: [["Weekly", 3, "x".repeat(241)]] }, { ...table, ...series }, { ...table, rows: Array(334).fill(table.rows[0]) },
+  ]) {
+    expect(dashboardSchema.safeParse({ panels: [invalid] }).success).toBe(false);
+  }
+});
