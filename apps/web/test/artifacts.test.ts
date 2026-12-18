@@ -4,10 +4,24 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ArtifactCard } from "../components/artifacts/artifact-card";
 import { ArtifactPreview } from "../components/artifacts/artifact-preview";
+import { affectsArtifacts } from "../hooks/use-artifact-refresh";
 
 const ref = { id: "art-123456789012", revision: 2, title: "Sales report", kind: "markdown" } as const;
 const meta = { ...ref, author: "bot", createdAt: "2026-01-01", messageId: "m", restoredFrom: null, formatVersion: 1 } as const;
 const render = (version: ArtifactVersion) => renderToStaticMarkup(createElement(ArtifactPreview, { version }));
+
+test("a live reply leaves the viewer alone until a matching revision is published or removed", () => {
+  const thread = { topic: "thread", threadId: "chat" } as const;
+  const revision = { ...thread, artifactId: ref.id };
+  expect(affectsArtifacts({ ...thread, topic: "writing", botId: "bot", text: "Working" }, "chat", ref.id)).toBe(false);
+  expect(affectsArtifacts(thread, "chat", ref.id)).toBe(false);
+  expect(affectsArtifacts(revision, "other")).toBe(false);
+  expect(affectsArtifacts(revision, "chat", "another")).toBe(false);
+  expect(affectsArtifacts(revision, "chat", ref.id)).toBe(true);
+  expect(affectsArtifacts({ ...thread, cleared: true }, "chat", ref.id)).toBe(true);
+  expect(affectsArtifacts(revision)).toBe(true);
+  expect(affectsArtifacts({ topic: "open" }, "chat", ref.id)).toBe(true);
+});
 
 test("artifact cards escape titles, announce the pinned version and disable deleted versions", () => {
   const card = (removed?: true) => renderToStaticMarkup(createElement(ArtifactCard, {

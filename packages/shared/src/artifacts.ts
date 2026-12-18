@@ -6,8 +6,24 @@ export type ArtifactKind = (typeof ARTIFACT_KINDS)[number];
 export const ARTIFACT_BYTES = 16 * 1024;
 export const ARTIFACT_QUOTA = 25 * 1024 * 1024;
 export const ARTIFACT_TITLE = 100;
+export const ARTIFACT_RETENTION = [0, 30, 60, 90] as const;
+export type ArtifactRetention = (typeof ARTIFACT_RETENTION)[number];
+export const ARTIFACT_PAGE_SIZE = 50;
 
 export type ArtifactRef = { id: string; kind: ArtifactKind; title: string; revision: number; removed?: true };
+export type ArtifactSummary = ArtifactRef & {
+  threadId: string;
+  chat: string;
+  messageId: string | null;
+  updatedAt: string;
+  bytes: number;
+};
+export type ArtifactLibrary = {
+  items: ArtifactSummary[];
+  total: number;
+  usage: { artifacts: number; chats: number; bytes: number; quota: number };
+  keepDays: ArtifactRetention;
+};
 export type ArtifactRevision = ArtifactRef & { author: string; messageId: string | null; createdAt: string; restoredFrom: number | null };
 export type ArtifactHistory = { writesEnabled: boolean; latest: number; versions: ArtifactRevision[]; before: number | null };
 export type Dashboard = z.infer<typeof dashboardSchema>;

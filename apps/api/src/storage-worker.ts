@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { statSync } from "node:fs";
+import { pruneArtifacts } from "./data/artifact-removal.ts";
 
 // The database's heavy jobs, on a connection of their own in a worker, so the API's one thread keeps
 // answering. Reads in WAL mode never wait on the API's writes; the deletes go in small batches, so a
@@ -9,7 +10,7 @@ import { statSync } from "node:fs";
 export type StorageJob =
   | { op: "stats"; file: string }
   | { op: "backup"; file: string; dest: string }
-  | { op: "prune"; file: string; usageBefore: string | null; filesBefore: string | null };
+  | { op: "prune"; file: string; usageBefore: string | null; filesBefore: string | null; at: string };
 
 export type StorageReply = { result: unknown } | { error: string };
 
@@ -25,7 +26,7 @@ export type Stats = {
   usageCount: number;
 };
 
-export type Pruned = { usage: number; files: number; freedBytes: number };
+export type Pruned = { usage: number; files: number; artifacts: number; freedBytes: number };
 
 // A row of the usage table is a few short fields; this is roughly what one takes on disk.
 const USAGE_ROW_BYTES = 160;
@@ -82,9 +83,9 @@ function backup(file: string, dest: string): number {
   return size(dest);
 }
 
-function prune(file: string, usageBefore: string | null, filesBefore: string | null): Pruned {
+function prune({ file, usageBefore, filesBefore, at }: Extract<StorageJob, { op: "prune" }>): Pruned & { threads: string[] } {
   const db = open(file);
-  const out: Pruned = { usage: 0, files: 0, freedBytes: 0 };
+  const out: Pruned & { threads: string[] } = { usage: 0, files: 0, artifacts: 0, freedBytes: 0, threads: [] };
   try {
     if (usageBefore) {
       for (;;) {
@@ -118,7 +119,11 @@ function prune(file: string, usageBefore: string | null, filesBefore: string | n
         out.freedBytes += bytes;
       }
     }
-    if (out.usage || out.files) db.exec("PRAGMA wal_checkpoint(PASSIVE)");
+    const removed = pruneArtifacts(db, at);
+    out.artifacts = removed.count;
+    out.threads = removed.threads;
+    out.freedBytes += removed.freedBytes;
+    if (out.usage || out.files || out.artifacts) db.exec("PRAGMA wal_checkpoint(PASSIVE)");
   } finally {
     db.close();
   }
@@ -149,7 +154,7 @@ declare const self: Worker;
 self.onmessage = (event: MessageEvent<StorageJob>) => {
   const job = event.data;
   try {
-    const result = job.op === "stats" ? stats(job.file) : job.op === "backup" ? backup(job.file, job.dest) : prune(job.file, job.usageBefore, job.filesBefore);
+    const result = job.op === "stats" ? stats(job.file) : job.op === "backup" ? backup(job.file, job.dest) : prune(job);
     postMessage({ result } satisfies StorageReply);
   } catch (error) {
     postMessage({ error: error instanceof Error ? error.message : String(error) } satisfies StorageReply);

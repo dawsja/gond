@@ -19,7 +19,7 @@ type Props = {
   threadId: string;
   initial: Pick<ArtifactRef, "id" | "revision">;
   onClose: () => void;
-  onAsk: (id: string, author: string, artifact: ArtifactRef) => void;
+  onAsk?: (id: string, author: string, artifact: ArtifactRef) => void;
 };
 
 function narrow() {
@@ -31,6 +31,7 @@ const widthOf = (n: number) => Math.min(65, Math.max(38, Math.round(n)));
 export function ArtifactViewer({ threadId, initial, onClose, onAsk }: Props) {
   const { version, revision, history, error, select, loadMore, change, refresh, download } = useArtifact(threadId, initial);
   const [mobile, setMobile] = useState(narrow);
+  const sheet = mobile || !onAsk;
   const [width, setWidth] = useState(53);
   const [mode, setMode] = useState("preview");
   const [confirm, setConfirm] = useState<{ action: "restore" | "delete"; base: number }>();
@@ -47,13 +48,13 @@ export function ArtifactViewer({ threadId, initial, onClose, onAsk }: Props) {
   }, []);
 
   useEffect(() => {
-    if (mobile) return;
+    if (sheet) return;
     const trigger = document.activeElement;
     close.current?.focus({ preventScroll: true });
     return () => {
       if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
     };
-  }, [mobile]);
+  }, [sheet]);
 
   const content = (
     <>
@@ -110,7 +111,7 @@ export function ArtifactViewer({ threadId, initial, onClose, onAsk }: Props) {
           </>
         ) : <Skeleton className="m-5 h-48" />}
       </div>
-      {version && latest && (
+      {version && latest && onAsk && (
         <footer className="flex flex-wrap items-center gap-2 border-t p-4">
           <Button className="mr-auto text-muted-foreground" size="icon" variant="ghost" aria-label="Delete artifact" title="Delete artifact" onClick={() => setConfirm({ action: "delete", base: latest })}><Trash2 /></Button>
           {history.writesEnabled && latest > revision && <Button onClick={() => setConfirm({ action: "restore", base: latest })}><RotateCcw />Restore</Button>}
@@ -132,9 +133,9 @@ export function ArtifactViewer({ threadId, initial, onClose, onAsk }: Props) {
     </>
   );
 
-  if (mobile) return (
+  if (sheet) return (
     <Sheet open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <SheetContent showCloseButton={false} className="gap-0 pt-(--safe-top) pb-(--safe-bottom) data-[side=right]:w-full data-[side=right]:sm:max-w-none">
+      <SheetContent data-no-swipe-back="" showCloseButton={false} className={`gap-0 pt-(--safe-top) pb-(--safe-bottom) data-[side=right]:w-full ${mobile ? "data-[side=right]:sm:max-w-none" : "data-[side=right]:sm:max-w-3xl"}`}>
         <SheetTitle className="sr-only">{version?.title ?? "Artifact"}</SheetTitle>
         {content}
       </SheetContent>

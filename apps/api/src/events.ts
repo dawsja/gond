@@ -27,8 +27,8 @@ export function emit(event: LiveEvent) {
 }
 
 export const botsChanged = (userId?: string | null) => emit(userId ? { topic: "bots", userId } : { topic: "bots" });
-export const threadChanged = (threadId: string, cleared?: true) => {
-  emit(cleared ? { topic: "thread", threadId, cleared } : { topic: "thread", threadId });
+export const threadChanged = (threadId: string, change?: true | { artifactId: string }) => {
+  emit({ topic: "thread", threadId, ...(change === true ? { cleared: true as const } : change) });
   botsChanged(threadOwner(threadId));
 };
 /** A card or saved rule of this profile's changed; one with no owner left is nobody's to reload. */

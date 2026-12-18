@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ARTIFACT_BYTES, ARTIFACT_KINDS, ARTIFACT_TITLE, type Expression } from "./artifacts.ts";
+import { ARTIFACT_BYTES, ARTIFACT_KINDS, ARTIFACT_PAGE_SIZE, ARTIFACT_RETENTION, ARTIFACT_TITLE, type Expression } from "./artifacts.ts";
 import { MAX_APPROVAL_NOTE } from "./approvals.ts";
 import { APPROVAL_LEVELS, BOT_COLORS, BOT_EXPRESSIONS, BOT_LIMITS, BOT_SHAPES } from "./bots.ts";
 import { MCP_TRANSPORTS } from "./mcp.ts";
@@ -149,6 +149,22 @@ export const readArtifactSchema = z.strictObject({ id: artifactId, revision: rev
 export const updateArtifactSchema = z.strictObject({ id: artifactId, baseRevision: revision, title: artifactTitle.optional(), source });
 export const restoreArtifactSchema = z.strictObject({ revision, baseRevision: revision, requestId: z.uuid() });
 export const deleteArtifactSchema = z.strictObject({ baseRevision: revision });
+export const artifactRetentionSchema = z.strictObject({ keepDays: z.literal(ARTIFACT_RETENTION) });
+const artifactThreadId = z.string().min(1).max(128);
+export const artifactFiltersSchema = z.strictObject({
+  threadId: artifactThreadId.optional(),
+  kind: artifactKindSchema.optional(),
+  q: z.string().trim().max(ARTIFACT_TITLE).optional(),
+  age: z.enum(["30", "60", "90"]).optional(),
+  limit: z.coerce.number().int().min(1).max(ARTIFACT_PAGE_SIZE).default(ARTIFACT_PAGE_SIZE),
+  offset: z.coerce.number().int().min(0).max(1_000_000_000).default(0),
+});
+export const bulkDeleteArtifactsSchema = z.strictObject({
+  items: z.array(z.strictObject({ id: artifactId, threadId: artifactThreadId, baseRevision: revision })).min(1).max(ARTIFACT_PAGE_SIZE)
+    .refine((items) => new Set(items.map((item) => item.id)).size === items.length),
+});
+export type ArtifactFilters = z.infer<typeof artifactFiltersSchema>;
+export type ArtifactDeletion = z.infer<typeof bulkDeleteArtifactsSchema>["items"][number];
 
 const label = z.string().trim().min(1).max(80);
 const amount = z.number().min(-1e15).max(1e15);

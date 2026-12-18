@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Hono } from "hono";
-import { botInputSchema, type ArtifactRef } from "@gond/shared";
+import { ARTIFACT_QUOTA, botInputSchema, type ArtifactLibrary, type ArtifactRef } from "@gond/shared";
+import { pruneDatabase } from "../src/backup.ts";
 import { type Env } from "../src/app.ts";
 import { chatMarkdown } from "../src/chat-export.ts";
 import { nativeTurn } from "../src/native.ts";
@@ -73,12 +74,12 @@ test("tool calls publish one card per trigger, pin old versions and resolve quot
   const first = turn();
   const events: string[] = [];
   const stop = subscribe((e) => {
-    if (e.topic === "thread" && e.threadId === thread.id) events.push(listMessages(thread.id).at(-1)?.artifact?.title ?? "");
+    if (e.topic === "thread" && e.threadId === thread.id) events.push(e.artifactId + ":" + listMessages(thread.id).at(-1)?.artifact?.title);
   });
   const ref = await first.call("create_artifact", input) as ArtifactRef;
   expect(await first.call("create_artifact", input)).toEqual(ref);
   stop();
-  expect(events).toEqual(["Notes"]);
+  expect(events).toEqual([ref.id + ":Notes"]);
   expect(ref.revision).toBe(1);
   expect(JSON.stringify(listMessages(thread.id))).not.toContain(input.source);
   const m = listMessages(thread.id).at(-1)!;
@@ -330,4 +331,105 @@ test("full revisions survive a database reopen and pagination excludes the previ
   expect(artifactHistory(scope, id, page.before!).versions.map((v) => v.revision)).toEqual([1]);
   expect(readArtifact(scope, id).source).toBe("Revision 51");
   expect(readArtifact(scope, id, 1).source).toBe(input.source);
+});
+
+function libraryApp(profile: string) {
+  const app = new Hono<Env>();
+  app.use("*", async (c, next) => { c.set("profile", profile); await next(); });
+  app.route("/api", artifactRoutes());
+  const request = (suffix = "", init?: RequestInit) => app.request("/api/artifacts" + suffix, init);
+  return {
+    request,
+    list: async (query = "") => (await request(query)).json() as Promise<ArtifactLibrary>,
+    remove: (items: unknown[]) => request("/bulk-delete", { method: "POST", body: JSON.stringify({ items }) }),
+    retention: (keepDays: number) => request("/retention", { method: "PUT", body: JSON.stringify({ keepDays }) }),
+  };
+}
+
+test("the profile library searches safe latest titles and filters by chat, age and kind without changing quota totals", async () => {
+  const a = fixture();
+  const b = fixture(a.scope.userId);
+  const foreign = fixture();
+  const app = libraryApp(a.scope.userId);
+  const first = saveArtifact({ type: "create", actor: a.turn().actor, input });
+  const second = saveArtifact({ type: "create", actor: b.turn().actor, input: { kind: "html", title: "Invitation", source: "<p>Hi</p>" } });
+  saveArtifact({ type: "create", actor: foreign.turn().actor, input });
+  saveArtifact({ type: "update", actor: a.turn().actor, input: { id: first.id, baseRevision: 1, title: "Été 100%", source: "€" } });
+  ensureDatabase().query("UPDATE gond_artifact_versions SET created_at = ? WHERE artifact_id = ?").run(new Date(Date.now() - 45 * 86400000).toISOString(), second.id);
+  const page = await app.list("?limit=1");
+  expect(page.total).toBe(2);
+  expect(page.usage).toEqual({ artifacts: 2, chats: 2, quota: ARTIFACT_QUOTA, bytes: Buffer.byteLength(input.source + "€<p>Hi</p>") });
+  expect(page.items).toHaveLength(1);
+  expect(page.items[0]).toMatchObject({ id: first.id, revision: 2, chat: a.bot.name, threadId: a.thread.id, bytes: Buffer.byteLength(input.source + "€") });
+  expect(page.items[0]).not.toHaveProperty("source");
+  expect((await app.list("?offset=1")).items[0].id).toBe(second.id);
+  expect((await app.list("?q=Notes")).total).toBe(0);
+  expect((await app.list("?q=ÉTÉ%20100%25&kind=markdown&threadId=" + a.thread.id)).total).toBe(1);
+  expect((await app.list("?age=30&kind=html")).items.map((row) => row.id)).toEqual([second.id]);
+  expect((await app.list("?age=60")).total).toBe(0);
+  expect((await app.list("?threadId=" + b.thread.id)).usage).toEqual(page.usage);
+  expect((await app.request("?threadId=" + foreign.thread.id)).status).toBe(404);
+  for (const query of ["?kind=script", "?age=0", "?limit=51", "?userId=someone"]) expect((await app.request(query)).status).toBe(400);
+  expect((await app.request()).headers.get("cache-control")).toContain("no-store");
+  expect((await app.request("", { headers: { "sec-fetch-site": "cross-site" } })).status).toBe(403);
+  setSecret(a.scope.userId, "PRIVATE", "Invitation");
+  expect((await app.list("?q=Invitation")).total).toBe(0);
+  expect(JSON.stringify(await app.list())).not.toContain("Invitation");
+});
+
+test("bulk removal is atomic across chats, rejects stale and foreign items and keeps messages", async () => {
+  const a = fixture();
+  const b = fixture(a.scope.userId);
+  const foreign = fixture();
+  const app = libraryApp(a.scope.userId);
+  const [one, two, other] = [a, b, foreign].map((chat) => ({
+    threadId: chat.thread.id, id: saveArtifact({ type: "create", actor: chat.turn().actor, input }).id, baseRevision: 1,
+  }));
+  saveArtifact({ type: "update", actor: b.turn().actor, input: { id: two.id, baseRevision: 1, source: "Edited" } });
+  const before = listMessages(b.thread.id).map((m) => m.body);
+  expect((await app.remove([])).status).toBe(400);
+  expect((await app.remove([one, one])).status).toBe(400);
+  expect((await app.remove([one, other])).status).toBe(404);
+  expect((await app.remove([one, { ...other, threadId: a.thread.id }])).status).toBe(404);
+  expect((await app.remove([one, two])).status).toBe(409);
+  expect(readArtifact(a.scope, one.id).source).toBe(input.source);
+  expect((await app.remove([one, { ...two, baseRevision: 2 }])).status).toBe(204);
+  expect((await app.list()).usage).toMatchObject({ artifacts: 0, bytes: 0, chats: 0 });
+  expect(listMessages(b.thread.id).map((m) => m.body)).toEqual(before);
+  expect(listMessages(b.thread.id).filter((m) => m.artifact?.removed)).toHaveLength(2);
+  expect(readArtifact(foreign.scope, other.id).source).toBe(input.source);
+});
+
+test("daily worker prunes by latest revision only for opted-in profiles, even with server retention off", async () => {
+  const a = fixture();
+  const b = fixture();
+  const app = libraryApp(a.scope.userId);
+  const other = libraryApp(b.scope.userId);
+  expect(await (await app.request("/retention")).json()).toEqual({ keepDays: 0 });
+  expect((await app.retention(10)).status).toBe(400);
+  for (const days of [90, 60, 0, 30]) expect((await app.retention(days)).status).toBe(200);
+  expect((await other.list()).keepDays).toBe(0);
+  const at = new Date();
+  const old = new Date(at.getTime() - 30 * 86400000).toISOString();
+  const [expired, recent, exempt] = [a, a, b].map((chat) => {
+    const { id } = saveArtifact({ type: "create", actor: chat.turn().actor, input });
+    ensureDatabase().query("UPDATE gond_artifact_versions SET created_at = ? WHERE artifact_id = ?").run(old, id);
+    return id;
+  });
+  saveArtifact({ type: "update", actor: a.turn().actor, input: { id: recent, baseRevision: 1, source: "Keep" } });
+  closeDb();
+  resetDbReady();
+  expect((await app.list()).keepDays).toBe(30);
+  const changed: string[] = [];
+  const stop = subscribe((e) => { if (e.topic === "thread" && e.cleared) changed.push(e.threadId); });
+  try {
+    expect(await pruneDatabase(at)).toMatchObject({ artifacts: 1, freedBytes: Buffer.byteLength(input.source) });
+    expect(await pruneDatabase(at)).toMatchObject({ artifacts: 0, freedBytes: 0 });
+  } finally { stop(); }
+  expect(changed).toEqual([a.thread.id]);
+  expect(() => readArtifact(a.scope, expired)).toThrow("removed");
+  expect(readArtifact(a.scope, recent, 1).source).toBe(input.source);
+  expect(readArtifact(b.scope, exempt).source).toBe(input.source);
+  expect((await app.retention(0)).status).toBe(200);
+  expect((await pruneDatabase(new Date(at.getTime() + 91 * 86400000))).artifacts).toBe(0);
 });

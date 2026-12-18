@@ -1262,8 +1262,8 @@ export function Conversation({ threadId }: { threadId: string }) {
       {artifact ? (
         <ArtifactViewer key={artifact.key} threadId={threadId} initial={artifact.ref} onClose={() => setArtifact(null)}
           onAsk={(id, author, ref) => replyTo({ id, author, artifact: ref, body: "", attachments: [] })} />
-      ) : panel && info ? <RightPanel thread={info.thread} bot={bot} screen={screenProps} /> : null}
-      {info ? <DetailsSheet open={details} onOpenChange={setDetails} thread={info.thread} bot={bot} screen={screenProps} /> : null}
+      ) : panel && info ? <RightPanel thread={info.thread} bot={bot} screen={screenProps} onArtifact={openArtifact} /> : null}
+      {info ? <DetailsSheet open={details} onOpenChange={setDetails} thread={info.thread} bot={bot} screen={screenProps} onArtifact={(ref) => { setDetails(false); openArtifact(ref); }} /> : null}
       {screen ? <ScreenPanel botId={screen} expanded onExpand={() => setScreen(screen)} onCollapse={() => setScreen(null)} /> : null}
       {nativeChrome && chips.length ? (
         // The room's faces, unseen, for the app's @mention chips.

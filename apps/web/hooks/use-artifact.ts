@@ -1,8 +1,8 @@
 "use client";
 
 import type { ArtifactHistory, ArtifactRef, ArtifactVersion } from "@gond/shared";
-import { useEffect, useState } from "react";
-import { pollInterval, useLiveEvents } from "@/components/hq/live-events";
+import { useState } from "react";
+import { useArtifactRefresh } from "./use-artifact-refresh";
 import { api, post } from "@/lib/api";
 
 export function useArtifact(threadId: string, initial: Pick<ArtifactRef, "id" | "revision">) {
@@ -11,26 +11,10 @@ export function useArtifact(threadId: string, initial: Pick<ArtifactRef, "id" | 
   const [history, setHistory] = useState<ArtifactHistory>();
   const [loaded, setLoaded] = useState<ArtifactVersion>();
   const [error, setError] = useState<string>();
-  const [generation, setGeneration] = useState(0);
   const [pages, setPages] = useState(1);
   const url = base + "/versions/" + revision;
-  const refresh = () => setGeneration((n) => n + 1);
-  const live = useLiveEvents((event) => {
-    if (event.topic === "open" || (event.topic === "thread" && event.threadId === threadId)) refresh();
-  });
-  useEffect(() => {
-    const timer = window.setInterval(refresh, pollInterval(live, 8000));
-    window.addEventListener("focus", refresh);
-    return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
-    };
-  }, [live]);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    async function load() {
+  const refresh = useArtifactRefresh({ key: url + ":" + pages, threadId, artifactId: initial.id }, async (signal) => {
+    try {
       const [version, list] = await Promise.all([api<ArtifactVersion>(url, { signal }), api<ArtifactHistory>(base, { signal })]);
       for (let i = 1; i < pages && list.before; i++) {
         const next = await api<ArtifactHistory>(base + "?before=" + list.before, { signal });
@@ -41,15 +25,13 @@ export function useArtifact(threadId: string, initial: Pick<ArtifactRef, "id" | 
       setLoaded((old) => old?.revision === version.revision && old.source === version.source ? old : version);
       setHistory(list);
       setError(undefined);
-    }
-    void load().catch((failure) => {
+    } catch (failure) {
       if (signal.aborted) return;
       setLoaded(undefined);
       setHistory(undefined);
-      setError(failure.message);
-    });
-    return () => controller.abort();
-  }, [base, url, generation, pages]);
+      setError(failure instanceof Error ? failure.message : "Couldn't load this version");
+    }
+  });
 
   async function change(action: "restore" | "delete", baseRevision: number) {
     try {

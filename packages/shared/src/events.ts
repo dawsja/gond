@@ -8,7 +8,7 @@ import type { WorkStep } from "./work.ts";
 export type LiveEvent =
 
   | { topic: "bots"; userId?: string }
-  | { topic: "thread"; threadId: string; cleared?: true }
+  | { topic: "thread"; threadId: string; cleared?: true; artifactId?: string }
   | { topic: "reactions"; threadId: string; messageId: string; reactions: Reaction[] }
   | { topic: "activity"; threadId: string; botId: string; line: string | null }
   /**

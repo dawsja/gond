@@ -1265,6 +1265,7 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
     PRIMARY KEY (artifact_id, revision)
   );
   `,
+  `ALTER TABLE gond_user_prefs ADD COLUMN artifact_keep_days INTEGER NOT NULL DEFAULT 0 CHECK (artifact_keep_days IN (0, 30, 60, 90));`,
 ];
 
 /**

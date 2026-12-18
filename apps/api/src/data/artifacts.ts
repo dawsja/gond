@@ -1,14 +1,16 @@
 import { createHash } from "node:crypto";
 import {
   ARTIFACT_BYTES, ARTIFACT_QUOTA, calculatorSchema, createArtifactSchema, dashboardSchema, restoreArtifactSchema, updateArtifactSchema,
-  type ArtifactHistory, type ArtifactKind, type ArtifactRef, type ArtifactRevision, type ArtifactVersion,
+  type ArtifactHistory, type ArtifactKind, type ArtifactLibrary, type ArtifactRef, type ArtifactRetention, type ArtifactRevision, type ArtifactSummary, type ArtifactVersion,
+  type ArtifactFilters, type ArtifactDeletion,
 } from "@gond/shared";
 import { staticMarkup } from "../artifact-markup.ts";
 import { env } from "../config.ts";
 import { ensureDatabase, transaction } from "../db/init.ts";
-import { threadChanged } from "../events.ts";
+import { settingsChanged, threadChanged } from "../events.ts";
 import { newId, now } from "../ids.ts";
 import { artifactRedactor } from "./artifact-secrets.ts";
+import { removeArtifactSources } from "./artifact-removal.ts";
 import { insertMessage, threadOwner } from "./threads.ts";
 
 export const artifactWritesEnabled = () => env("ARTIFACT_WRITES") !== "0";
@@ -174,16 +176,75 @@ export function saveArtifact(change: Change): ArtifactRef {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`).run(id, revision, message, author, key, requestHash, title, source, hash(source), bytes, restored?.revision ?? null, at);
     return { id, kind, title, revision };
   });
-  threadChanged(threadId);
+  threadChanged(threadId, { artifactId: id });
   return result;
 }
 
-export function deleteArtifact(scope: Scope, id: string, baseRevision: number) {
+export function artifactRetention(userId: string): ArtifactRetention {
+  const prefs = ensureDatabase().query("SELECT artifact_keep_days FROM gond_user_prefs WHERE user_id = ?").get(userId) as { artifact_keep_days: ArtifactRetention } | null;
+  return prefs?.artifact_keep_days ?? 0;
+}
+
+export function setArtifactRetention(userId: string, keepDays: ArtifactRetention) {
+  ensureDatabase().query(`INSERT INTO gond_user_prefs (user_id, artifact_keep_days, updated_at) VALUES (?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET artifact_keep_days = excluded.artifact_keep_days, updated_at = excluded.updated_at`).run(userId, keepDays, now());
+  settingsChanged(userId);
+}
+
+export function listArtifacts(userId: string, filters: ArtifactFilters): ArtifactLibrary {
+  const db = ensureDatabase();
+  const usage = db.query(`
+    SELECT COUNT(DISTINCT a.id) AS artifacts, COUNT(DISTINCT a.thread_id) AS chats, COALESCE(SUM(v.bytes), 0) AS bytes
+    FROM gond_threads t JOIN gond_artifacts a ON a.thread_id = t.id JOIN gond_artifact_versions v ON v.artifact_id = a.id
+    WHERE t.user_id = ? AND a.removed_at IS NULL
+  `).get(userId) as Omit<ArtifactLibrary["usage"], "quota">;
+  const before = filters.age ? new Date(Date.now() - Number(filters.age) * 86_400_000).toISOString() : null;
+  const rows = db.query<ArtifactSummary, [string, string | null, string | null, string | null]>(`
+    SELECT a.id, a.kind, a.thread_id AS threadId, t.name AS chat, v.title, v.revision,
+      v.created_at AS updatedAt, v.message_id AS messageId,
+      (SELECT SUM(bytes) FROM gond_artifact_versions WHERE artifact_id = a.id) AS bytes
+    FROM gond_threads t JOIN gond_artifacts a ON a.thread_id = t.id
+    JOIN gond_artifact_versions v ON v.artifact_id = a.id AND v.revision = (
+      SELECT MAX(revision) FROM gond_artifact_versions WHERE artifact_id = a.id
+    )
+    WHERE t.user_id = ?1 AND a.removed_at IS NULL AND (?2 IS NULL OR a.thread_id = ?2)
+      AND (?3 IS NULL OR a.kind = ?3) AND (?4 IS NULL OR v.created_at <= ?4)
+    ORDER BY v.created_at DESC, a.id
+  `);
+  const search = filters.q?.toLowerCase();
+  const items: ArtifactSummary[] = [];
+  let total = 0;
+  let redact: ReturnType<typeof artifactRedactor> | undefined;
+  for (const row of rows.iterate(userId, filters.threadId ?? null, filters.kind ?? null, before)) {
+    const onPage = total >= filters.offset && items.length < filters.limit;
+    if (search || onPage) {
+      try {
+        redact ??= artifactRedactor(userId);
+        row.title = redact(row.title);
+      } catch {
+        redact = () => "Private artifact";
+        row.title = "Private artifact";
+      }
+      if (search && !row.title.toLowerCase().includes(search)) continue;
+      if (onPage) items.push(row);
+    }
+    total++;
+  }
+  return { items, total, usage: { ...usage, quota: ARTIFACT_QUOTA }, keepDays: artifactRetention(userId) };
+}
+
+export function deleteArtifacts(userId: string, items: ArtifactDeletion[]) {
   transaction((db) => {
-    const latest = head(scope, id).revision;
-    if (latest !== baseRevision) conflict(latest);
-    db.query("UPDATE gond_artifacts SET removed_at = ? WHERE id = ?").run(now(), id);
-    db.query("UPDATE gond_artifact_versions SET source = NULL, title = 'Removed artifact' WHERE artifact_id = ?").run(id);
+    const at = now();
+    for (const { threadId, id, baseRevision } of items) {
+      const latest = head({ threadId, userId }, id).revision;
+      if (latest !== baseRevision) conflict(latest);
+      removeArtifactSources(db, id, at);
+    }
   });
-  threadChanged(scope.threadId, true);
+  for (const threadId of new Set(items.map((item) => item.threadId))) threadChanged(threadId, true);
+}
+
+export function deleteArtifact(scope: Scope, id: string, baseRevision: number) {
+  deleteArtifacts(scope.userId, [{ threadId: scope.threadId, id, baseRevision }]);
 }

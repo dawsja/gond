@@ -1,5 +1,5 @@
 import type { UserRole } from "@gond/shared";
-import { Bell, BookUser, Database, Gauge, Layers, Blocks, BrainCircuit, Info, KeyRound, LogIn, MessageCircleHeart, Monitor, Palette, Server, ShieldCheck, Sparkles, UserRound } from "lucide-react";
+import { Bell, BookUser, Database, Gauge, Layers, Blocks, BrainCircuit, Files, Info, KeyRound, LogIn, MessageCircleHeart, Monitor, Palette, Server, ShieldCheck, Sparkles, UserRound } from "lucide-react";
 
 const SETTINGS_GROUPS = [
   { id: "you", label: "You" },
@@ -13,6 +13,7 @@ type SettingsGroup = (typeof SETTINGS_GROUPS)[number]["id"];
 export const SETTINGS_SECTIONS = [
   { id: "account", group: "you", label: "Account", blurb: "Change your picture and password, or export your chats.", icon: UserRound, symbol: "person.crop.circle", admin: false },
   { id: "profiles", group: "you", label: "Profiles", blurb: "Keep work and home apart. Each profile has its own bots, chats, keys and computer.", icon: Layers, symbol: "square.3.layers.3d", admin: false },
+  { id: "artifacts", group: "you", label: "Artifacts", blurb: "Find and manage artifacts across this profile’s chats.", icon: Files, symbol: "doc.on.doc", admin: false },
   { id: "notifications", group: "you", label: "Notifications", blurb: "Choose whether this browser or app tells you when a bot finishes or needs you.", icon: Bell, symbol: "bell", admin: false },
   { id: "appearance", group: "you", label: "Appearance", blurb: "Pick your theme, size and chat color.", icon: Palette, symbol: "paintpalette", admin: false },
   { id: "details", group: "you", label: "Your details", blurb: "Keep your household's details so bots can fill in forms. Private ones are typed in for you, never shown.", icon: BookUser, symbol: "person.text.rectangle", admin: false },

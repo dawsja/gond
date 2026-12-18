@@ -2,7 +2,11 @@
 
 import { failed } from "@/components/failed";
 import { LoadFailed } from "@/components/load-failed";
-import { APPROVAL_LEVEL_LABELS, screenOf, type Bot, type Routine, type Thread } from "@gond/shared";
+import { APPROVAL_LEVEL_LABELS, screenOf, type ArtifactRef, type Bot, type Routine, type Thread } from "@gond/shared";
+import Link from "next/link";
+import { formats } from "@/components/artifacts/artifact-card";
+import { useArtifactLibrary } from "@/hooks/use-artifact-library";
+import { settingsHref } from "@/lib/settings-sections";
 import { Clock } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { BotAvatar } from "@/components/bot-avatar";
@@ -57,7 +61,39 @@ function RoutineRow({ routine, onOpen, onChange }: { routine: Routine; onOpen: (
 
 type ScreenProps = { open: string | null; onExpand: (botId: string) => void; onCollapse: () => void };
 
-function RightPanelContent({ thread, bot, screen }: { thread: Thread; bot: Bot | null; screen?: ScreenProps }) {
+type DetailsProps = { thread: Thread; bot: Bot | null; screen?: ScreenProps; onArtifact: (ref: ArtifactRef) => void };
+
+function ChatArtifacts({ threadId, onArtifact }: { threadId: string; onArtifact: (ref: ArtifactRef) => void }) {
+  const { data, failed, refresh } = useArtifactLibrary({ threadId, limit: "3" });
+  if (failed) return <LoadFailed what="artifacts" onRetry={refresh} />;
+  if (!data?.total) return null;
+  return (
+    <section>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="text-[13px] font-semibold">Artifacts <span className="ml-1 font-normal text-muted-foreground">{data.total}</span></h2>
+        <Link className="text-xs font-medium text-tint-ink hover:underline" href={settingsHref("artifacts") + "?thread=" + encodeURIComponent(threadId)}>View all</Link>
+      </div>
+      <ul className="mt-2">
+        {data.items.map((item) => {
+          const { icon: Icon, label } = formats[item.kind];
+          return (
+            <li key={item.id}>
+              <button type="button" onClick={() => onArtifact(item)} className="flex w-full items-center gap-2.5 rounded-lg px-1 py-1.5 text-left hover:bg-muted">
+                <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted"><Icon className="size-4 text-tint-ink" /></span>
+                <span className="min-w-0">
+                  <span className="block truncate text-[13px] font-medium">{item.title}</span>
+                  <span className="block text-xs text-muted-foreground">{label} · v{item.revision}</span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function RightPanelContent({ thread, bot, screen, onArtifact }: DetailsProps) {
   const { bots } = useStore();
   const [routines, setRoutines] = useState<Routine[] | null>(null);
   const [routinesFailed, setRoutinesFailed] = useState(false);
@@ -98,6 +134,7 @@ function RightPanelContent({ thread, bot, screen }: { thread: Thread; bot: Bot |
             Edit room
           </Button>
         </section>
+        <ChatArtifacts threadId={thread.id} onArtifact={onArtifact} />
         {drivers.map((driver) => (
           <section key={driver.id}>
             <h2 className="text-[13px] font-semibold">{driver.name}&apos;s computer</h2>
@@ -118,6 +155,8 @@ function RightPanelContent({ thread, bot, screen }: { thread: Thread; bot: Bot |
           <ComputerSlot thread={thread} bot={bot} screen={screen} />
         </div>
       </section>
+
+      <ChatArtifacts threadId={thread.id} onArtifact={onArtifact} />
 
       <section>
         <h2 className="text-[13px] font-semibold">Routines</h2>
@@ -162,7 +201,7 @@ function RightPanelContent({ thread, bot, screen }: { thread: Thread; bot: Bot |
   );
 }
 
-export function RightPanel(props: { thread: Thread; bot: Bot | null; screen?: ScreenProps }) {
+export function RightPanel(props: DetailsProps) {
   return (
     <aside className="island my-2 mr-2 hidden w-72 shrink-0 flex-col gap-6 overflow-y-auto overscroll-contain px-4 pt-5 pb-4 xwide:flex mac:flex mac:mt-[calc(var(--safe-top)+8px)] desktop:mt-16">
       <RightPanelContent {...props} />
@@ -170,7 +209,7 @@ export function RightPanel(props: { thread: Thread; bot: Bot | null; screen?: Sc
   );
 }
 
-export function DetailsSheet({ open, onOpenChange, ...props }: { open: boolean; onOpenChange: (open: boolean) => void; thread: Thread; bot: Bot | null; screen?: ScreenProps }) {
+export function DetailsSheet({ open, onOpenChange, ...props }: DetailsProps & { open: boolean; onOpenChange: (open: boolean) => void }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent side="bottom" className="gap-0 xwide:hidden">

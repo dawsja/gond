@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AboutCard } from "@/components/about-card";
 import { ServerUpdateCard } from "@/components/server-update-card";
 import { AccountSection } from "@/components/account-section";
+import { ArtifactsSection } from "@/components/artifacts/artifacts-section";
 import { ExportCard } from "@/components/export-card";
 import { AppearanceCard } from "@/components/appearance-card";
 import { PersonalizationCard } from "@/components/personalization-card";
@@ -201,6 +202,9 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
     case "profiles":
       body = <ProfilesCard />;
       break;
+    case "artifacts":
+      body = <ArtifactsSection threadId={params.get("thread") ?? ""} />;
+      break;
     case "notifications":
       body = <NotificationsSection />;
       break;
@@ -269,7 +273,7 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="mx-auto flex w-full max-w-4xl flex-col gap-5 px-4 pt-[max(16px,var(--safe-top))] pb-[calc(32px+var(--safe-bottom))] wide:px-6 wide:py-8 mac:pt-(--safe-top) wide:desktop:pt-16">
+      <div className={cn("mx-auto flex w-full flex-col gap-5 px-4 pt-[max(16px,var(--safe-top))] pb-[calc(32px+var(--safe-bottom))] wide:px-6 wide:py-8 mac:pt-(--safe-top) wide:desktop:pt-16", current.id === "artifacts" ? "max-w-6xl" : "max-w-4xl")}>
 
         <div className="flex h-11 items-center gap-3 wide:hidden">
           <Button size="icon-xl" aria-label={index ? "Back to chats" : "All settings"} render={<Link href={back} />} nativeButton={false} className={cn(native && "invisible")}>

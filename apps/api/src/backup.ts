@@ -6,6 +6,7 @@ import { expireExports } from "./data/exports.ts";
 import { retentionSettings } from "./data/settings.ts";
 import { ensureDatabase } from "./db/init.ts";
 import { dbPath } from "./db/sqlite.ts";
+import { threadChanged } from "./events.ts";
 import type { Pruned, StorageJob, StorageReply } from "./storage-worker.ts";
 
 const BACKUP_FILE = /^gond-(\d{4}-\d{2}-\d{2}T\d{6}Z)-(manual|pre-update)\.db$/;
@@ -210,7 +211,10 @@ export function pruneDatabase(at = new Date()): Promise<Pruned & { exports: numb
     const exports = expireExports(at.toISOString());
     const usageBefore = before(retention.usageKeepDays);
     const filesBefore = before(retention.attachmentsKeepDays);
-    const pruned = usageBefore || filesBefore ? await inWorker<Pruned>({ op: "prune", file: dbPath(), usageBefore, filesBefore }) : { usage: 0, files: 0, freedBytes: 0 };
+    const artifacts = ensureDatabase().query("SELECT 1 FROM gond_user_prefs WHERE artifact_keep_days > 0 LIMIT 1").get();
+    if (!usageBefore && !filesBefore && !artifacts) return { usage: 0, files: 0, artifacts: 0, freedBytes: 0, exports };
+    const { threads, ...pruned } = await inWorker<Pruned & { threads: string[] }>({ op: "prune", file: dbPath(), usageBefore, filesBefore, at: at.toISOString() });
+    for (const id of threads) threadChanged(id, true);
     return { ...pruned, exports };
   });
 }
@@ -227,8 +231,8 @@ export function runScheduledRetention(at = Date.now()) {
   if (holder.__gondLastRetentionSweep && at - holder.__gondLastRetentionSweep < SWEEP_MS) return;
   holder.__gondLastRetentionSweep = at;
   void pruneDatabase(new Date(at))
-    .then(({ usage, files, exports }) => {
-      if (usage || files || exports) console.info(`[gond] Storage cleanup: removed ${usage} usage row(s), ${files} old file(s), ${exports} expired export(s)`);
+    .then(({ usage, files, exports, artifacts }) => {
+      if (usage || files || exports || artifacts) console.info(`[gond] Storage cleanup: removed ${usage} usage row(s), ${files} old file(s), ${artifacts} artifact(s), ${exports} expired export(s)`);
     })
     .catch((error: unknown) => console.warn(`[gond] storage cleanup failed: ${error instanceof Error ? error.message : error}`));
 }
