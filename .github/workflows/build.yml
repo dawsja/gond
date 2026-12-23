@@ -606,6 +606,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir mirror
+          apks=(mirror/*.apk)
+          [[ ${#apks[@]} == 1 && -s "${apks[0]}" ]] || { echo "Expected one Android APK on $RELEASE_TAG."; exit 1; }
+          apk="${apks[0]}"
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt | sort -V | tail -1)
+          package=$("$aapt" dump badging "$apk" | grep '^package: ')
+          pattern="^package: name='io\.gond\.android' versionCode='([0-9]+)' versionName='([0-9]+\.[0-9]+\.[0-9]+)'"
+          [[ "$package" =~ $pattern ]] || { echo "Unexpected Android package in $apk."; exit 1; }
+          code="${BASH_REMATCH[1]}"
+          version="${BASH_REMATCH[2]}"
+          [[ "$apk" == "mirror/Gond-$version.apk" ]] || { echo "Expected Gond-$version.apk, found $apk."; exit 1; }
+          jq -n --arg version "$version" --argjson code "$code" \
+            --argjson size "$(stat -c %s "$apk")" --arg sha256 "$(sha256sum "$apk" | cut -d' ' -f1)" \
+            '{version: $version, versionCode: $code, size: $size, sha256: $sha256}' > mirror/android.json
           for file in mirror/*; do
             name=$(basename "$file")
             curl -sS --fail-with-body --retry 3 -T "$file" "https://gond.io/internal/releases/$RELEASE_TAG/$name" \

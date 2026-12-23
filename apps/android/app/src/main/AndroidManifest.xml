@@ -4,6 +4,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <intent>
@@ -67,6 +68,9 @@
         </service>
         <receiver
             android:name=".AnswerReceiver"
+            android:exported="false" />
+        <receiver
+            android:name=".UpdateReceiver"
             android:exported="false" />
         <provider
             android:name="androidx.core.content.FileProvider"

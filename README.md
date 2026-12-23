@@ -79,6 +79,12 @@ affiliated with xAI, Meta or Anthropic.
   for Windows and Linux. Download them from [gond.io](https://gond.io/#install) or the
   [releases page](https://github.com/dawsja/gond/releases).
 
+**Updating on Android.** Gond checks for updates when you open the app.
+Go to **Settings → About → This app** to check again or download an update.
+Android asks you to allow installs from Gond the first time and confirm each
+update. If your app doesn't have the updater yet, install the
+[latest APK](https://gond.io/download/android) over your current app once.
+
 ## Quick start
 
 ```sh

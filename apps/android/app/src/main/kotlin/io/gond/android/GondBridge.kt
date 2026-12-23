@@ -15,6 +15,15 @@ class GondBridge(private val activity: MainActivity) {
     fun version(): String = BuildConfig.VERSION_NAME
 
     @JavascriptInterface
+    fun updateState(): String = if (BuildConfig.DEBUG) "" else AppUpdates.state.value.json()
+
+    @JavascriptInterface
+    fun checkForUpdates() = activity.fromTrustedPage { AppUpdates.check() }
+
+    @JavascriptInterface
+    fun installUpdate() = activity.fromTrustedPage { AppUpdates.install(this) }
+
+    @JavascriptInterface
     fun changeServer() = activity.fromTrustedPage { showConnect(server, null) }
 
     @JavascriptInterface

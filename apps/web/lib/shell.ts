@@ -42,6 +42,12 @@ export type GondPush = {
   setPushDevice(json: string | null): void;
 };
 
+type AndroidUpdater = {
+  updateState(): string;
+  checkForUpdates(): void;
+  installUpdate(): void;
+};
+
 export type GondDesktop = {
   platform?: () => Promise<string>;
   version?: () => Promise<string>;
@@ -131,6 +137,19 @@ export function mobileShell(): GondMobile | null {
 export function pushBridge(): GondPush | null {
   const mobile = mobileShell() as (GondMobile & Partial<GondPush>) | null;
   return mobile && typeof mobile.pushState === "function" && typeof mobile.setPushDevice === "function" ? (mobile as GondMobile & GondPush) : null;
+}
+
+export function androidUpdater(): AndroidUpdater | null {
+  const mobile = mobileShell() as (GondMobile & Partial<AndroidUpdater>) | null;
+  if (
+    mobile?.platform() !== "android" ||
+    typeof mobile.updateState !== "function" ||
+    typeof mobile.checkForUpdates !== "function" ||
+    typeof mobile.installUpdate !== "function"
+  ) {
+    return null;
+  }
+  return mobile as GondMobile & AndroidUpdater;
 }
 
 export function desktopShell(): GondDesktop | null {

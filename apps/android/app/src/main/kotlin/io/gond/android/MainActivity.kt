@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.view.View
 import android.view.inputmethod.EditorInfo
@@ -39,7 +40,9 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.widget.doAfterTextChanged
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import io.gond.android.databinding.ActivityMainBinding
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -94,6 +97,13 @@ class MainActivity : AppCompatActivity() {
     private val notificationsPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
         web.evaluateJavascript("window.dispatchEvent(new Event('gond:notifications'))", null)
     }
+    private val installPermission = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+        AppUpdates.permissionResult(this)
+    }
+
+    fun askForInstallPermission() {
+        installPermission.launch(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, "package:$packageName".toUri()))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         installSplashScreen()
@@ -104,6 +114,14 @@ class MainActivity : AppCompatActivity() {
         applyInsets()
         setupWebView()
         setupConnect()
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                AppUpdates.state.collect {
+                    AppUpdates.confirm(this@MainActivity)
+                    web.evaluateJavascript("window.dispatchEvent(new Event('gond:update'))", null)
+                }
+            }
+        }
 
         onBackPressedDispatcher.addCallback(this) {
             when {
@@ -137,6 +155,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         web.onResume()
+        AppUpdates.check(automatic = true)
         web.evaluateJavascript("window.dispatchEvent(new Event('gond:app-shown'))", null)
     }
 
