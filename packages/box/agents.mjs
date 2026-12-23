@@ -301,6 +301,7 @@ export class AgentSession extends BridgedSession {
   }
 
   async ensure({ model, maxTurns, systemPrompt, tools, permission = "ask", mcpServers = [], access = { kind: "plan" }, timezone = null }) {
+    if (this.closing) await this.closing;
     const toolNames = tools.map((tool) => tool.name).sort();
     const mcpRevs = (Array.isArray(mcpServers) ? mcpServers : []).map((server) => (typeof server?.rev === "string" ? server.rev : null));
     // A person who moved to another zone gets a relaunched (resumed) session, so its commands read their clock.
@@ -374,6 +375,7 @@ export class AgentSession extends BridgedSession {
   }
 
   onMessage(event) {
+    if (this.turn?.interrupted) return;
     if (event.type === "stream_event") {
       const text = this.turn && !event.parent_tool_use_id ? streamText(event.event) : null;
       if (text) this.turn.onEvent(text);
@@ -440,6 +442,10 @@ export class AgentSession extends BridgedSession {
   turnWith({ prompt, images, timeoutMs, onEvent, systemPrompt, signal }) {
     if (this.turn) return Promise.reject(new Error("A turn is already in flight"));
     if (!this.running) return Promise.reject(new Error("No session"));
+    if (signal?.aborted) {
+      this.armIdle();
+      return Promise.resolve({ ok: false, text: "", stopReason: "interrupted", error: "Aborted before the turn started" });
+    }
     this.clearIdle();
     let text = prompt;
     const hash = createHash("sha256").update(systemPrompt).digest("hex");
@@ -469,14 +475,10 @@ export class AgentSession extends BridgedSession {
       const interrupt = () => {
         if (this.turn !== turn) return;
         turn.interrupted = true;
+        clearTimeout(turn.held?.timer);
         this.kill();
       };
       const timer = setTimeout(interrupt, timeoutMs);
-      if (signal?.aborted) {
-        clearTimeout(timer);
-        resolve({ ok: false, text: "", stopReason: "interrupted", error: "Aborted before the turn started" });
-        return;
-      }
       signal?.addEventListener("abort", interrupt, { once: true });
       this.turn = turn;
       if (Object.keys(this.unreported ?? {}).length) {
@@ -522,13 +524,14 @@ export class AgentSession extends BridgedSession {
     setTimeout(() => killTree(child, "SIGKILL"), EXIT_GRACE_MS).unref?.();
   }
 
-  async close({ keepSession = true } = {}) {
+  async shutdown() {
+    if (this.turn) this.finishTurn(this.turn, { ok: false, stopReason: "interrupted", error: "The session closed." });
     this.clearIdle();
     this.input?.end();
     this.stream?.close?.();
+    this.stream = null;
     await this.stopChild();
     this.child = null;
-    if (!keepSession) this.sessionId = null;
     await this.closeBridge();
   }
 }

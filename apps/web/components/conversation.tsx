@@ -61,6 +61,7 @@ import { useSwipeBack } from "@/hooks/use-swipe-back";
 import { REPLY_DISTANCE, useSwipeToReply } from "@/hooks/use-swipe-to-reply";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { api, ApiError, post } from "@/lib/api";
+import { messageSender } from "@/lib/send-message";
 import { formatBytes } from "@/lib/bytes";
 import { fileKind, type FileKind } from "@/lib/file-kind";
 import { keep } from "@/lib/keep";
@@ -750,7 +751,7 @@ export function Conversation({ threadId }: { threadId: string }) {
     },
     [threadId],
   );
-  const { messages, earlier, failed: loadFailed, approvals: shownApprovals, reload, catchUp, loadEarlier, add, update, putApproval, refreshApprovals } = useMessageHistory(fetchPage, { page: PAGE });
+  const { messages, earlier, failed: loadFailed, approvals: shownApprovals, reload, catchUp, reconnect, loadEarlier, add, update, putApproval, refreshApprovals } = useMessageHistory(fetchPage, { page: PAGE });
 
   const [dropping, setDropping] = useState(false);
   const [panel, setPanel] = useState(true);
@@ -856,7 +857,7 @@ export function Conversation({ threadId }: { threadId: string }) {
 
   const live = useLiveEvents((event) => {
     if (event.topic === "open") {
-      void catchUp();
+      void (event.first ? catchUp() : reconnect());
       void refreshInfo();
       void refreshApprovals();
     } else if (event.topic === "thread" && event.threadId === threadId) {
@@ -928,13 +929,16 @@ export function Conversation({ threadId }: { threadId: string }) {
     window.requestAnimationFrame(() => composer.current?.focus());
   }
 
+  const sendPick = useMemo(() => messageSender(threadId), [threadId]);
+  const sendEdit = useMemo(() => messageSender(threadId), [threadId]);
+
   async function pick(option: string, from: Message) {
     // In a room the option goes to the bot that offered it, as the person would say it. It replies to
     // the message that asked, so the bot knows which question it answers and only that one closes.
     const offeredBy = isRoom ? bots.find((b) => b.id === from.author) : undefined;
     const body = offeredBy ? `@${handleOf(offeredBy.name)} ${option}` : option;
     try {
-      const data = await api<{ message: Message }>(`/api/threads/${threadId}/messages`, { method: "POST", body: JSON.stringify({ body, replyTo: from.id }) });
+      const data = await sendPick({ body, replyTo: from.id });
       add([data.message]);
       setSent(data.message.id);
     } catch (failure) {
@@ -947,7 +951,7 @@ export function Conversation({ threadId }: { threadId: string }) {
     const stops = Boolean(info?.answering?.includes(message.id));
     try {
       if (stops) await post(`/api/threads/${threadId}/interrupt`);
-      const data = await api<{ message: Message }>(`/api/threads/${threadId}/messages`, { method: "POST", body: JSON.stringify({ body: text, ...(working && !stops ? { after: true } : {}) }) });
+      const data = await sendEdit({ body: text, editing: message.id, after: working && !stops });
       add([data.message]);
       setSent(data.message.id);
       setEditing(null);

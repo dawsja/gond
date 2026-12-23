@@ -180,7 +180,7 @@ export function toolList(access: NativeAccess, tools: Record<string, DriverTool>
     if (isPlanProvider(access.kind)) return { type: "function", name, description: tool.description, parameters, strict: false };
     return isOpenAiShaped(access.kind) ? { type: "function", function: { name, description: tool.description, parameters } } : { name, description: tool.description, input_schema: parameters };
   });
-  const search = serverSearch(access, model);
+  const search = list.length && !Object.hasOwn(tools, "web_search") ? serverSearch(access, model) : null;
   return search ? [...list, search] : list;
 }
 

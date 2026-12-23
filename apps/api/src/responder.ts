@@ -1,20 +1,24 @@
-import { AI_SETUP_CARD, isCliEngine, joinNames, withoutPaths, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, isStopRequest, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type ChatAttachment, type DesktopDriver, type Message, type Thread, type ToolLabelContext } from "@gond/shared";
+import { AI_SETUP_CARD, isCliEngine, joinNames, withoutPaths, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, isStopRequest, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type DesktopDriver, type Message, type Thread, type ToolLabelContext } from "@gond/shared";
 import { createHash } from "node:crypto";
 import { BoxError, boxConfig, boxHome, closeAgent, ensureBotHome, health, interruptAgent, steerAgent, writeBoxFile, type BoxConfig } from "./box.ts";
 import { isUpdating } from "./updater.ts";
+import { composioConfigured } from "./composio.ts";
 import { offerCheckIns, stopCheckIn } from "./check-ins.ts";
 import { getAi } from "./data/ai.ts";
 import { getBot, getPrimary, listBots } from "./data/bots.ts";
 import { type Delegation, finishDelegation, handoffWorkedOn, isDelegationResult, openChildren, openDelegationsFrom, openDelegationsTo } from "./data/delegations.ts";
 import { cancelFollowUpsIn } from "./data/follow-ups.ts";
+import { cancelHandoff } from "./cancel-handoff.ts";
+import { transaction } from "./db/init.ts";
 import { finishRoutineRun } from "./data/routines.ts";
+import { checkWatch } from "./watch-check.ts";
 import { agentSession, saveAgentSession } from "./data/sessions.ts";
 import { allSecretValues, listSecrets } from "./data/secrets.ts";
 import { stopCheckoutsIn } from "./data/shopping.ts";
 import { userTalk, userTimezone } from "./data/prefs.ts";
 import { listConnections } from "./data/settings.ts";
 import { listSkills } from "./data/skills.ts";
-import { answeringOf, awaitsReport, botLinesSincePerson, closePending, closeSentFrom, dropMessage, getAttachment, getMessage, getThread, markAnswered, openedExchange, postMessage, reactionsOf, recentMessages, markSteered, releaseClaim, setSentTo, stillRouting, threadBusy, threadRefs, unsteer } from "./data/threads.ts";
+import { answeringOf, awaitsReport, botLinesSincePerson, closePending, closeSentFrom, dropMessage, getAttachment, getMessage, getThread, insertMessage, markAnswered, openedExchange, type PersonLine, postMessage, postPersonMessage, reactionsOf, recentMessages, markSteered, releaseClaim, setSentTo, stillRouting, threadBusy, threadRefs, unsteer } from "./data/threads.ts";
 import { computerTools, secretCommandTool } from "./computer.ts";
 import { computerTool } from "./computer-tool.ts";
 import { attachmentNote, deliverAttachments, type Delivered } from "./inbox.ts";
@@ -37,7 +41,7 @@ import { skillsFor, skillsIndex, skillsReady } from "./skills.ts";
 import { renderSoul, skillsInUse, systemPromptFor, talkReminder } from "./souls.ts";
 import { clearWork, clipOutput, createTurnClock, keepTurn, labelStep, noteRouteTime, recordStep, routeTimeOf, timingLine, type StepUpdate } from "./work.ts";
 import { boxPermission, endTurnOnExpiry, hasPausedCards, pauseOnExpiry, pausedOn, retirePausedCards, setAside } from "./approvals.ts";
-import { noteInterrupted, takeInterrupted, wasInterrupted } from "./resume.ts";
+import { forgetSteps, noteInterrupted, rememberStep, takeInterrupted, wasInterrupted } from "./resume.ts";
 import { turnTiming } from "./config.ts";
 import { MAX_CHAIN, MAX_ROOM_LINES, resultDepth } from "./limits.ts";
 import { appTools, baseTools, codexPictures, permissionTool, teamTools, toolNotesFor, type MemoryRead } from "./tools.ts";
@@ -173,21 +177,6 @@ async function settled(threadId: string, ms = STOP_SETTLE_MS) {
 
 type StopReport = { stopped: number; dropped: number; tasks: string[]; screen: boolean; teammates: string[]; sent: number; followUps: number; recordings: number; cards?: number };
 
-async function stopWorkFrom(threadId: string, since: string | null, seen: Set<string>, report: StopReport) {
-  for (const handoff of openDelegationsFrom(threadId, since)) {
-    finishDelegation(handoff.id, "cancelled", "Stopped by the person.");
-    const name = getBot(handoff.toBotId)?.name;
-    if (name && !report.teammates.includes(name)) report.teammates.push(name);
-    if (!(await interruptMessage(handoff.messageId))) markAnswered(handoff.messageId);
-    if (seen.has(handoff.toThreadId)) continue;
-    seen.add(handoff.toThreadId);
-    await settled(handoff.toThreadId);
-    await stopWorkFrom(handoff.toThreadId, handoff.createdAt, seen, report);
-  }
-  report.sent += closeSentFrom(threadId, since);
-  report.followUps += cancelFollowUpsIn(threadId, since);
-}
-
 // Conversations stopped by a message: the bot says what it stopped, so the
 // turn's own "was stopped" line would only repeat it.
 const quietStops = new Set<string>();
@@ -216,7 +205,9 @@ export async function stopThread(threadId: string, options: { quiet?: boolean } 
   report.recordings = await stopTeachingsIn(threadId);
   report.dropped += stopCheckoutsIn(threadId);
   report.cards = retirePausedCards(threadId);
-  await stopWorkFrom(threadId, null, new Set([threadId]), report);
+  for (const handoff of openDelegationsFrom(threadId)) await cancelHandoff(handoff, "Stopped by the person.", interruptMessage, report);
+  report.sent += closeSentFrom(threadId);
+  report.followUps += cancelFollowUpsIn(threadId);
 
   if (owner && getPrimary(owner)?.threadId === threadId && stopCheckIn(owner)) report.stopped += 1;
   if (owner) forgetHandBack(owner, threadId);
@@ -344,16 +335,17 @@ function teammateOf(turn: Active): string {
   return (author && getBot(author)?.name) || "a teammate";
 }
 
-type PersonLine = { body: string; attachments?: ChatAttachment[]; after?: boolean; replyTo?: string | null };
-
 export async function postFromPerson(thread: Thread, input: PersonLine): Promise<Message> {
-  if (!input.attachments?.length && !input.replyTo && isStopRequest(input.body) && hasWork(thread.id)) return stopFromMessage(thread, input.body);
+  const stop = !input.files?.length && !input.replyTo && isStopRequest(input.body) && hasWork(thread.id);
+  const routing = !stop && forTheRouter(thread, input.body);
+  const { turns, all } = !stop && !routing && !input.after && !input.files?.length ? steerableTurns(thread, { author: "you", body: input.body }) : { turns: [], all: false };
+  const { message, repeated } = postPersonMessage(thread.id, input, { answered: stop, routing, steered: all });
+  if (repeated) return message;
+  if (stop) return stopFromMessage(thread, message);
   // The person moved on: a card nobody answered in time can't be answered late any more.
   retirePausedCards(thread.id);
-  if (forTheRouter(thread, input.body)) return postForRouter(thread, input);
-  const { turns, all } = !input.after && !input.attachments?.length ? steerableTurns(thread, { author: "you", body: input.body }) : { turns: [], all: false };
+  if (routing) return postForRouter(thread, message, input.after);
   // Taken by every bot it is for, the line needs no turn of its own; else the idle ones answer it as usual, while those mid-answer already have it.
-  const message = postMessage({ threadId: thread.id, author: "you", body: input.body, attachments: input.attachments, steered: all, replyTo: input.replyTo });
   if (turns.length) {
     const taken = await steer(turns, `${replyLine(message.replyTo, (author) => (author === "you" ? "you" : (getBot(author)?.name ?? author)))}${input.body}`, { keepCards: Boolean(message.replyTo) });
     if (all && !taken.some(Boolean)) unsteer(message.id);
@@ -372,9 +364,8 @@ function forTheRouter(thread: Thread, body: string): boolean {
  * never waits on the model; then the router names whom it is for, the line steers their running
  * answers as any other would, and what is left is released for the dispatcher.
  */
-function postForRouter(thread: Thread, input: PersonLine): Message {
-  const message = postMessage({ threadId: thread.id, author: "you", body: input.body, attachments: input.attachments, replyTo: input.replyTo, routing: true });
-  void routeAndDeliver(thread, message, input).catch((error: unknown) => {
+function postForRouter(thread: Thread, message: Message, after = false): Message {
+  void routeAndDeliver(thread, message, after).catch((error: unknown) => {
     console.error(`[gond] routing a line in ${thread.id} failed:`, error);
     releaseClaim(message.id);
     threadChanged(thread.id);
@@ -382,22 +373,22 @@ function postForRouter(thread: Thread, input: PersonLine): Message {
   return message;
 }
 
-async function routeAndDeliver(thread: Thread, message: Message, input: PersonLine) {
+async function routeAndDeliver(thread: Thread, message: Message, after: boolean) {
   const bots = listBots({ includeHidden: true, userId: thread.userId });
   const routing = Date.now();
   const { targets, routed } = await routeLine(thread, message, visibleMembers(thread, bots), bots, roomBefore(thread, message));
   if (turnTiming()) noteRouteTime(message.id, Date.now() - routing);
   if (!stillRouting(message.id)) return;
   if (routed) setSentTo(message.id, targets.map((b) => b.id));
-  const { turns, all } = !input.after && !input.attachments?.length ? steerableTurns(thread, message, targets) : { turns: [], all: false };
-  const taken = turns.length ? await steer(turns, `${replyLine(message.replyTo, (author) => (author === "you" ? "you" : (getBot(author)?.name ?? author)))}${input.body}`, { keepCards: Boolean(message.replyTo) }) : [];
+  const { turns, all } = !after && !message.attachments.length ? steerableTurns(thread, message, targets) : { turns: [], all: false };
+  const taken = turns.length ? await steer(turns, `${replyLine(message.replyTo, (author) => (author === "you" ? "you" : (getBot(author)?.name ?? author)))}${message.body}`, { keepCards: Boolean(message.replyTo) }) : [];
   if (all && taken.some(Boolean)) markSteered(message.id);
   else releaseClaim(message.id);
   threadChanged(thread.id);
 }
 
-export async function stopFromMessage(thread: Thread, body: string): Promise<Message> {
-  const message = postMessage({ threadId: thread.id, author: "you", body, answered: true });
+async function stopFromMessage(thread: Thread, message: Message): Promise<Message> {
+  const body = message.body;
   const working = turnsIn(thread.id)[0]?.botId;
   const bots = listBots({ includeHidden: true, userId: thread.userId });
   const author = working ?? targetsFor({ author: "you", body }, thread, bots, roomBefore(thread))[0]?.id;
@@ -504,7 +495,7 @@ export function promptFor(bot: Bot, thread: Thread, message: Message, bots: Bot[
   const since = options.since ?? null;
   const history = transcript(thread, bots, bot, message, CONTEXT_LINES, { after: since });
   const heading = since ? "New in the conversation since your last turn (newest last):" : "The conversation so far (newest last):";
-  const earlier = !since && options.summary ? `Earlier in this conversation, summarized (it comes before the messages below):\n${options.summary}` : "";
+  const earlier = !since && options.summary ? `Earlier in this conversation, summarized. Later corrections and current memory take precedence over these older notes.\n${options.summary}` : "";
   const files = [attachmentNote(delivered), textAttachments(message)].filter(Boolean).join("\n\n");
 
   const route = answerGoesTo(message);
@@ -589,6 +580,8 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   const context = { box, bot, thread, message, askBot, syncSoul, stopWork: interruptMessage, isWorking: isBusy, tellWorking, reportTo, signal: toolSignal };
   let reply = "";
   let quiet = false;
+  let accountProblem = false;
+  let watch: Awaited<ReturnType<typeof checkWatch>> = null;
   let stopped = false;
   let summaryRun: EngineRun | null = null;
   let ranOn: string | null = null;
@@ -607,7 +600,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   const retryable = message.author === "you" && message.kind === "message";
   const answering = retryable ? message.id : null;
   const failedLine = (body: string) => {
-    if (retryable) noteInterrupted(message.id, done, true);
+    if (retryable) noteInterrupted(message.id, [], true);
     postMessage({ threadId: thread.id, author: "system", kind: "event", body, answered: true, answering });
   };
   const endUnanswered = async (failure: string, detail: string, setup: string | null) => {
@@ -624,7 +617,8 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     }
     const ending = unansweredEnding(bot.name, cause, failure, Boolean(setup));
     if (setup && !cause) {
-      if (retryable) noteInterrupted(message.id, done, true);
+      accountProblem = true;
+      if (retryable) noteInterrupted(message.id, [], true);
       // One setup card per bot and conversation: the one tied to the person's message, which can be tried again, wins.
       const open = recentMessages(thread.id, 30).filter((m) => m.kind === "signin" && m.approvalId === AI_SETUP_CARD && m.author === bot.id);
       if (!answering && open.length) return;
@@ -663,15 +657,23 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   const step = (raw: StepUpdate) => {
     clock.step(raw);
     const update = labelStep(raw, labels);
-    if (update.status === "done" && update.title && !update.quiet) done.push(hide(update.title));
-    recordStep(thread.id, bot.id, {
+    const recorded = recordStep(thread.id, bot.id, {
       ...update,
       ...(update.title !== undefined ? { title: hide(update.title) } : {}),
       ...(update.detail ? { detail: clipOutput(scrub(update.detail)) } : {}),
       ...(update.output ? { output: scrub(update.output) } : {}),
     });
+    if (update.status === "done" && recorded?.title && !recorded.quiet) {
+      done.push(recorded.title);
+      rememberStep(message.id, recorded.title);
+    }
   };
   try {
+    if (message.author === "routine" && !resumed) {
+      watch = await checkWatch(message.id, thread.userId, toolSignal);
+      toolSignal.throwIfAborted();
+      if (watch?.unchanged) return "";
+    }
     const mcpServers = boxMcpServers(bot);
     const skills = listSkills(bot.userId);
     const run = engineRun(getAi(thread.userId), thread.userId, bot);
@@ -693,7 +695,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     const [memory, teamMemory, nativeMcp, apps] = await Promise.all([
       clock.part("memory", memoryForTurn(box, { bot: bot.id })),
       clock.part("team memory", memoryForTurn(box, { team: bot.userId })),
-      run.native ? clock.part("mcp", nativeMcpTools({ bot: bot, thread, signal: toolSignal })) : null,
+      run.native ? clock.part("mcp", nativeMcpTools({ bot, thread, messageId: message.id, signal: toolSignal })) : null,
       clock.part("apps", appTools(context)),
       cli ? clock.part("skills", computerCopies) : null,
     ]);
@@ -706,6 +708,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     let weather: Message["weather"];
     const base = baseTools({ ...context, memoryRead, artifactPosted: () => { postedArtifact = true; }, weatherReady: (forecast) => { weather = forecast; } });
     if (pictures) delete base.create_image;
+    if (composioConfigured(bot.userId)) delete base.set_composio_key;
     const tools = {
       ...base,
       ...teamTools({ ...context, memoryRead }),
@@ -789,6 +792,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       onPicture: pictures?.publish,
       onLimits: (limits) => saveEngineLimits(thread.userId, limits, run.engine === "codex" ? "codex" : "claude"),
     }).finally(() => pictures?.close());
+    controller.signal.throwIfAborted();
     if (result.launch) clock.launched(result.launch);
     saveAgentSession({ agentId, botId: bot.id, threadId: thread.id }, { run: ranOn, sessionId: run.native ? null : (result.sessionId ?? session), seenAt: result.ok && !run.native ? message.createdAt : null });
     const text = pictures?.posted ? result.text.replace(/!\[[^\]]*\]\([^)]+\)/g, "").trim() : result.text;
@@ -832,10 +836,17 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     clearWork(thread.id, bot.id);
     activity(thread.id, bot.id, null);
     if (again) {
-      noteInterrupted(message.id, done);
+      noteInterrupted(message.id);
       releaseClaim(message.id);
     } else {
-      markAnswered(message.id);
+      if (message.author === "routine") {
+        const result = stopped ? "interrupted" : watch?.unchanged ? "unchanged" : accountProblem ? "account" : quiet ? "quiet" : Boolean(reply);
+        finishRoutineRun(message.id, result, new Date(), watch?.snapshot);
+      } else {
+        await reportBack(bot, message, reply, stopped, broke);
+        markAnswered(message.id);
+      }
+      forgetSteps(message.id);
       if (message.kind === "prompt") lookTurnEnded(message.id, unanswered);
     }
     if (summaryRun && turnTiming()) {
@@ -846,10 +857,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     }
   }
   if (again) return "";
-  await reportBack(bot, message, reply, stopped, broke);
-  if (message.author === "routine") finishRoutineRun(message.id, Boolean(reply) || quiet);
   if (reply && bot.primary && message.author === "you" && thread.id === bot.threadId) offerCheckIns(thread.userId);
-  if (quiet) dropMessage(message.id);
   if (reply && summaryRun) void summarizeThread({ box, bot, thread, bots, run: summaryRun, window: CONTEXT_LINES });
   return reply;
 }
@@ -945,7 +953,7 @@ function roomLineText(name: string, line: string, same = true): string {
 
 function postReply(bot: Bot, thread: Thread, message: Message, reply: string, weather?: Message["weather"]) {
   if (thread.kind !== "room") {
-    postMessage({ threadId: thread.id, author: bot.id, body: reply, weather, depth: message.depth + 1, answered: true, answering: message.author === "you" ? message.id : null });
+    postMessage({ threadId: thread.id, author: bot.id, body: reply, weather, depth: message.depth + 1, answered: true, answering: message.id });
     return;
   }
   const bots = listBots({ includeHidden: true, userId: thread.userId });
@@ -972,16 +980,18 @@ export async function reportBack(bot: Bot, message: Message, reply: string, stop
 
   if (openChildren(delegation.id) > 0) return;
   const home = getThread(delegation.fromThreadId);
-  const posted = home
-    ? postMessage({
-        threadId: home.id,
-        author: bot.id,
-        body: reply ? `Result for the task you handed me:\n\n${reply}` : failedResult(bot.name, broke),
-        depth: resultDepth(getMessage(delegation.messageId)?.depth ?? message.depth),
-        fromThreadId: delegation.toThreadId,
-      })
-    : null;
-  finishDelegation(delegation.id, reply ? "done" : "failed", reply || "(no result)", posted?.id ?? null);
+  transaction((db) => {
+    const posted = home ? insertMessage(db, {
+      threadId: home.id,
+      author: bot.id,
+      body: reply ? `Result for the task you handed me:\n\n${reply}` : failedResult(bot.name, broke),
+      depth: resultDepth(getMessage(delegation.messageId)?.depth ?? message.depth),
+      fromThreadId: delegation.toThreadId,
+    }) : null;
+    finishDelegation(delegation.id, reply ? "done" : "failed", reply || "(no result)", posted);
+    markAnswered(message.id);
+  });
+  if (home) threadChanged(home.id);
 }
 
 function failedResult(name: string, broke: string | null): string {

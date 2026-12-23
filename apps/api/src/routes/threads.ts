@@ -1,10 +1,10 @@
-import { AI_SETUP_CARD, ATTACHMENT_TYPES, joinNames, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, isReaction, mediaTypeFor, plainMarkdown, ROOM_MAX_BOTS, ROOM_MIN_BOTS, roomAnswerer, roomNameFor, type Bot, type ChatAttachment, type Thread } from "@gond/shared";
+import { AI_SETUP_CARD, ATTACHMENT_TYPES, joinNames, MAX_ATTACHMENTS, MAX_ATTACHMENT_BYTES, isReaction, mediaTypeFor, plainMarkdown, ROOM_MAX_BOTS, ROOM_MIN_BOTS, roomAnswerer, roomNameFor, type Bot, type Thread } from "@gond/shared";
 import { Hono } from "hono";
 import { ownThread, ownsThread, userId } from "../access.ts";
 import type { Env } from "../app.ts";
 import { jpegFromHeic } from "../image-work.ts";
 import { getBot, listBots } from "../data/bots.ts";
-import { attachmentOwner, createRoom, deleteRoom, dropMessage, editMessage, failuresAnswering, getAttachment, getMessage, getThread, listExchange, listMessages, listThreads, markThreadRead, postMessage, searchMessages, setReaction, storeAttachment, unsendMessage, unsteer, updateRoom } from "../data/threads.ts";
+import { attachmentOwner, createRoom, deleteRoom, dropMessage, editMessage, failuresAnswering, getAttachment, getMessage, getThread, listExchange, listMessages, listThreads, markThreadRead, postMessage, searchMessages, setReaction, SendConflict, type Upload, unsendMessage, unsteer, updateRoom } from "../data/threads.ts";
 import { isHeic } from "../images.ts";
 import { previewOf } from "../pictures.ts";
 import { activeTurns, postFromPerson, stopThread } from "../responder.ts";
@@ -141,12 +141,14 @@ export function threadsRoutes() {
 
     let after = false;
     let replyTo: string | null = null;
-    const attachments: ChatAttachment[] = [];
+    let clientMessageId: unknown;
+    const uploads: Upload[] = [];
     const type = c.req.header("content-type") ?? "";
     if (type.startsWith("multipart/form-data")) {
       const form = await c.req.formData();
       if (form.has("artifact") || form.has("source")) return c.json({ error: "Reply to an artifact card to ask for changes" }, 400);
       body = String(form.get("body") ?? "");
+      clientMessageId = form.get("clientMessageId") ?? undefined;
       after = form.get("after") === "1";
       replyTo = typeof form.get("replyTo") === "string" ? String(form.get("replyTo")) : null;
       const files = form.getAll("files").filter((f): f is File => f instanceof File);
@@ -161,25 +163,32 @@ export function threadsRoutes() {
             return null;
           });
           if (!jpeg) return c.json({ error: `Couldn't open ${file.name}. Try again, or send it as a JPEG.` }, 422);
-          attachments.push(storeAttachment({ name: `${file.name.replace(/\.(heic|heif)$/i, "").slice(0, 195)}.jpg`, mediaType: "image/jpeg", data: jpeg }));
+          uploads.push({ name: `${file.name.replace(/\.(heic|heif)$/i, "").slice(0, 195)}.jpg`, mediaType: "image/jpeg", data: jpeg });
           continue;
         }
-        attachments.push(storeAttachment({ name: file.name.slice(0, 200), mediaType: attachmentType(file), data }));
+        uploads.push({ name: file.name.slice(0, 200), mediaType: attachmentType(file), data });
       }
     } else {
       const json = await readBody(c);
       if ("artifact" in json || "source" in json) return c.json({ error: "Reply to an artifact card to ask for changes" }, 400);
       body = String(json.body ?? "");
+      clientMessageId = json.clientMessageId;
       after = json.after === true;
       replyTo = typeof json.replyTo === "string" ? json.replyTo : null;
     }
     const quoted = replyTo ? getMessage(replyTo) : null;
     if (replyTo && (quoted?.threadId !== thread.id || quoted.kind !== "message")) return c.json({ error: "That message isn't in this conversation" }, 400);
     body = body.trim();
-    if (!body && attachments.length === 0) return c.json({ error: "Say something" }, 400);
+    if (!body && uploads.length === 0) return c.json({ error: "Say something" }, 400);
     if (body.length > MAX_BODY) return c.json({ error: "That message is too long" }, 400);
-    const message = await postFromPerson(thread, { body, attachments, after: after || Boolean(quoted?.artifact), replyTo });
-    return c.json({ message }, 201);
+    if (clientMessageId !== undefined && (typeof clientMessageId !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(clientMessageId))) return c.json({ error: "Invalid message identifier" }, 400);
+    try {
+      const message = await postFromPerson(thread, { body, files: uploads, after: after || Boolean(quoted?.artifact), replyTo, clientMessageId });
+      return c.json({ message }, 201);
+    } catch (error) {
+      if (error instanceof SendConflict) return c.json({ error: error.message }, 409);
+      throw error;
+    }
   });
 
   app.post("/threads/:id/read", (c) => {

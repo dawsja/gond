@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite";
+import { createHash } from "node:crypto";
 import { isNoteKind, isWatchRun, plainMarkdown, QUOTE_CHARS, routineName, type ArtifactRef, type ChatAttachment, type Quote, type Message, type MessageAuthor, type MessageKind, type NoteKind, type Reaction, type ReactionEmoji, type Thread } from "@gond/shared";
 import { ensureDatabase, transaction } from "../db/init.ts";
 import { botsChanged, emit, threadChanged } from "../events.ts";
@@ -340,6 +341,7 @@ type NewMessage = {
   depth?: number;
   approvalId?: string | null;
   fromThreadId?: string | null;
+  delegationId?: string | null;
 
   answered?: boolean;
 
@@ -366,6 +368,7 @@ export function insertMessage(db: Database, input: NewMessage): string {
   ).run(id, input.threadId, input.author, kind, input.body, JSON.stringify(input.attachments ?? []), input.depth ?? 0, input.approvalId ?? null, input.fromThreadId ?? null, needsAnswer ? null : at, input.steered ? 1 : 0, input.note ?? null, input.replyTo ?? null, input.answering ?? null, needsAnswer && input.routing ? ROUTING : null, input.checkIn ? 1 : 0, at, input.weather ? JSON.stringify(input.weather) : null);
   db.query("UPDATE gond_threads SET updated_at = ? WHERE id = ?").run(at, input.threadId);
   if (input.commerceId) db.query("UPDATE gond_messages SET commerce_id = ? WHERE id = ?").run(input.commerceId, id);
+  if (input.delegationId) db.query("UPDATE gond_messages SET delegation_id = ? WHERE id = ?").run(input.delegationId, id);
   if (input.author === "you") db.query("UPDATE gond_threads SET last_read_at = ? WHERE id = ?").run(at, input.threadId);
   for (const file of input.attachments ?? []) db.query("UPDATE gond_attachments SET message_id = ? WHERE id = ?").run(id, file.id);
   return id;
@@ -375,6 +378,39 @@ export function postMessage(input: NewMessage): Message {
   const id = transaction((db) => insertMessage(db, input));
   threadChanged(input.threadId);
   return getMessage(id)!;
+}
+
+export type Upload = { name: string; mediaType: string; data: Uint8Array };
+export type PersonLine = { body: string; files?: Upload[]; after?: boolean; replyTo?: string | null; clientMessageId?: string };
+export class SendConflict extends Error {}
+
+function fingerprintOf(input: PersonLine): string {
+  const files = input.files ?? [];
+  const hash = createHash("sha256").update(JSON.stringify([input.body, Boolean(input.after), input.replyTo ?? null, files.map((f) => [f.name, f.mediaType, f.data.byteLength])]));
+  for (const file of files) hash.update(file.data);
+  return hash.digest("hex");
+}
+
+export function postPersonMessage(threadId: string, input: PersonLine, flags: Pick<NewMessage, "answered" | "routing" | "steered">) {
+  const { clientMessageId, body, replyTo } = input;
+  const fingerprint = clientMessageId ? fingerprintOf(input) : null;
+  const result = transaction((db) => {
+    if (clientMessageId) {
+      const receipt = db.query("SELECT message_id, fingerprint FROM gond_send_receipts WHERE thread_id = ? AND client_id = ?").get(threadId, clientMessageId) as { message_id: string; fingerprint: string } | null;
+      if (receipt) {
+        if (receipt.fingerprint !== fingerprint) throw new SendConflict("This send already belongs to a different message.");
+        const message = getMessage(receipt.message_id);
+        if (!message) throw new SendConflict("That message was already removed.");
+        return { message, repeated: true };
+      }
+    }
+    const attachments = input.files?.map(storeAttachment);
+    const id = insertMessage(db, { threadId, author: "you", body, replyTo, attachments, ...flags });
+    if (clientMessageId) db.query("INSERT INTO gond_send_receipts (thread_id, client_id, message_id, fingerprint) VALUES (?, ?, ?, ?)").run(threadId, clientMessageId, id, fingerprint);
+    return { message: getMessage(id)!, repeated: false };
+  });
+  if (!result.repeated) threadChanged(threadId);
+  return result;
 }
 
 /** The claim a room line holds while the router decides whom it is for, so no turn takes it first. */
@@ -541,9 +577,13 @@ export function claimPendingMessages(owner: string, room: (userId: string) => nu
     const rows = db
       .query(
         `SELECT m.*, t.user_id AS owner_id FROM gond_messages m LEFT JOIN gond_threads t ON t.id = m.thread_id
-         WHERE m.answered_at IS NULL AND m.claimed_by IS NULL AND m.kind IN ('message', 'prompt') ORDER BY m.created_at ASC`,
+         WHERE m.answered_at IS NULL AND m.claimed_by IS NULL AND m.kind IN ('message', 'prompt')
+         AND (m.author != 'routine' OR NOT EXISTS (
+           SELECT 1 FROM gond_routine_runs x JOIN gond_routines r ON r.id = x.routine_id
+           WHERE x.message_id = m.id AND r.event IS NOT NULL AND r.retry_at > ?
+         )) ORDER BY m.created_at ASC`,
       )
-      .all() as (MessageRow & { owner_id: string | null })[];
+      .all(now()) as (MessageRow & { owner_id: string | null })[];
     const taken = new Map<string, number>();
     const claimed: Message[] = [];
     for (const row of rows) {
@@ -615,10 +655,10 @@ export function closePending(threadId: string): number {
   return changed;
 }
 
-export function closeSentFrom(threadId: string, since: string | null = null): number {
+export function closeSentFrom(threadId: string): number {
   const db = ensureDatabase();
-  const where = `from_thread_id = ? AND thread_id != ? AND answered_at IS NULL ${since ? "AND created_at >= ?" : ""}`;
-  const args = since ? [threadId, threadId, since] : [threadId, threadId];
+  const where = "from_thread_id = ? AND thread_id != ? AND answered_at IS NULL";
+  const args = [threadId, threadId];
   const threads = db.query(`SELECT DISTINCT thread_id FROM gond_messages WHERE ${where}`).all(...args) as { thread_id: string }[];
   const changed = db.query(`UPDATE gond_messages SET answered_at = ?, claimed_by = NULL WHERE ${where}`).run(now(), ...args).changes;
   for (const row of threads) threadChanged(row.thread_id);
@@ -650,7 +690,7 @@ export function threadBusy(threadId: string): boolean {
   return Number(row.n) > 0;
 }
 
-export function storeAttachment(file: { name: string; mediaType: string; data: Uint8Array }): ChatAttachment {
+export function storeAttachment(file: Upload): ChatAttachment {
   const id = newId("f");
   ensureDatabase()
     .query("INSERT INTO gond_attachments (id, message_id, name, media_type, size, data, created_at) VALUES (?, NULL, ?, ?, ?, ?, ?)")

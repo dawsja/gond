@@ -1,6 +1,7 @@
 import { isPaused, replyLine, type Bot, type Message, type Thread } from "@gond/shared";
 import { getApproval } from "./data/approvals.ts";
 import { recentMessages } from "./data/threads.ts";
+import { clipOutput } from "./work.ts";
 
 export function transcript(thread: Thread, bots: Bot[], self: Bot, upTo: Message, count = 30, options: { after?: string | null } = {}): string {
   const after = options.after ?? null;
@@ -19,7 +20,7 @@ export function transcriptLines(lines: Message[], bots: Bot[], self: Pick<Bot, "
       const artifact = m.artifact ? ` [artifact ${m.artifact.id} ${m.artifact.kind} v${m.artifact.revision}${m.artifact.removed ? " removed" : ""}]` : "";
       const files = m.attachments.length ? ` [attached: ${m.attachments.map((a) => (a.removed ? `${a.name} (removed since, to save space)` : a.name)).join(", ")}]` : "";
       const reactions = m.reactions.length ? ` [reactions: ${m.reactions.map((r) => `${nameOf(r.author)} ${r.emoji}`).join(", ")}]` : "";
-      const body = m.body.length > clipAt ? `${m.body.slice(0, clipAt)}…` : m.body;
+      const body = clipOutput(m.body, clipAt, 0.75);
       return `${nameOf(m.author)}${via}: ${replyLine(m.replyTo, nameOf)}${m.kind === "approval" ? `(asked for approval: ${body}${approvalEnding(m)})` : m.kind === "signin" ? `(posted a sign-in card: ${body})` : m.kind === "teach" ? `(posted a Show me how card: ${body})` : m.kind === "control" ? "(posted a Take Control card)" : body}${files}${artifact}${reactions}`;
     })
     .join("\n");

@@ -4,6 +4,26 @@ import { keep } from "@/lib/keep";
 /** At most this many approvals are asked for in one request (`GET /api/approvals?ids=`). */
 export const APPROVALS_PER_REQUEST = 100;
 
+export function reconcileMessages(current: Message[], snapshot: readonly Message[], page: readonly Message[]): Message[] {
+  const before = new Map(snapshot.map((m) => [m.id, m]));
+  const now = new Map(current.map((m) => [m.id, m]));
+  const local = current.filter((m) => before.get(m.id) !== m);
+  const fresh = page.filter((m) => now.get(m.id) === before.get(m.id));
+  return keep(current, mergeMessages(local, fresh));
+}
+
+export async function readFrom(from: string, read: (query: { from: string; limit: number }) => Promise<Message[]>, limit: number) {
+  const messages = new Map<string, Message>();
+  for (;;) {
+    const page = await read({ from, limit });
+    for (const message of page) messages.set(message.id, message);
+    if (page.length < limit) return [...messages.values()];
+    const next = page.at(-1)!.createdAt;
+    if (next <= from) return null;
+    from = next;
+  }
+}
+
 export function mergeMessages(current: Message[], page: readonly Message[]): Message[] {
   if (!page.length) return current;
   const seen = new Set(current.map((m) => m.id));

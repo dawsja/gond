@@ -349,19 +349,24 @@ async function* readEvents<T>(body: ReadableStream<Uint8Array>): AsyncGenerator<
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let pending = "";
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    pending += decoder.decode(value, { stream: true });
-    let end = pending.indexOf("\n\n");
-    while (end !== -1) {
-      const frame = pending.slice(0, end);
-      pending = pending.slice(end + 2);
-      for (const line of frame.split("\n")) {
-        if (line.startsWith("data:")) yield JSON.parse(line.slice(5).trim()) as T;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      pending += decoder.decode(value, { stream: true });
+      let end = pending.indexOf("\n\n");
+      while (end !== -1) {
+        const frame = pending.slice(0, end);
+        pending = pending.slice(end + 2);
+        for (const line of frame.split("\n")) {
+          if (line.startsWith("data:")) yield JSON.parse(line.slice(5).trim()) as T;
+        }
+        end = pending.indexOf("\n\n");
       }
-      end = pending.indexOf("\n\n");
     }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+    reader.releaseLock();
   }
 }
 
@@ -427,13 +432,12 @@ export async function runAgentTurn(
 ): Promise<AgentTurnResult | null> {
   const res = await openBoxStream(config, `/agents/${agentId}/turn`, options.signal, input);
   if (!res.body) throw new BoxError("The box sent no stream", 502);
-  let result: AgentTurnResult | null = null;
   for await (const event of readEvents<AgentEvent>(res.body)) {
     options.onEvent(event);
-    if (event.type === "result") result = event;
+    if (event.type === "result") return event;
     if (event.type === "error") throw new BoxError(event.message, event.missing ? 424 : 502);
   }
-  return result;
+  return null;
 }
 
 export function answerAgentTool(config: BoxConfig, agentId: string, answer: { callId: string; content: string | ToolPart[]; isError?: boolean; needsAction?: boolean }, signal?: AbortSignal): Promise<{ ok: true }> {

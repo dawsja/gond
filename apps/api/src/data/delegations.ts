@@ -65,9 +65,14 @@ export function createDelegation(
   input: Omit<Delegation, "id" | "status" | "result" | "createdAt" | "finishedAt" | "nudgedAt" | "escalatedAt" | "parentId" | "resultMessageId"> & { parentId?: string | null },
 ): Delegation {
   const id = newId("d");
+  let parentId = input.parentId;
+  if (parentId === undefined) {
+    const incoming = openDelegationsTo(input.fromThreadId);
+    if (incoming.length === 1) parentId = incoming[0]!.id;
+  }
   ensureDatabase()
     .query("INSERT INTO gond_delegations (id, from_bot_id, from_thread_id, to_bot_id, to_thread_id, message_id, brief, status, created_at, parent_id) VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)")
-    .run(id, input.fromBotId, input.fromThreadId, input.toBotId, input.toThreadId, input.messageId, input.brief, now(), input.parentId ?? null);
+    .run(id, input.fromBotId, input.fromThreadId, input.toBotId, input.toThreadId, input.messageId, input.brief, now(), parentId ?? null);
   return getDelegation(id)!;
 }
 
@@ -116,10 +121,10 @@ export function listOpenDelegations(fromBotId?: string): Delegation[] {
   return rows.map(toDelegation);
 }
 
-export function openDelegationsFrom(threadId: string, since: string | null = null): Delegation[] {
+export function openDelegationsFrom(threadId: string, parentId?: string): Delegation[] {
   const rows = ensureDatabase()
-    .query(`SELECT * FROM gond_delegations WHERE status = 'open' AND from_thread_id = ? ${since ? "AND created_at >= ?" : ""} ORDER BY created_at`)
-    .all(...(since ? [threadId, since] : [threadId])) as Row[];
+    .query(`SELECT * FROM gond_delegations WHERE status = 'open' AND from_thread_id = ? ${parentId ? "AND parent_id = ?" : ""} ORDER BY created_at`)
+    .all(...(parentId ? [threadId, parentId] : [threadId])) as Row[];
   return rows.map(toDelegation);
 }
 

@@ -18,10 +18,10 @@
     "@gond/relay": "workspace:*",
     "@gond/shared": "workspace:*",
     "@imagemagick/magick-wasm": "0.0.45",
-    "better-auth": "1.7.12",
+    "better-auth": "1.7.31",
     "croner": "^9.1.0",
     "fflate": "^0.8.3",
-    "hono": "^4.13.19",
+    "hono": "^4.13.28",
     "parse5": "^8.1.1",
     "postcss": "8.5.23",
     "web-push": "^3.6.7"

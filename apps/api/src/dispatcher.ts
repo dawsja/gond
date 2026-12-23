@@ -1,15 +1,16 @@
 import { getBot } from "./data/bots.ts";
 import { claimDueFollowUps } from "./data/follow-ups.ts";
-import { claimDueRoutines, recordRoutineRun, routinePrompt } from "./data/routines.ts";
+import { claimDueRoutines, insertRoutineRun } from "./data/routines.ts";
+import { transaction } from "./db/init.ts";
 import { runDueCheckIns } from "./check-ins.ts";
 import { TURNS_PER_PERSON } from "./config.ts";
-import { claimPendingMessages, postMessage, releaseClaim } from "./data/threads.ts";
+import { claimPendingMessages, insertMessage, releaseClaim } from "./data/threads.ts";
 import { randomString } from "./ids.ts";
 import { activeTurns, answerMessage, computerAway, needsComputer } from "./responder.ts";
 import { chaseStalledDelegations } from "./nudges.ts";
 import { expireTeachingFrames } from "./data/teachings.ts";
 import { isUpdating } from "./updater.ts";
-import { subscribe } from "./events.ts";
+import { settingsChanged, subscribe, threadChanged } from "./events.ts";
 import { runDueShoppingChecks } from "./shopping.ts";
 import { expireDueCheckouts } from "./data/shopping.ts";
 import { retireLapsedCards } from "./approvals.ts";
@@ -59,21 +60,31 @@ function wake() {
   }, 0);
 }
 
-function runDueRoutines(at = new Date()) {
-  for (const routine of claimDueRoutines(at)) {
-    const bot = getBot(routine.botId);
-    if (!bot || bot.hidden) continue;
-    const posted = postMessage({ threadId: bot.threadId, author: "routine", body: routinePrompt(routine) });
-    recordRoutineRun(routine.id, posted.id);
-  }
+export function runDueRoutines(at = new Date()) {
+  const changed = transaction((db) => {
+    const threads = new Map<string, string>();
+    for (const routine of claimDueRoutines(at)) {
+      const bot = getBot(routine.botId);
+      if (!bot) continue;
+      insertRoutineRun(db, routine, bot.threadId, undefined, true);
+      threads.set(bot.threadId, bot.userId);
+    }
+    return threads;
+  });
+  for (const id of changed.keys()) threadChanged(id);
+  for (const owner of new Set(changed.values())) settingsChanged(owner);
 }
 
 export function runDueFollowUps(at = new Date()) {
-  for (const followUp of claimDueFollowUps(at)) {
-    const bot = getBot(followUp.botId);
-    if (!bot || bot.hidden) continue;
-    postMessage({ threadId: followUp.threadId, author: "system", kind: "prompt", body: followUpPrompt(followUp.note, followUp.createdAt) });
-  }
+  const changed = transaction((db) => {
+    const threads = new Set<string>();
+    for (const followUp of claimDueFollowUps(at)) {
+      insertMessage(db, { threadId: followUp.threadId, author: "system", kind: "prompt", delegationId: followUp.delegationId, body: followUpPrompt(followUp.note, followUp.createdAt) });
+      threads.add(followUp.threadId);
+    }
+    return threads;
+  });
+  for (const id of changed) threadChanged(id);
 }
 
 function followUpPrompt(note: string, setAt: string): string {

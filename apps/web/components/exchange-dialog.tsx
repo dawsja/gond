@@ -47,11 +47,12 @@ export function ExchangeDialog({ threadId, withThreadId, onClose }: { threadId: 
     },
     [url],
   );
-  const { messages, earlier, failed, catchUp, loadEarlier } = useMessageHistory(fetchPage, { page: PAGE });
+  const { messages, earlier, failed, catchUp, reconnect, loadEarlier } = useMessageHistory(fetchPage, { page: PAGE });
   const data = parties && earlier !== null ? { ...parties, messages } : null;
 
   useLiveEvents((event) => {
-    if (event.topic === "open" || (event.topic === "thread" && (event.threadId === threadId || event.threadId === withThreadId))) void catchUp();
+    if (event.topic === "open") void (event.first ? catchUp() : reconnect());
+    else if (event.topic === "thread" && (event.threadId === threadId || event.threadId === withThreadId)) void catchUp();
   });
 
   const mine = data?.thread.botId ? botById(data.thread.botId) : undefined;

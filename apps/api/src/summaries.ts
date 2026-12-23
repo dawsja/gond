@@ -37,7 +37,7 @@ export async function summarizeThread(input: { box: BoxConfig | null; bot: Bot; 
   const { box, bot, thread, bots, run, window } = input;
   if (summarizing().has(thread.id)) return false;
   const current = getSummary(thread.id);
-  const older = unsummarized(thread.id, window, current?.through ?? null);
+  const older = unsummarized(thread.id, window, current?.through ?? null, current?.throughId);
   if (older.length < SUMMARY_BATCH) return false;
   summarizing().add(thread.id);
   const signal = AbortSignal.timeout(SUMMARY_TIMEOUT_MS);
@@ -60,7 +60,8 @@ export async function summarizeThread(input: { box: BoxConfig | null; bot: Bot; 
     }
     const summary = cleanSummary(text);
     if (!summary) return false;
-    setSummary(thread.id, summary, older.at(-1)!.createdAt);
+    const last = older.at(-1)!;
+    setSummary(thread.id, summary, last.createdAt, last.id);
     return true;
   } catch (error) {
     console.warn(`[gond] couldn't summarize ${thread.id}: ${error instanceof Error ? error.message : error}`);

@@ -1268,6 +1268,49 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
   `ALTER TABLE gond_user_prefs ADD COLUMN artifact_keep_days INTEGER NOT NULL DEFAULT 0 CHECK (artifact_keep_days IN (0, 30, 60, 90));`,
   `ALTER TABLE gond_messages ADD COLUMN weather TEXT;`,
   `ALTER TABLE gond_user_prefs ADD COLUMN weather_unit TEXT NOT NULL DEFAULT 'auto' CHECK (weather_unit IN ('auto', 'C', 'F'));`,
+  `
+  CREATE INDEX gond_routine_runs_started ON gond_routine_runs (routine_id, message_id) WHERE status = 'started';
+  ALTER TABLE gond_routines ADD COLUMN overlap_skips INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE gond_event_receipts (
+    routine_id TEXT NOT NULL REFERENCES gond_routines (id) ON DELETE CASCADE,
+    delivery_id TEXT NOT NULL,
+    received_at TEXT NOT NULL,
+    PRIMARY KEY (routine_id, delivery_id)
+  );
+  CREATE INDEX gond_event_receipts_age ON gond_event_receipts (received_at);
+  CREATE TABLE gond_send_receipts (
+    thread_id TEXT NOT NULL REFERENCES gond_threads (id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    fingerprint TEXT NOT NULL,
+    PRIMARY KEY (thread_id, client_id)
+  );
+  ALTER TABLE gond_messages ADD COLUMN delegation_id TEXT;
+  CREATE INDEX gond_pending_handoff ON gond_messages (delegation_id) WHERE delegation_id IS NOT NULL AND answered_at IS NULL;
+  ALTER TABLE gond_follow_ups ADD COLUMN delegation_id TEXT;
+  `,
+  `
+  ALTER TABLE gond_routines ADD COLUMN failures INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gond_thread_summaries ADD COLUMN through_id TEXT;
+  ALTER TABLE gond_routines ADD COLUMN retry_at TEXT;
+  ALTER TABLE gond_routines ADD COLUMN watch_snapshot TEXT;
+  ALTER TABLE gond_routine_runs ADD COLUMN scheduled INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE gond_routine_history (
+    bot_id TEXT NOT NULL, routine_id TEXT NOT NULL, outcome TEXT NOT NULL, occurred_at TEXT NOT NULL
+  );
+  CREATE INDEX gond_history_by_bot ON gond_routine_history (bot_id, occurred_at);
+  CREATE INDEX gond_message_answers ON gond_messages (answering) WHERE answering IS NOT NULL;
+  CREATE TABLE gond_action_receipts (
+    message_id TEXT NOT NULL REFERENCES gond_messages(id) ON DELETE CASCADE,
+    bot_id TEXT NOT NULL, tool TEXT NOT NULL, request_key TEXT NOT NULL,
+    confirmed_at TEXT, receipt TEXT,
+    PRIMARY KEY (message_id, bot_id, tool, request_key)
+  );
+  CREATE TABLE gond_interrupted_steps (
+    message_id TEXT PRIMARY KEY REFERENCES gond_messages(id) ON DELETE CASCADE,
+    steps TEXT NOT NULL, failed INTEGER NOT NULL, pending INTEGER NOT NULL, updated_at TEXT NOT NULL
+  );
+  `,
 ];
 
 /**

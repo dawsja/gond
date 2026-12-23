@@ -1,30 +1,40 @@
-type Interrupted = { done: string[]; failed: boolean };
-const holder = globalThis as typeof globalThis & { __gondInterrupted?: Map<string, Interrupted> };
+import { getDb } from "./db/sqlite.ts";
+import { now } from "./ids.ts";
 
 // A failed turn's steps wait for a Try again that may never come, so only the latest are kept.
 const KEPT = 500;
 
-function interrupted(): Map<string, Interrupted> {
-  return (holder.__gondInterrupted ??= new Map());
+export function rememberStep(messageId: string, title: string) {
+  getDb().query(`INSERT INTO gond_interrupted_steps (message_id, steps, failed, pending, updated_at)
+    SELECT id, json_array(?), 0, 0, ? FROM gond_messages WHERE id = ?
+    ON CONFLICT(message_id) DO UPDATE SET updated_at = excluded.updated_at, steps = json_insert(
+      CASE WHEN json_array_length(steps) >= 20 THEN json_remove(steps, '$[0]') ELSE steps END, '$[#]', ?)`)
+    .run(title.slice(0, 500), now(), messageId, title.slice(0, 500));
+}
+
+export function forgetSteps(messageId: string) {
+  getDb().query("DELETE FROM gond_interrupted_steps WHERE message_id = ? AND pending = 0").run(messageId);
 }
 
 export function noteInterrupted(messageId: string, done: string[] = [], failed = false): void {
-  const map = interrupted();
-  const had = map.get(messageId);
-  map.delete(messageId);
-  map.set(messageId, { done: [...(had?.done ?? []), ...done].slice(-20), failed });
-  while (map.size > KEPT) map.delete(map.keys().next().value!);
+  const db = getDb();
+  for (const title of done.slice(-20)) rememberStep(messageId, title);
+  db.query(`INSERT INTO gond_interrupted_steps (message_id, steps, failed, pending, updated_at)
+    SELECT id, '[]', ?, 1, ? FROM gond_messages WHERE id = ?
+    ON CONFLICT(message_id) DO UPDATE SET failed = excluded.failed, pending = 1, updated_at = excluded.updated_at`)
+    .run(Number(failed), now(), messageId);
+  db.query("DELETE FROM gond_interrupted_steps WHERE rowid IN (SELECT rowid FROM gond_interrupted_steps WHERE failed = 1 ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET ?)").run(KEPT);
 }
 
 export function wasInterrupted(messageId: string): boolean {
-  return interrupted().has(messageId);
+  return Boolean(getDb().query("SELECT 1 FROM gond_interrupted_steps WHERE message_id = ? AND pending = 1").get(messageId));
 }
 
 export function takeInterrupted(messageId: string): string | null {
-  const note = interrupted().get(messageId);
+  const note = getDb().query("UPDATE gond_interrupted_steps SET pending = 0 WHERE message_id = ? AND pending = 1 RETURNING steps, failed").get(messageId) as { steps: string; failed: number } | null;
   if (!note) return null;
-  interrupted().delete(messageId);
-  const { done, failed } = note;
+  const done = JSON.parse(note.steps) as string[];
+  const failed = note.failed;
   const ran = failed ? "These steps ran before it went wrong" : "These steps ran before the cut";
   return [
     failed

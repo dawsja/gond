@@ -19,6 +19,7 @@ export class CodexClient {
       stdio: ["pipe", "pipe", "ignore"],
     });
     this.child = child;
+    this.exited = new Promise((resolve) => child.once("close", resolve));
     child.once("error", (error) => this.close(error));
     child.once("close", () => this.close(new Error("Codex stopped unexpectedly.")));
     child.stdin.on("error", (error) => this.close(error));

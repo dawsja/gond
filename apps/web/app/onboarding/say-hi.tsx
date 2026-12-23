@@ -1,7 +1,7 @@
 "use client";
 
 import type { Bot, Message } from "@gond/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiSetupCard } from "@/components/ai-setup-card";
 import { BotAvatar } from "@/components/bot-avatar";
 import { failed } from "@/components/failed";
@@ -13,6 +13,7 @@ import { WorkLine } from "@/components/work-log";
 import { api, post } from "@/lib/api";
 import { HELLO, helloOutcome } from "@/lib/hello";
 import { pollWhileShown } from "@/lib/poll";
+import { messageSender } from "@/lib/send-message";
 
 /**
  * Onboarding's last step: one real message to the primary bot, so the person sees their AI answer
@@ -27,6 +28,7 @@ export function SayHi({ bot, sent, onSent, onBack, onDone }: { bot: Bot; sent: M
   const [sendFailed, setSendFailed] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const sending = useRef(false);
+  const sendHello = useMemo(() => messageSender(threadId), [threadId]);
 
   const load = useCallback(
     () =>
@@ -40,7 +42,7 @@ export function SayHi({ bot, sent, onSent, onBack, onDone }: { bot: Bot; sent: M
     if (sending.current) return;
     sending.current = true;
     setSendFailed(false);
-    post<{ message: Message }>(`/api/threads/${threadId}/messages`, { body: HELLO })
+    sendHello({ body: HELLO })
       .then((d) => {
         onSent(d.message);
         return load();
@@ -52,7 +54,7 @@ export function SayHi({ bot, sent, onSent, onBack, onDone }: { bot: Bot; sent: M
       .finally(() => {
         sending.current = false;
       });
-  }, [threadId, onSent, load]);
+  }, [sendHello, onSent, load]);
 
   const retry = useCallback(
     (message: Message) => {

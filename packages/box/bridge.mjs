@@ -35,6 +35,7 @@ const WHOLE_PROMPT_SHARE = 0.6;
  * prompt when the sections can't be matched or most of it changed.
  */
 export function promptChangeReminder(before, after) {
+  if (before === after) return "";
   const was = before === null ? null : sectionsOf(before);
   const now = sectionsOf(after);
   if (!was || !now) return systemReminder(after);
@@ -164,6 +165,7 @@ export class BridgedSession {
     this.systemPromptText = null;
     this.turn = null;
     this.idleTimer = null;
+    this.closing = null;
     this.bridge = null;
     this.tools = [];
     this.stderr = "";
@@ -183,7 +185,10 @@ export class BridgedSession {
     fs.mkdirSync(this.socketDir, { recursive: true, mode: 0o755 });
     const socketPath = path.join(this.socketDir, `${this.id}.sock`);
     fs.rmSync(socketPath, { force: true });
+    const clients = new Set();
     const server = net.createServer((socket) => {
+      clients.add(socket);
+      socket.once("close", () => clients.delete(socket));
       socket.setEncoding("utf8");
       let pending = "";
       socket.on("data", (chunk) => {
@@ -204,7 +209,7 @@ export class BridgedSession {
     });
     if (this.uid !== undefined) fs.chownSync(socketPath, this.uid, this.gid);
     fs.chmodSync(socketPath, 0o600);
-    this.bridge = { server, path: socketPath };
+    this.bridge = { server, path: socketPath, clients };
     return socketPath;
   }
 
@@ -267,7 +272,9 @@ export class BridgedSession {
 
   armIdle() {
     this.clearIdle();
-    this.idleTimer = setTimeout(() => void this.close({ keepSession: true }), IDLE_MS);
+    this.idleTimer = setTimeout(() => {
+      if (!this.turn) void this.close().catch((error) => this.onWarning(error.message));
+    }, IDLE_MS);
     this.idleTimer.unref?.();
   }
 
@@ -276,10 +283,17 @@ export class BridgedSession {
     this.idleTimer = null;
   }
 
+  async close({ keepSession = true } = {}) {
+    this.closing ??= this.shutdown().finally(() => { this.closing = null; });
+    await this.closing;
+    if (!keepSession) this.sessionId = null;
+  }
+
   async closeBridge() {
     if (!this.bridge) return;
-    const { server, path: socketPath } = this.bridge;
+    const { server, path: socketPath, clients } = this.bridge;
     this.bridge = null;
+    for (const socket of clients) socket.destroy();
     await new Promise((resolve) => server.close(() => resolve()));
     fs.rmSync(socketPath, { force: true });
   }

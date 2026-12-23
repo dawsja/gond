@@ -189,6 +189,8 @@ export function deleteBot(id: string): Bot | null {
     db.query("DELETE FROM gond_approvals WHERE bot_id = ?").run(id);
     db.query("DELETE FROM gond_approval_rules WHERE bot_id = ?").run(id);
     db.query("DELETE FROM gond_routines WHERE bot_id = ?").run(id);
+    db.query("DELETE FROM gond_routine_history WHERE bot_id = ?").run(id);
+    db.query("DELETE FROM gond_action_receipts WHERE bot_id = ?").run(id);
     db.query("DELETE FROM gond_follow_ups WHERE bot_id = ?").run(id);
     db.query("DELETE FROM gond_bot_avatars WHERE bot_id = ?").run(id);
     db.query("DELETE FROM gond_bots WHERE id = ?").run(id);

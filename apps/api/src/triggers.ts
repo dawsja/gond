@@ -2,8 +2,10 @@ import type { Routine, RoutineTrigger } from "@gond/shared";
 import { composioKey, startTrigger, stopTrigger, subscribeTriggers } from "./composio.ts";
 import { getBot } from "./data/bots.ts";
 import { hideSecrets } from "./data/secrets.ts";
-import { armedRoutines, joinWaitingRun, recordRoutineRun, routineEventId, routineForEvent, routinePrompt, runsSince, setRoutineEventId, waitingRun } from "./data/routines.ts";
-import { postMessage } from "./data/threads.ts";
+import { acceptDelivery, armedRoutines, insertRoutineRun, joinWaitingRun, receivedDelivery, routineEventId, routineForEvent, routinePrompt, runsSince, setRoutineEventId, waitingRun } from "./data/routines.ts";
+import { transaction } from "./db/init.ts";
+import { threadChanged } from "./events.ts";
+import { createHash } from "node:crypto";
 import { BACKGROUND_MAIL_DEADLINE_MS, protectEmailResult } from "./mail-check.ts";
 
 export const EVENT_RUNS_PER_HOUR = 12;
@@ -23,10 +25,25 @@ function rested(): Map<string, number> {
   return (holder.__gondRested ??= new Map());
 }
 
-function eventIdOf(event: Record<string, unknown>): string | null {
+function triggerIdOf(event: Record<string, unknown>): string | null {
   const metadata = event.metadata && typeof event.metadata === "object" ? (event.metadata as Record<string, unknown>) : {};
   const id = typeof event.id === "string" && event.id !== "unknown" ? event.id : typeof metadata.id === "string" ? metadata.id : null;
   return id || null;
+}
+
+function deliveryOf(event: Record<string, unknown>, triggerId: string, trigger: RoutineTrigger): string | null {
+  const fields = (value: unknown) => value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const meta = fields(event.metadata);
+  const payload = fields(event.payload);
+  const original = fields(event.originalPayload);
+  const candidates = [
+    event.deliveryId, event.delivery_id, meta.deliveryId, meta.delivery_id,
+    event.eventId, event.event_id, meta.eventId, meta.event_id,
+    payload.deliveryId, payload.delivery_id, payload.event_id, payload.eventId, original.event_id, original.eventId,
+  ];
+  if (trigger.slug === "GMAIL_NEW_GMAIL_MESSAGE") candidates.push(payload.messageId, payload.message_id, payload.id, original.id);
+  const id = candidates.find((value) => typeof value === "string" && value.trim() && value !== "unknown" && value !== triggerId);
+  return id ? createHash("sha256").update(JSON.stringify([triggerId, id])).digest("hex") : null;
 }
 
 /** What the app sent, as text a bot reads: its data, never more than a few thousand characters, stored values hidden, unable to close its own block. */
@@ -55,29 +72,36 @@ export function eventsIn(body: string): number {
 export async function deliverEvent(key: string, raw: unknown, at = new Date()): Promise<"ran" | "joined" | "rested" | "ignored"> {
   if (!raw || typeof raw !== "object") return "ignored";
   const event = raw as Record<string, unknown>;
-  const id = eventIdOf(event);
-  const found = id ? routineForEvent(id) : null;
+  const id = triggerIdOf(event);
+  if (!id) return "ignored";
+  const found = routineForEvent(id);
   // Only the project the routine's trigger lives in can start it.
   if (!found || !found.routine.enabled || !found.routine.trigger || composioKey(found.userId) !== key) return "ignored";
   const { routine } = found;
   const trigger = found.routine.trigger;
   const bot = getBot(routine.botId);
   if (!bot || bot.hidden) return "ignored";
+  const delivery = deliveryOf(event, id, trigger);
+  if (delivery && receivedDelivery(routine.id, delivery, at)) return "ignored";
   const checked = await protectEmailResult(event, { userId: found.userId, botId: bot.id, threadId: bot.threadId, tool: trigger.slug, source: `trigger:${trigger.toolkit}`, deadlineMs: BACKGROUND_MAIL_DEADLINE_MS });
-  const current = id ? routineForEvent(id) : null;
-  if (current?.routine.id !== routine.id || !current.routine.enabled || composioKey(found.userId) !== key) return "ignored";
+  const current = routineForEvent(id);
+  if (current?.routine.id !== routine.id || !current.routine.enabled || getBot(bot.id)?.hidden || composioKey(found.userId) !== key) return "ignored";
   const block = eventText(checked, at.toISOString());
-  const waiting = waitingRun(routine.id);
-  if (waiting && eventsIn(waiting.body) < EVENTS_PER_RUN && joinWaitingRun(waiting.messageId, `${waiting.body}\n${block}`)) return "joined";
-  if (runsSince(routine.id, new Date(at.getTime() - 3_600_000).toISOString()) >= EVENT_RUNS_PER_HOUR) {
-    rested().set(routine.id, (rested().get(routine.id) ?? 0) + 1);
-    return "rested";
-  }
   const missed = rested().get(routine.id) ?? 0;
-  rested().delete(routine.id);
-  const posted = postMessage({ threadId: bot.threadId, author: "routine", body: `${routinePrompt(routine)}\n\n${eventIntro(trigger, missed)}\n${block}` });
-  recordRoutineRun(routine.id, posted.id);
-  return "ran";
+  const outcome = transaction((db) => {
+    if (delivery && !acceptDelivery(routine.id, delivery, at)) return "ignored";
+    const waiting = waitingRun(routine.id);
+    if (waiting && eventsIn(waiting.body) < EVENTS_PER_RUN && joinWaitingRun(waiting.messageId, `${waiting.body}\n${block}`)) return "joined";
+    if (runsSince(routine.id, new Date(at.getTime() - 3_600_000).toISOString()) >= EVENT_RUNS_PER_HOUR) return "rested";
+    insertRoutineRun(db, current.routine, bot.threadId, `${routinePrompt(current.routine)}\n\n${eventIntro(trigger, missed)}\n${block}`);
+    return "ran";
+  });
+  if (outcome === "rested") rested().set(routine.id, missed + 1);
+  if (outcome === "ran") {
+    rested().delete(routine.id);
+    threadChanged(bot.threadId);
+  }
+  return outcome;
 }
 
 /** Listens on the person's Composio channel, once per key; a failed start is tried again from the dispatcher's minute. */

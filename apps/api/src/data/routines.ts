@@ -1,9 +1,14 @@
 import type { Routine, RoutineInput, RoutineTrigger } from "@gond/shared";
+import type { Database } from "bun:sqlite";
 import { Cron } from "croner";
-import { ensureDatabase } from "../db/init.ts";
-import { settingsChanged } from "../events.ts";
+import { ensureDatabase, transaction } from "../db/init.ts";
+import { settingsChanged, threadChanged } from "../events.ts";
 import { newId, now } from "../ids.ts";
 import { botOwner } from "./bots.ts";
+import { cardWork, pausedApprovals } from "./approvals.ts";
+import { insertMessage } from "./threads.ts";
+import { completeRun, interruptClosedRuns, keepOutcome, nextRun } from "./run-results.ts";
+export { nextRun } from "./run-results.ts";
 
 type Row = {
   id: string;
@@ -53,13 +58,6 @@ function toRoutine(row: Row): Routine {
   };
 }
 
-export function nextRun(cron: string, timezone: string, from = new Date()): Date | null {
-  const job = new Cron(cron, { timezone, paused: true });
-  const next = job.nextRun(from);
-  job.stop();
-  return next;
-}
-
 export function previewRuns(cron: string, timezone: string, count = 3): string[] {
   const job = new Cron(cron, { timezone, paused: true });
   const runs = job.nextRuns(count).map((d) => d.toISOString());
@@ -100,7 +98,7 @@ export function updateRoutine(id: string, patch: Partial<RoutineInput>): Routine
   if (!current) return null;
   const next = { ...current, ...patch };
   ensureDatabase()
-    .query("UPDATE gond_routines SET name = ?, cron = ?, timezone = ?, prompt = ?, enabled = ?, watch = ?, skill_id = ?, next_run_at = ?, updated_at = ? WHERE id = ?")
+    .query("UPDATE gond_routines SET name = ?, cron = ?, timezone = ?, prompt = ?, enabled = ?, watch = ?, skill_id = ?, next_run_at = ?, updated_at = ?, failures = 0, retry_at = NULL, watch_snapshot = NULL WHERE id = ?")
     .run(next.name, next.cron, next.timezone, next.prompt, next.enabled ? 1 : 0, next.watch ? 1 : 0, next.skillId ?? null, nextRunAt(next), now(), id);
   settingsChanged(routineOwner(id));
   return getRoutine(id);
@@ -151,9 +149,36 @@ export function runsSince(routineId: string, since: string): number {
   return (ensureDatabase().query("SELECT COUNT(*) AS n FROM gond_routine_runs WHERE routine_id = ? AND started_at >= ?").get(routineId, since) as { n: number }).n;
 }
 
+const deliveryCutoff = (at: Date) => new Date(at.getTime() - 7 * 86_400_000).toISOString();
+
+export function receivedDelivery(routineId: string, deliveryId: string, at: Date): boolean {
+  return Boolean(ensureDatabase().query("SELECT 1 FROM gond_event_receipts WHERE routine_id = ? AND delivery_id = ? AND received_at >= ?")
+    .get(routineId, deliveryId, deliveryCutoff(at)));
+}
+
+export function acceptDelivery(routineId: string, deliveryId: string, at: Date): boolean {
+  const db = ensureDatabase();
+  db.query("DELETE FROM gond_event_receipts WHERE received_at < ?").run(deliveryCutoff(at));
+  return db.query("INSERT INTO gond_event_receipts (routine_id, delivery_id, received_at) VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+    .run(routineId, deliveryId, at.toISOString()).changes > 0;
+}
+
+function running(routineId: string, threadId: string | null): boolean {
+  const db = ensureDatabase();
+  if (threadId) {
+    for (const card of pausedApprovals(threadId)) {
+      const work = cardWork(card.id);
+      if (work && db.query("SELECT 1 FROM gond_routine_runs WHERE routine_id = ? AND message_id = ?").get(routineId, work.answering)) return true;
+    }
+  }
+  interruptClosedRuns(db, now(), routineId);
+  return Boolean(db.query("SELECT 1 FROM gond_routine_runs WHERE routine_id = ? AND status = 'started' LIMIT 1").get(routineId));
+}
+
 export function claimDueRoutines(at = new Date()): Routine[] {
   const db = ensureDatabase();
-  const rows = db.query("SELECT * FROM gond_routines WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?").all(at.toISOString()) as Row[];
+  const rows = db.query(`SELECT r.*, b.thread_id FROM gond_routines r LEFT JOIN gond_bots b ON b.id = r.bot_id
+                         WHERE r.enabled = 1 AND r.next_run_at <= ? AND COALESCE(b.hidden, 0) = 0`).all(at.toISOString()) as (Row & { thread_id: string | null })[];
   const due: Routine[] = [];
   for (const row of rows) {
     let next: string | null = null;
@@ -162,25 +187,50 @@ export function claimDueRoutines(at = new Date()): Routine[] {
     } catch {
       next = null;
     }
+    if (running(row.id, row.thread_id)) {
+      if (!row.once) {
+        db.query("UPDATE gond_routines SET next_run_at = ?, overlap_skips = overlap_skips + 1 WHERE id = ?").run(next, row.id);
+        keepOutcome(db, row.bot_id, row.id, "overlap", at.toISOString());
+      }
+      continue;
+    }
     const enabled = row.once ? 0 : row.enabled;
     db.query("UPDATE gond_routines SET last_run_at = ?, next_run_at = ?, enabled = ? WHERE id = ?").run(at.toISOString(), next, enabled, row.id);
     due.push(toRoutine({ ...row, enabled, last_run_at: at.toISOString(), next_run_at: next }));
   }
-  for (const botId of new Set(due.map((routine) => routine.botId))) settingsChanged(botOwner(botId));
   return due;
 }
 
-export function recordRoutineRun(routineId: string, messageId: string | null) {
-  ensureDatabase().query("INSERT INTO gond_routine_runs (id, routine_id, message_id, status, started_at) VALUES (?, ?, ?, 'started', ?)").run(newId("rr"), routineId, messageId, now());
+export function insertRoutineRun(db: Database, routine: Routine, threadId: string, body = routinePrompt(routine), scheduled = false) {
+  const messageId = insertMessage(db, { threadId, author: "routine", body });
+  recordRoutineRun(routine.id, messageId, scheduled);
 }
 
-export function finishRoutineRun(messageId: string, ok: boolean) {
-  const db = ensureDatabase();
-  db.query("UPDATE gond_routine_runs SET status = ?, finished_at = ? WHERE message_id = ? AND status = 'started'").run(ok ? "done" : "failed", now(), messageId);
-  // A reminder that has said its piece is done with; one that failed stays, switched off, for the person to see.
-  if (!ok) return;
-  const done = db.query("DELETE FROM gond_routines WHERE once = 1 AND enabled = 0 AND id IN (SELECT routine_id FROM gond_routine_runs WHERE message_id = ?) RETURNING bot_id").all(messageId) as { bot_id: string }[];
-  for (const botId of new Set(done.map((row) => row.bot_id))) settingsChanged(botOwner(botId));
+export function runRoutineNow(routine: Routine, threadId: string): boolean {
+  const queued = transaction((db) => {
+    if (running(routine.id, threadId)) return false;
+    insertRoutineRun(db, routine, threadId);
+    return true;
+  });
+  if (queued) threadChanged(threadId);
+  return queued;
+}
+
+export function recordRoutineRun(routineId: string, messageId: string | null, scheduled = false) {
+  ensureDatabase().query("INSERT INTO gond_routine_runs (id, routine_id, message_id, status, started_at, scheduled) VALUES (?, ?, ?, 'started', ?, ?)").run(newId("rr"), routineId, messageId, now(), Number(scheduled));
+}
+
+export function finishRoutineRun(messageId: string, result: boolean | "account" | "quiet" | "unchanged" | "interrupted", at = new Date(), snapshot?: string) {
+  const outcome = result === true ? "done" : result === false ? "failed" : result;
+  const quiet = outcome === "quiet" || outcome === "unchanged";
+  const { bot, thread } = transaction((db) => {
+    const bot = completeRun(db, messageId, outcome, at, snapshot);
+    const thread = quiet ? db.query("DELETE FROM gond_messages WHERE id = ? AND author = 'routine' RETURNING thread_id").get(messageId) as { thread_id: string } | null : null;
+    if (!quiet) db.query("UPDATE gond_messages SET answered_at = ?, claimed_by = NULL WHERE id = ? AND author = 'routine'").run(at.toISOString(), messageId);
+    return { bot, thread };
+  });
+  if (thread) threadChanged(thread.thread_id, true);
+  if (bot) settingsChanged(botOwner(bot));
 }
 
 function routineOwner(routineId: string): string | null {

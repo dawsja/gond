@@ -2,7 +2,7 @@ import { isQuietTool, toolLabel, toolLine, withoutPaths, type Engine, type ToolL
 import { answerAgentTool, runAgentTurn, type AgentTool, type BoxAccess, type BoxConfig } from "./box.ts";
 import type { ModelUsage } from "./data/usage.ts";
 import { ALWAYS_LOAD_TOOLS } from "./coordination.ts";
-import { labelStep, type StepUpdate } from "./work.ts";
+import { clipOutput, labelStep, type StepUpdate } from "./work.ts";
 
 export type ToolPart = { type: "text"; text: string } | { type: "image"; data: string; mimeType: "image/png" | "image/jpeg" };
 export type ToolResult = string | ToolPart[];
@@ -43,16 +43,19 @@ export function resultAsText(value: unknown): string {
 }
 
 export function agentToolsFor(tools: Record<string, DriverTool>, engine: Engine): AgentTool[] {
-  return Object.entries(tools).map(([name, tool]) => ({
+  return Object.entries(tools).filter(([name]) => name !== "permission").map(([name, tool]) => ({
     name, description: tool.description, inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
     ...(engine === "claude" && ALWAYS_LOAD_TOOLS.has(name) ? { _meta: { "anthropic/alwaysLoad": true as const } } : {}),
   }));
 }
 
 const MAX_TOOL_RESULT = 24_000;
+const CLIP_NOTICE_BUDGET = "\n[… 0000000000 characters …]\n".length;
 
 export function clipToolResult(text: string, limit = MAX_TOOL_RESULT) {
-  return text.length > limit ? `${text.slice(0, limit)}\n[… ${text.length - limit} more characters]` : text;
+  if (text.length <= limit) return text;
+  if (limit <= CLIP_NOTICE_BUDGET) return text.slice(0, limit);
+  return clipOutput(text, limit - CLIP_NOTICE_BUDGET, 0.75);
 }
 
 export function clipParts(parts: ToolPart[]): ToolPart[] {
@@ -172,6 +175,7 @@ export function workSteps(line: string, context: ToolLabelContext = {}): StepUpd
 
 export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
   const inflight: Promise<void>[] = [];
+  const called = new Set<string>();
   let deliveryFailed = false;
   const handleCall = async (callId: string, name: string, input: Record<string, unknown>) => {
     if (turn.signal?.aborted) return;
@@ -224,6 +228,8 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
       signal: turn.signal,
       onEvent: (event) => {
         if (event.type === "tool_call") {
+          if (called.has(event.callId)) return;
+          called.add(event.callId);
           inflight.push(handleCall(event.callId, event.name, event.input));
         } else if (event.type === "picture" && turn.onPicture) {
           inflight.push(turn.onPicture(event).catch(() => { pictureError = "Couldn't save the picture from Codex."; }));

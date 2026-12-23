@@ -16,7 +16,9 @@ import { pictureType } from "./images.ts";
 import { emit } from "./events.ts";
 import { createImage, imageAccess, keepPreview, type ImageReference } from "./pictures.ts";
 import { sendPush } from "./push.ts";
-import { createDelegation, finishDelegation, getDelegation, handoffWorkedOn, listDelegationsForBot, openChildren, type Delegation } from "./data/delegations.ts";
+import { createDelegation, getDelegation, handoffWorkedOn, listDelegationsForBot, openChildren, type Delegation } from "./data/delegations.ts";
+import { cancelHandoff } from "./cancel-handoff.ts";
+import { previousWrite } from "./data/action-receipts.ts";
 import { cancelFollowUp, createFollowUp, listFollowUps } from "./data/follow-ups.ts";
 import { createMcpServer, getMcpServer, listMcpServers, markMcpRefreshed, updateMcpServer } from "./data/mcp.ts";
 import { allSecretValues, containsSecret, deleteSecret, hasSecret, hideSecrets, listSecrets, readLogin, secretHider } from "./data/secrets.ts";
@@ -26,8 +28,8 @@ import { setCheckIns } from "./data/check-ins.ts";
 import { listConnections } from "./data/settings.ts";
 import { getSecuritySettings } from "./data/security.ts";
 import { createSkill, getSkill, getSkillBySlug, listSkills, skillFiles, updateSkill } from "./data/skills.ts";
-import { createRoutine, deleteRoutine, listRoutines, previewRuns, recordRoutineRun, routinePrompt, updateRoutine } from "./data/routines.ts";
-import { botLinesSincePerson, createRoom, listMessages, markAnswered, postMessage, recentMessages, searchMessages, setReaction, storeAttachment, threadRefs } from "./data/threads.ts";
+import { createRoutine, deleteRoutine, listRoutines, previewRuns, runRoutineNow, updateRoutine } from "./data/routines.ts";
+import { botLinesSincePerson, createRoom, listMessages, postMessage, recentMessages, searchMessages, setReaction, storeAttachment, threadRefs } from "./data/threads.ts";
 import { clipToolResult as clip, type DriverTool, type PictureEvent } from "./driver.ts";
 import { boundSite, forgetHeldLogin, holdLogin, loginFields, loginPrefix, pageHost, savedLoginFor, siteOnPage } from "./logins.ts";
 import { checkMcpHeaders, secretNamesIn } from "./mcp.ts";
@@ -191,9 +193,9 @@ export function saveMemory(owner: MemoryOwner, topic: string, content: string, r
     const main = topic === MAIN_TOPIC ? ("bot" in owner ? "own" : "team") : null;
     const known = main ? read[main] : read.topics?.get(memoryKey(owner, topic));
     const seen = known !== undefined && known !== UNREADABLE;
-    if (now !== null && (seen ? now.trimEnd() !== (known ?? "").trimEnd() : now.trim() !== "")) {
+    if (seen ? (now ?? "").trimEnd() !== (known ?? "").trimEnd() : Boolean(now?.trim())) {
       remember(read, owner, topic, now);
-      return { changed: now };
+      return { changed: now ?? "" };
     }
   }
   writeMemory(owner, topic, content);
@@ -961,7 +963,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
           const heard = await context.tellWorking?.(target, `${bot.name}, a teammate, sent you this for your information while you were working (it needs no answer, and isn't a request):\n\n${body}\n\nKeep it in mind; if it changes what you're doing, adjust, and carry on.`);
           return `Sent to ${target.name} for its information${heard ? ", in the middle of what it's doing" : ""}. It needs no answer and wakes nobody.`;
         }
-        postMessage({ threadId: target.threadId, author: bot.id, body, depth, fromThreadId: thread.id, note: "action" });
+        postMessage({ threadId: target.threadId, author: bot.id, body, depth, fromThreadId: thread.id, note: "action", delegationId: handoffWorkedOn(message.id)?.id });
         return `Sent to ${target.name} as an action: it's woken to act on it, and its answer will come back here and wake you to carry on.`;
       },
     },
@@ -1449,8 +1451,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
       execute: async (input) => {
         const routine = ownRoutine(String(input.routine ?? ""));
         if (!routine) return `NOT run: you have no routine "${String(input.routine ?? "")}". Use list_routines.`;
-        const posted = postMessage({ threadId: bot.threadId, author: "routine", body: routinePrompt(routine) });
-        recordRoutineRun(routine.id, posted.id);
+        if (!runRoutineNow(routine, bot.threadId)) return `"${routine.name}" is already queued or running.`;
         return `"${routine.name}" is queued in your own conversation; it runs once you're free there.`;
       },
     },
@@ -1475,7 +1476,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         if (waiting.length >= MAX_FOLLOW_UPS) return `NOT set: you already have ${waiting.length} follow-ups waiting (list_handoffs shows them). Drop one with cancel first.`;
 
         const where = thread.kind === "room" ? bot.threadId : thread.id;
-        const followUp = createFollowUp({ botId: bot.id, threadId: where, note: `${note}${thread.kind === "room" ? ` (set in the room "${thread.name}")` : ""}`, dueAt: new Date(Date.now() + Math.round(minutes) * 60_000) });
+        const followUp = createFollowUp({ botId: bot.id, threadId: where, delegationId: handoffWorkedOn(message.id)?.id, note: `${note}${thread.kind === "room" ? ` (set in the room "${thread.name}")` : ""}`, dueAt: new Date(Date.now() + Math.round(minutes) * 60_000) });
         return `Set (id ${followUp.id}): you'll be woken at ${followUp.dueAt}${where !== thread.id ? " in your own conversation" : ""}.`;
       },
     },
@@ -1607,9 +1608,7 @@ export function teamTools(context: Context): Record<string, DriverTool> {
   };
 
   const withdraw = async (handoff: Delegation, why: string) => {
-    finishDelegation(handoff.id, "cancelled", why);
-
-    if (!(await context.stopWork(handoff.messageId))) markAnswered(handoff.messageId);
+    await cancelHandoff(handoff, why, context.stopWork);
     const to = getBot(handoff.toBotId);
     postMessage({ threadId: handoff.toThreadId, author: bot.id, body: `I've withdrawn the task I handed you ${ago(handoff.createdAt)} ("${oneLineOf(handoff.brief, 120)}"): ${why}`, depth, fromThreadId: thread.id, answered: true });
     return to;
@@ -1852,6 +1851,7 @@ function withFullMessages(slug: string, asked: Record<string, unknown>): Record<
 
 export async function appTools(context: Context): Promise<Record<string, DriverTool>> {
   const { bot, thread } = context;
+  const scope = { botId: bot.id, messageId: context.message.id, signal: context.signal };
   let tools: ComposioTool[] = [];
   try {
     tools = await toolsFor(bot.userId);
@@ -1870,6 +1870,8 @@ export async function appTools(context: Context): Promise<Record<string, DriverT
         let send = false;
         let edited = false;
         if (!isReadOnlyAction(slug)) {
+          const previous = previousWrite(scope, slug, input);
+          if (previous) return previous;
           const first = Object.entries(input).find(([, v]) => typeof v === "string") as [string, string] | undefined;
           const email = emailDraftOf(slug, input);
           const summary = email ? `${tool.name} to ${email.to.map(emailName).join(", ") || "the thread"}${email.subject ? `: ${email.subject.slice(0, 160)}` : ""}` : `${tool.name}${first ? `: ${first[1].slice(0, 160)}` : ""}`;
@@ -1882,7 +1884,7 @@ export async function appTools(context: Context): Promise<Record<string, DriverT
           input = answer.input;
           send = answer.send;
         }
-        const result = await executeAction(bot.userId, slug, input, tool.toolkit?.slug);
+        const result = await executeAction(bot.userId, slug, input, tool.toolkit?.slug, edited ? { ...scope, original: asked } : scope);
         const checked = await protectEmailResult(result, { userId: bot.userId, botId: bot.id, threadId: thread.id, tool: slug, source: tool.toolkit?.slug, signal: context.signal });
         const text = clip(typeof checked === "string" ? checked : JSON.stringify(checked, null, 1));
         const changed = edited ? `The person edited the letter on the card before it went; this is what went: ${JSON.stringify(emailDraftOf(slug, input))}\n` : "";
@@ -1890,7 +1892,7 @@ export async function appTools(context: Context): Promise<Record<string, DriverT
         if (!sending) return `${changed}${text}`;
         const id = draftIdOf(result);
         if (!id) return `${changed}The person tapped Send now, but the draft was only saved: its id wasn't in the answer, so it couldn't be sent. Tell them it is waiting in their drafts.\n${text}`;
-        await executeAction(bot.userId, sending.slug, { [sending.idKey]: id }, tool.toolkit?.slug);
+        await executeAction(bot.userId, sending.slug, { [sending.idKey]: id }, tool.toolkit?.slug, scope);
         return `${changed}Sent: the person tapped Send now on the draft's card, so it went out rather than waiting as a draft. Say it was sent, in a line.`;
       },
     };

@@ -1,8 +1,9 @@
 import { hasKeyHeader, type Bot, type McpServer, type Thread } from "@gond/shared";
-import { askApproval, expiredText, setAsideText } from "./approvals.ts";
+import { askApproval, expiredText, mustAsk, setAsideText } from "./approvals.ts";
+import { previousWrite, sendOnce } from "./data/action-receipts.ts";
 import { mcpServerOwner } from "./data/mcp.ts";
 import { injectSecrets } from "./data/secrets.ts";
-import type { DriverTool, ToolPart, ToolResult } from "./driver.ts";
+import { clipParts, type DriverTool, type ToolPart, type ToolResult } from "./driver.ts";
 import { protectEmailResult } from "./mail-check.ts";
 import { mcpServersFor } from "./mcp.ts";
 import { bearerFor, probeMcpServer } from "./mcp-oauth.ts";
@@ -13,7 +14,6 @@ const PROTOCOL_VERSION = "2025-06-18";
 const OPEN_TIMEOUT_MS = 6_000;
 const LIST_CACHE_MS = 5 * 60_000;
 const CALL_TIMEOUT_MS = 120_000;
-const MAX_RESULT = 24_000;
 const TOOL_NAME = /^[A-Za-z0-9_-]{1,64}$/;
 
 // A session opening with a server that doesn't answer waits on it before its first word (Claude Code gives
@@ -155,7 +155,7 @@ export class McpSession {
   }
 }
 
-type McpToolInfo = { name: string; title?: string; description?: string; inputSchema?: unknown };
+type McpToolInfo = { name: string; title?: string; description?: string; inputSchema?: unknown; annotations?: { readOnlyHint?: boolean } };
 
 type McpContent = { type?: string; text?: string; data?: string; mimeType?: string; resource?: { text?: string; uri?: string } };
 
@@ -168,7 +168,7 @@ function toolResultOf(result: unknown): ToolResult {
     else if (item.type === "resource" && item.resource) parts.push({ type: "text", text: item.resource.text ?? item.resource.uri ?? "" });
   }
   if (!parts.some((part) => part.type === "text") && structuredContent !== undefined) parts.unshift({ type: "text", text: JSON.stringify(structuredContent) });
-  const clipped = parts.map((part) => (part.type === "text" && part.text.length > MAX_RESULT ? { ...part, text: `${part.text.slice(0, MAX_RESULT)}\n[… ${part.text.length - MAX_RESULT} more characters]` } : part));
+  const clipped = clipParts(parts);
   if (isError) clipped.unshift({ type: "text", text: "The tool reported an error:" });
   if (!clipped.length) return "(no output)";
   return clipped.every((part) => part.type === "text") ? clipped.map((part) => (part as { text: string }).text).join("\n") : clipped;
@@ -190,7 +190,7 @@ const listingKey = (server: McpServer) => JSON.stringify([server.id, server.url,
  * box, so it talks to each HTTP server itself. Tools carry the CLI's names
  * (`mcp__<server>__<tool>`) so approvals and saved rules hold unchanged.
  */
-export async function nativeMcpTools(context: { bot: Bot; thread: Thread; signal?: AbortSignal }): Promise<{ tools: Record<string, DriverTool>; servers: McpServerNote[] }> {
+export async function nativeMcpTools(context: { bot: Bot; thread: Thread; messageId?: string; signal?: AbortSignal }): Promise<{ tools: Record<string, DriverTool>; servers: McpServerNote[] }> {
   const tools: Record<string, DriverTool> = {};
   const servers = await Promise.all(
     mcpServersFor(context.bot).map(async (server): Promise<McpServerNote> => {
@@ -239,13 +239,21 @@ export async function nativeMcpTools(context: { bot: Bot; thread: Thread; signal
           description: `${server.name}: ${tool.description ?? tool.title ?? tool.name}`.slice(0, 1000),
           inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
           execute: async (input) => {
+            const write = context.messageId && (tool.annotations?.readOnlyHint === false || mustAsk(name, input, context.bot))
+              ? { messageId: context.messageId, botId: context.bot.id, signal: context.signal } : null;
+            const previous = write && previousWrite(write, name, input);
+            if (previous) return previous;
             const { decision, aside } = await askApproval({ bot: context.bot, threadId: context.thread.id, signal: context.signal, tool: name, input });
             if (aside) return setAsideText(`for ${name}`);
             if (decision === "deny") return "NOT done: the person denied this action.";
             if (decision === "expired") return expiredText(`for ${name}`);
             const signal = AbortSignal.any([AbortSignal.timeout(CALL_TIMEOUT_MS), ...(context.signal ? [context.signal] : [])]);
             await ready(signal);
-            const result = await session.request("tools/call", { name: tool.name, arguments: input }, signal);
+            const call = () => session.request("tools/call", { name: tool.name, arguments: input }, signal);
+            const result = write ? (await sendOnce(write, name, input, async () => {
+              const data = await call();
+              return { successful: !(data as { isError?: boolean } | null)?.isError, data };
+            })).data : await call();
             return toolResultOf(await protectEmailResult(result, { userId: context.bot.userId, botId: context.bot.id, threadId: context.thread.id, tool: name, source: `mcp:${server.name}`, signal }));
           },
         };

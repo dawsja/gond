@@ -2,7 +2,7 @@
 
 import type { Message } from "@gond/shared";
 import { ArrowUp, Camera, Folder, Image as ImageIcon, ListEnd, Paperclip, X } from "lucide-react";
-import { useCallback, useEffect, useImperativeHandle, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type FormEvent, type KeyboardEvent, type Ref, type RefObject } from "react";
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type FormEvent, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { ConversationChrome } from "@/components/conversation-chrome";
 import { formatBytes } from "@/lib/bytes";
 import { isPreviewableImage } from "@/lib/file-kind";
@@ -18,7 +18,7 @@ import { Marker, MarkerContent } from "@/components/ui/marker";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useComposerDraft } from "@/hooks/use-composer-draft";
 import { useStableCallback } from "@/hooks/use-stable-callback";
-import { api } from "@/lib/api";
+import { messageSender } from "@/lib/send-message";
 import { unsentBack } from "@/lib/composer-draft";
 import { composerLayout } from "@/lib/composer-layout";
 import { flushDrafts, readDraft, saveDraft } from "@/lib/drafts";
@@ -125,6 +125,7 @@ export function Composer({
 
   const [files, setFiles] = useState<File[]>([]);
   const [sending, setSending] = useState(false);
+  const sendMessage = useMemo(() => messageSender(threadId), [threadId]);
   const [notice, setNotice] = useState<string | null>(null);
   const [focusRev, setFocusRev] = useState(0);
   const skills = useSkillsLibrary();
@@ -195,17 +196,7 @@ export function Composer({
     setDraft("");
     setRecall(null);
     try {
-      const replyTo = reply?.id;
-      let body: BodyInit = JSON.stringify({ body: text, ...(after ? { after: true } : {}), ...(replyTo ? { replyTo } : {}) });
-      if (files.length) {
-        const data = new FormData();
-        data.set("body", text);
-        if (after) data.set("after", "1");
-        if (replyTo) data.set("replyTo", replyTo);
-        for (const file of files) data.append("files", file, file.name);
-        body = data;
-      }
-      const data = await api<{ message: Message }>(`/api/threads/${threadId}/messages`, { method: "POST", body });
+      const data = await sendMessage({ body: text, files, after, replyTo: reply?.id });
       onSent(data.message);
       setFiles([]);
     } catch (failure) {

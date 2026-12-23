@@ -1,10 +1,32 @@
 import { describe, expect, test } from "bun:test";
 import type { Approval, Message } from "@gond/shared";
-import { approvalBatches, hasEarlier, markGone, mergeMessages, newestOf, putApprovals } from "../lib/history";
+import { approvalBatches, hasEarlier, markGone, mergeMessages, newestOf, putApprovals, readFrom, reconcileMessages } from "../lib/history";
 
 const at = (second: number) => new Date(Date.UTC(2026, 10, 20, 9, 0, second)).toISOString();
 const line = (id: string, second: number, extra: Partial<Message> = {}) => ({ id, createdAt: at(second), kind: "message", author: "you", body: id, ...extra }) as Message;
 const ids = (messages: Message[]) => messages.map((m) => m.id);
+
+test("an authoritative reconnect applies edits and withdrawals without overwriting newer local changes", () => {
+  const original = line("edit", 1, { body: "old" });
+  const removed = line("withdrawn", 2);
+  const updated = line("local", 3);
+  const snapshot = [original, removed, updated];
+  const local = { ...updated, body: "edited locally" };
+  const sent = line("sent", 5);
+  const page = [{ ...original, body: "corrected" }, updated, line("missed", 4)];
+  const result = reconcileMessages([original, removed, local, sent], snapshot, page);
+  expect(result).toEqual([page[0], local, page[2], sent]);
+  expect(reconcileMessages(snapshot, snapshot, [])).toEqual([]);
+  expect(reconcileMessages([updated], snapshot, page)).toEqual([updated, page[2]]);
+});
+
+test("reconnection reads the entire loaded range, including page boundaries, before inferring withdrawals", async () => {
+  const lines = [line("a", 1), line("b", 2), line("c", 3), line("d", 3), line("e", 4)];
+  const read = async ({ from, limit }: { from: string; limit: number }) => lines.filter((m) => m.createdAt >= from).slice(0, limit);
+  expect(await readFrom(at(1), read, 3)).toEqual(lines);
+  expect(await readFrom(at(3), read, 2)).toBeNull();
+  expect(await readFrom(at(5), read, 2)).toEqual([]);
+});
 
 describe("mergeMessages", () => {
   test("an earlier page goes on top and a catch-up below, each line once", () => {

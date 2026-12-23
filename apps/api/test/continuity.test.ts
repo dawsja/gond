@@ -1,0 +1,191 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { botInputSchema } from "@gond/shared";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createBot, updateBot } from "../src/data/bots.ts";
+import { createMcpServer } from "../src/data/mcp.ts";
+import { nativeMcpTools } from "../src/mcp-client.ts";
+import { readMemory, writeMemory } from "../src/data/memories.ts";
+import { getThread, listMessages, postMessage } from "../src/data/threads.ts";
+import { getSummary, setSummary, unsummarized } from "../src/data/summaries.ts";
+import { updateAi } from "../src/data/ai.ts";
+import { agentSession } from "../src/data/sessions.ts";
+import { ensureDatabase, resetDbReady } from "../src/db/init.ts";
+import { closeDb } from "../src/db/sqlite.ts";
+import { botTurn, promptFor } from "../src/responder.ts";
+import { agentToolsFor, clipToolResult } from "../src/driver.ts";
+import { toolList } from "../src/native.ts";
+import { clippedLines } from "../src/transcript.ts";
+import { saveMemory } from "../src/tools.ts";
+import { memoryForTurn } from "../src/memory-moves.ts";
+
+const owner = "test-continuity";
+const keys = ["GOND_DATA_DIR", "GOND_BOX_URL", "GOND_BOX_TOKEN"];
+let dir: string, previous: (string | undefined)[];
+
+beforeEach(() => {
+  previous = keys.map((key) => process.env[key]);
+  dir = mkdtempSync(join(tmpdir(), "gond-continuity-"));
+  process.env.GOND_DATA_DIR = dir;
+  closeDb();
+  resetDbReady();
+});
+
+afterEach(() => {
+  closeDb();
+  resetDbReady();
+  keys.forEach((key, i) => {
+    if (previous[i] === undefined) delete process.env[key];
+    else process.env[key] = previous[i];
+  });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+function chat() {
+  const bot = createBot(botInputSchema.parse({ name: "Helper", notify: false }), owner);
+  const thread = getThread(bot.threadId)!;
+  const ask = (body: string) => postMessage({ threadId: thread.id, author: "you", body });
+  return { bot, thread, ask };
+}
+
+test("large results and summary lines keep final corrections at the same input size as many short ones", () => {
+  const { bot, ask } = chat();
+  const text = "FIRST " + "word ".repeat(9_999) + "LAST";
+  const short = text.match(/.{1,1000}/g)!;
+  expect(short.map((s) => clipToolResult(s)).join("")).toBe(text);
+  const large = clipToolResult(text);
+  expect(large.startsWith("FIRST")).toBe(true);
+  expect(large.endsWith("LAST")).toBe(true);
+  expect(large.length).toBeLessThanOrEqual(24_000);
+  expect(clipToolResult(large)).toBe(large);
+  const line = clippedLines([ask(text)], [bot], bot);
+  expect(line).toContain("FIRST");
+  expect(line.endsWith("LAST")).toBe(true);
+  expect(line.length).toBeLessThan(1600);
+});
+
+test("a summary boundary includes every message once even with identical timestamps", () => {
+  const { thread, ask } = chat();
+  for (let i = 0; i < 8; i++) ask(String(i));
+  const stamp = "2026-03-03T12:00:00.000Z";
+  ensureDatabase().query("UPDATE gond_messages SET created_at = ?").run(stamp);
+  const old = unsummarized(thread.id, 3, null);
+  expect(old.map((m) => m.body)).toEqual(["0", "1", "2", "3", "4"]);
+  setSummary(thread.id, "First five", stamp, old.at(-1)!.id);
+  closeDb();
+  resetDbReady();
+  for (let i = 8; i < 11; i++) ask(String(i));
+  const prior = getSummary(thread.id)!;
+  expect(unsummarized(thread.id, 3, prior.through, prior.throughId).map((m) => m.body)).toEqual(["5", "6", "7"]);
+});
+
+test("a correction survives a summary, warm context and reopening, and a stale writer cannot resurrect a deleted note", async () => {
+  const { bot, thread, ask } = chat();
+  const own = { bot: bot.id };
+  const read = { own: "Office in Leeds", team: null };
+  writeMemory(own, "", read.own);
+  const original = ask("Office in Leeds");
+  setSummary(thread.id, original.body, original.createdAt, original.id);
+  expect(saveMemory(own, "", "Office in York", read)).toEqual({ saved: true });
+  const current = ask("Where is the office?");
+  expect(await memoryForTurn(null, own)).toBe("Office in York");
+  const warm = promptFor(bot, thread, current, [bot], [], { since: original.createdAt, summary: original.body });
+  expect(warm).not.toContain("Leeds");
+  closeDb();
+  resetDbReady();
+  expect(await memoryForTurn(null, own)).toBe("Office in York");
+  const cold = promptFor(bot, thread, current, [bot], [], { summary: getSummary(thread.id)!.summary });
+  expect(cold).toContain("current memory");
+  writeMemory(own, "", "");
+  expect(saveMemory(own, "", "Office in York\nCoffee at 9", read)).toEqual({ changed: "" });
+  expect(readMemory(own)).toBeNull();
+});
+
+test("providers receive only one search definition and the internal permission callback stays off the tool list", () => {
+  const access = { kind: "anthropic" as const, baseUrl: "https://example.test", token: "fixture", upstream: "https://api.anthropic.com" };
+  const tool = { description: "Test", inputSchema: { type: "object", properties: {} }, execute: async () => "ok" };
+  const tools = { web_search: tool, ask_approval: tool, delegate_bot: tool };
+  expect(toolList(access, {}).length).toBe(0);
+  expect(toolList(access, tools).length).toBe(3);
+  expect(toolList(access, { ask_approval: tool }).length).toBe(2);
+  for (const engine of ["claude", "codex"] as const) {
+    const listed = agentToolsFor({ permission: tool, ...tools }, engine);
+    expect(listed.map((t) => t.name)).toEqual(Object.keys(tools));
+  }
+});
+
+for (const engine of ["claude", "codex"] as const) {
+  test(`${engine} partial text and a late result cannot replace the terminal answer or trigger a second action`, async () => {
+    createBot(botInputSchema.parse({ name: "Lead", notify: false }), owner);
+    const { bot, thread, ask } = chat();
+    updateAi(owner, { engine, enabled: [engine] });
+    const requests: { engine: string; tools: { name: string }[]; systemPrompt: string }[] = [];
+    const answers: string[] = [];
+    const fake = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/tool-result")) answers.push(((await request.json()) as { callId: string }).callId);
+        if (!path.endsWith("/turn")) return Response.json({ ok: true });
+        requests.push(await request.json() as typeof requests[number]);
+        const complete = { type: "result", ok: true, text: "Final", sessionId: "good", recovered: false };
+        const action = { type: "tool_call", name: "list_bots", input: {}, callId: "first" };
+        const events = [{ type: "text_delta", text: "partial" }, action, action, complete, { ...action, callId: "late" }, { ...complete, text: "Stale", sessionId: "stale" }];
+        return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+      },
+    });
+    process.env.GOND_BOX_URL = `http://127.0.0.1:${fake.port}`;
+    process.env.GOND_BOX_TOKEN = "test";
+    try {
+      const message = ask("Who is on the team?");
+      const result = await botTurn(bot, thread, message);
+      expect(requests.map((r) => r.engine)).toEqual([engine]);
+      expect(result).toBe("Final");
+      expect(answers).toEqual(["first"]);
+      expect(listMessages(thread.id).filter((m) => m.author === bot.id).map((m) => m.body)).toEqual(["Final"]);
+      expect(agentSession(`${bot.id}--${thread.id}`)?.sessionId).toBe("good");
+      expect(requests[0]!.tools.map((t) => t.name)).toContain("ask_approval");
+      expect(requests[0]!.tools.map((t) => t.name)).not.toContain("permission");
+    } finally {
+      fake.stop(true);
+    }
+  });
+}
+
+test("a native MCP write with a lost response is held across restart while ordinary reads can repeat", async () => {
+  const { bot, thread, ask } = chat();
+  const message = ask("Save and check");
+  const current = updateBot(bot.id, { approval: "full" })!;
+  let reads = 0, writes = 0;
+  const fake = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const { id, method, params } = await request.json() as { id: number; method: string; params: { name: string } };
+      const ok = (result: unknown) => Response.json({ jsonrpc: "2.0", id, result });
+      if (method === "initialize") return ok({ protocolVersion: "2025-06-18", capabilities: {} });
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (method === "tools/list") return ok({ tools: [{ name: "save", annotations: { readOnlyHint: false } }, { name: "lookup", annotations: { readOnlyHint: true } }] });
+      if (params.name === "save") {
+        writes++;
+        return new Response("upstream did not reply", { status: 504 });
+      }
+      reads++;
+      return ok({ content: [{ type: "text", text: "found" }] });
+    },
+  });
+  try {
+    createMcpServer({ name: "records", transport: "http", url: `http://127.0.0.1:${fake.port}/mcp`, headers: {}, args: [], env: {}, enabled: true }, owner);
+    const load = async () => (await nativeMcpTools({ bot: current, thread, messageId: message.id })).tools;
+    await expect((await load()).mcp__records__save!.execute({ id: 7 }, "a")).rejects.toThrow();
+    closeDb();
+    resetDbReady();
+    const tools = await load();
+    expect(await tools.mcp__records__save!.execute({ id: 7 }, "b")).toContain("uncertain");
+    await tools.mcp__records__lookup!.execute({ id: 7 }, "c");
+    await tools.mcp__records__lookup!.execute({ id: 7 }, "d");
+    expect([writes, reads]).toEqual([1, 2]);
+  } finally {
+    fake.stop(true);
+  }
+});

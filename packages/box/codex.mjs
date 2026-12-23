@@ -66,6 +66,7 @@ export class CodexSession extends BridgedSession {
   backend = "plan";
 
   async ensure({ model, systemPrompt, tools, permission = "ask", mcpServers = [], timezone, maxTurns }) {
+    if (this.closing) await this.closing;
     const key = argsKeyFor({ model, permission, mcpServers, maxTurns, toolNames: tools.map((tool) => tool.name).sort(), timezone });
     this.tools = tools.filter((tool) => tool.name !== "permission");
     if (this.running && this.argsKey === key) return { launched: false };
@@ -74,7 +75,7 @@ export class CodexSession extends BridgedSession {
     const client = new CodexClient({
       cwd: this.cwd, uid: this.uid, gid: this.gid,
       env: { ...this.baseEnv, ...(timezone ? { TZ: timezone } : {}) },
-      onRequest: (method, params) => this.approve(method, params),
+      onRequest: (method, params) => this.client === client ? this.approve(method, params) : undefined,
       onEvent: (method, params) => { if (this.client === client) this.notify(method, params); },
       onExit: (error) => {
         if (this.client !== client) return;
@@ -153,6 +154,10 @@ export class CodexSession extends BridgedSession {
 
   turnWith({ prompt, images, systemPrompt, onEvent, signal, timeoutMs }) {
     if (this.turn || !this.running) throw new Error("Codex isn't ready for a turn.");
+    if (signal?.aborted) {
+      this.armIdle();
+      return Promise.resolve({ ok: false, text: "", stopReason: "interrupted", error: "Aborted before the turn started" });
+    }
     this.clearIdle();
     const text = promptChangeReminder(this.systemPromptText, systemPrompt) + prompt;
     this.systemPromptText = systemPrompt;
@@ -318,15 +323,16 @@ export class CodexSession extends BridgedSession {
     if (!turn) return;
     if (turn.id) void this.client.call("turn/interrupt", { threadId: this.sessionId, turnId: turn.id }).catch(() => undefined);
     this.finish({ ok: false, error: "The turn was interrupted", stopReason: "interrupted" });
-    this.client.close();
-    this.clearIdle();
+    void this.close().catch((error) => this.onWarning(error.message));
   }
 
-  async close({ keepSession = true } = {}) {
-    this.client?.close();
+  async shutdown() {
+    const client = this.client;
+    this.client = null;
     this.child = null;
+    this.finish({ ok: false, stopReason: "interrupted", error: "The session closed." });
     this.clearIdle();
-    if (!keepSession) this.sessionId = null;
-    await this.closeBridge();
+    client?.close();
+    await Promise.all([client?.exited, this.closeBridge()]);
   }
 }

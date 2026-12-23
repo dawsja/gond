@@ -5,10 +5,10 @@ import { join } from "node:path";
 import { botInputSchema } from "@gond/shared";
 import { createBot } from "../src/data/bots.ts";
 import { setComposioKey } from "../src/data/composio-keys.ts";
-import { createRoutine, listRoutines, setRoutineEventId, updateRoutine } from "../src/data/routines.ts";
+import { createRoutine, finishRoutineRun, listRoutines, setRoutineEventId, updateRoutine } from "../src/data/routines.ts";
 import { setSecret } from "../src/data/secrets.ts";
 import { updateSecuritySettings } from "../src/data/security.ts";
-import { listMessages } from "../src/data/threads.ts";
+import { listMessages, markAnswered } from "../src/data/threads.ts";
 import { ensureDatabase, resetDbReady } from "../src/db/init.ts";
 import { closeDb } from "../src/db/sqlite.ts";
 import { deliverEvent, EVENT_RUNS_PER_HOUR, EVENTS_PER_RUN, eventsIn, eventText } from "../src/triggers.ts";
@@ -68,6 +68,46 @@ describe("routines an app's event starts", () => {
     ensureDatabase().query("UPDATE gond_messages SET claimed_by = 'tick' WHERE id = ?").run(run!.id);
     expect(await deliverEvent(KEY, email("ti_one", "Keys"))).toBe("ran");
     expect(runs(bot.threadId)).toHaveLength(2);
+  });
+
+  test("redelivered events are ignored before batching and after claiming or restarting", async () => {
+    const { bot } = armed("ti_retry");
+    const event = email("ti_retry", "Same subject");
+    const delivery = (messageId: string) => ({ ...event, payload: { ...event.payload, messageId } });
+    expect(await deliverEvent(KEY, delivery("one"))).toBe("ran");
+    expect(await deliverEvent(KEY, delivery("one"))).toBe("ignored");
+    expect(await deliverEvent(KEY, delivery("two"))).toBe("joined");
+    expect(eventsIn(runs(bot.threadId)[0]!.body)).toBe(2);
+    ensureDatabase().query("UPDATE gond_messages SET claimed_by = 'tick' WHERE thread_id = ?").run(bot.threadId);
+    expect(await deliverEvent(KEY, delivery("two"))).toBe("ignored");
+    closeDb();
+    resetDbReady();
+    expect(await deliverEvent(KEY, delivery("one"))).toBe("ignored");
+    expect(runs(bot.threadId)).toHaveLength(1);
+    const completed = runs(bot.threadId)[0]!.id;
+    markAnswered(completed);
+    finishRoutineRun(completed, true);
+    expect(await deliverEvent(KEY, delivery("two"))).toBe("ignored");
+    expect(await deliverEvent(KEY, event)).toBe("ran");
+    expect(await deliverEvent(KEY, event)).toBe("joined");
+    const other = armed("ti_other");
+    expect(await deliverEvent(KEY, { ...delivery("one"), id: "ti_other" })).toBe("ran");
+    expect(runs(other.bot.threadId)).toHaveLength(1);
+  });
+
+  test("a failed event insert leaves no receipt, and racing retries queue just one run", async () => {
+    const { bot } = armed("ti_rollback");
+    const event = { ...email("ti_rollback", "Hello"), deliveryId: "same" };
+    const db = ensureDatabase();
+    db.exec("CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON gond_routine_runs BEGIN SELECT RAISE(ABORT, 'failed insert'); END");
+    try {
+      await expect(deliverEvent(KEY, event)).rejects.toThrow("failed insert");
+    } finally {
+      db.exec("DROP TRIGGER fail_receipt");
+    }
+    expect((await Promise.all([deliverEvent(KEY, event), deliverEvent(KEY, event)])).sort()).toEqual(["ignored", "ran"]);
+    expect(runs(bot.threadId)).toHaveLength(1);
+    expect(eventsIn(runs(bot.threadId)[0]!.body)).toBe(1);
   });
 
   test("only its own project, an armed routine that is on, starts it", async () => {

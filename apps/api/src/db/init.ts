@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
 import { reencryptOidcSecret } from "../data/oidc.ts";
+import { reconcileAnswers } from "../data/run-results.ts";
 import { now } from "../ids.ts";
 import { encryptSecret, decryptSecret, SecretKeyError } from "../secrets.ts";
 import { noteInterrupted } from "../resume.ts";
@@ -17,6 +18,7 @@ const holder = globalThis as typeof globalThis & { __gondDbReady?: string };
  */
 export function releaseClaims(db: Database): number {
   const at = now();
+  db.transaction(() => reconcileAnswers(db, new Date(at))).immediate();
   // A line still waiting on the router was never started, so it isn't cut off; released, it routes by the rules.
   const cut = db.query("SELECT id FROM gond_messages WHERE claimed_by IS NOT NULL AND claimed_by != 'routing' AND answered_at IS NULL").all() as { id: string }[];
   for (const { id } of cut) noteInterrupted(id);

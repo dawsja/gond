@@ -12,9 +12,9 @@ function logs(): Map<string, Map<string, WorkStep>> {
 
 const keyOf = (threadId: string, botId: string) => `${threadId}\n${botId}`;
 
-export function clipOutput(text: string, max = WORK_OUTPUT_MAX): string {
+export function clipOutput(text: string, max = WORK_OUTPUT_MAX, headShare = 0.25): string {
   if (text.length <= max) return text;
-  const head = Math.floor(max * 0.25);
+  const head = Math.floor(max * headShare);
   return `${text.slice(0, head)}\n[… ${text.length - max} characters …]\n${text.slice(text.length - (max - head))}`;
 }
 

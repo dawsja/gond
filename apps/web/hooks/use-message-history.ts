@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "@/components/ui/toast";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { api } from "@/lib/api";
-import { approvalBatches, APPROVALS_PER_REQUEST, hasEarlier, markGone, mergeMessages, newestOf, putApprovals } from "@/lib/history";
+import { approvalBatches, APPROVALS_PER_REQUEST, hasEarlier, markGone, mergeMessages, newestOf, putApprovals, readFrom, reconcileMessages } from "@/lib/history";
 import { singleFlight } from "@/lib/single-flight";
 
 /** One page: the newest `limit`, the `limit` before `before`, or what came `from` a time on, lines stamped then included. */
@@ -94,6 +94,25 @@ export function useMessageHistory(fetchPage: (query: PageQuery) => Promise<Messa
   });
   const catchUp = useMemo(() => singleFlight(catchUpNow), [catchUpNow]);
 
+  const reconnect = useStableCallback(async () => {
+    const snapshot = shown.current;
+    const first = snapshot[0]?.createdAt;
+    const mine = ++round.current;
+    const range = first ? await readFrom(first, read, CATCH_UP).catch(() => null) : [];
+    if (mine !== round.current) return;
+    const refill = !first || (range?.length === 0 && history.earlier);
+    const messages = refill ? await read({ limit: page }).catch(() => null) : range;
+    if (mine !== round.current) return;
+    if (!messages) return catchUp();
+    newest.current = newestOf(null, messages);
+    setHistory((current) => ({
+      messages: reconcileMessages(current.messages, snapshot, messages),
+      earlier: refill ? hasEarlier(messages, page) : current.earlier,
+      failed: false,
+    }));
+    hydrate(messages);
+  });
+
   const loadEarlier = useStableCallback((limit: number = page): Promise<boolean> => {
     if (earlierRun.current) return earlierRun.current;
     const run = (async () => {
@@ -124,5 +143,5 @@ export function useMessageHistory(fetchPage: (query: PageQuery) => Promise<Messa
     void Promise.resolve().then(reload);
   }, [reload]);
 
-  return { ...history, approvals, reload, catchUp, loadEarlier, add, update, putApproval, refreshApprovals };
+  return { ...history, approvals, reload, catchUp, reconnect, loadEarlier, add, update, putApproval, refreshApprovals };
 }

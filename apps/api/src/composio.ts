@@ -2,6 +2,7 @@ import type { Composio } from "@composio/core";
 import { APP_CATALOG, CURATED_TOOLKITS, appLogoUrl, type AppCatalogEntry, type Connection } from "@gond/shared";
 import { indexApps, type AppIndex } from "./catalog.ts";
 import { appUrl } from "./config.ts";
+import { type ActionScope, sendOnce } from "./data/action-receipts.ts";
 import { readComposioKey, setComposioKey } from "./data/composio-keys.ts";
 import { eventRoutinesOf, setRoutineEventId, updateRoutine } from "./data/routines.ts";
 import { getConnection, listConnections, removeConnection, removeConnections, saveConnection } from "./data/settings.ts";
@@ -318,12 +319,13 @@ export function isReadOnlyAction(slug: string) {
   return /(_GET_|_LIST_|_FETCH_|_SEARCH_|_READ_|_FIND_|_RETRIEVE_|_QUERY_|_LOOKUP_|_CHECK_|_COUNT_|_DOWNLOAD_)|(_GET|_LIST|_FETCH|_SEARCH|_READ|_FIND|_RETRIEVE)$/.test(slug.toUpperCase());
 }
 
-export async function executeAction(userId: string, slug: string, args: Record<string, unknown>, toolkit?: string): Promise<unknown> {
+export async function executeAction(userId: string, slug: string, args: Record<string, unknown>, toolkit?: string, scope?: ActionScope): Promise<unknown> {
   const client = await sdk(userId);
   let account = toolkit ? getConnection(userId, toolkit.toLowerCase()) : null;
   if (toolkit && account?.status !== "active") account = await healConnection(userId, toolkit.toLowerCase());
   if (!account || account.status !== "active") throw new Error(`${toolkit ?? slug} isn't connected for this person. Call connect_app for it: the person gets a sign-in card.`);
-  const result = await client.tools.execute(slug, { userId: composioUserId(userId), arguments: args, connectedAccountId: account.accountId, dangerouslySkipVersionCheck: true });
+  const send = () => client.tools.execute(slug, { userId: composioUserId(userId), arguments: args, connectedAccountId: account.accountId, dangerouslySkipVersionCheck: true });
+  const result = scope && !isReadOnlyAction(slug) ? await sendOnce(scope, slug, args, send) : await send();
   if (!result.successful) throw new Error(`${result.error ?? `${slug} failed`}${result.logId ? ` (Composio log ${result.logId})` : ""}`);
   return result.data;
 }
