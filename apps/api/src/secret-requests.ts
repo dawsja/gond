@@ -6,7 +6,7 @@ import { createSecretRequest, hasSecret, resolveSecretRequest } from "./data/sec
 import { postMessage } from "./data/threads.ts";
 import { sendPush } from "./push.ts";
 
-type Pending = { resolve: (status: SecretRequest["status"]) => void; timer: ReturnType<typeof setTimeout> };
+type Pending = (status: "given" | "declined" | "expired", card?: string | null) => SecretRequest | null;
 const holder = globalThis as typeof globalThis & { __gondPendingSecrets?: Map<string, Pending> };
 
 function pending(): Map<string, Pending> {
@@ -14,6 +14,7 @@ function pending(): Map<string, Pending> {
 }
 
 export async function requestSecret(input: { bot: Bot; threadId: string; name: string; reason: string; target?: SecretRequest["target"]; site?: string; fields?: LoginField[]; replace?: boolean; total?: string | null; signal?: AbortSignal }): Promise<SecretRequest["status"] | "exists" | "missing"> {
+  if (input.signal?.aborted) return "expired";
   const target = input.target ?? "secret";
   const already = target === "login" || target === "card" ? false : target === "composio" ? hasComposioKey(input.bot.userId) : hasSecret(input.bot.userId, input.name);
   const replaces = target === "secret" && input.replace === true;
@@ -25,23 +26,26 @@ export async function requestSecret(input: { bot: Bot; threadId: string; name: s
   const title = target === "login" ? `${input.bot.name} needs you to sign in` : target === "card" ? `${input.bot.name} needs a card to pay` : `${input.bot.name} needs a secret`;
   if (input.bot.notify) void sendPush({ title, body: line.slice(0, 140), url: `/app/t/${input.threadId}`, tag: input.threadId, threadId: input.threadId, botId: input.bot.id }, input.bot.userId);
   return new Promise((resolve) => {
-    const timer = setTimeout(() => {
+    const finish: Pending = (status, card) => {
+      clearTimeout(timer);
+      input.signal?.removeEventListener("abort", expire);
       pending().delete(request.id);
-      resolveSecretRequest(request.id, "expired");
-      resolve("expired");
-      cardExpired(input.bot, input.threadId, input.signal);
-    }, approvalTimeoutMs());
-    pending().set(request.id, { resolve, timer });
+      const answered = resolveSecretRequest(request.id, status, card);
+      resolve(answered?.status ?? "expired");
+      return answered;
+    };
+    const expire = () => {
+      finish("expired");
+      if (!input.signal?.aborted) cardExpired(input.bot, input.threadId, input.signal);
+    };
+    const timer = setTimeout(expire, approvalTimeoutMs());
+    pending().set(request.id, finish);
+    if (input.signal?.aborted) expire();
+    else input.signal?.addEventListener("abort", expire, { once: true });
   });
 }
 
 export function answerSecretRequest(id: string, status: "given" | "declined", card: string | null = null): SecretRequest | null {
   const waiting = pending().get(id);
-  const request = resolveSecretRequest(id, status, card);
-  if (waiting) {
-    clearTimeout(waiting.timer);
-    pending().delete(id);
-    waiting.resolve(status);
-  }
-  return request;
+  return waiting ? waiting(status, card) : resolveSecretRequest(id, status, card);
 }

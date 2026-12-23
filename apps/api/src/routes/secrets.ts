@@ -19,10 +19,10 @@ export function secretsRoutes() {
   });
 
   app.post("/secret-requests/:id", async (c) => {
+    const body = await readBody(c);
     const request = getSecretRequest(c.req.param("id"));
     if (!request || !ownsThread(c, request.threadId)) return c.json({ error: "Couldn't find that request" }, 404);
     if (request.status !== "pending") return c.json({ request });
-    const body = await readBody(c);
     if (body.decline) return c.json({ request: answerSecretRequest(request.id, "declined") });
     if (request.target === "card") {
       if (shoppingPreviewOnly()) return c.json({ error: "Purchases are disabled on this Gond" }, 403);

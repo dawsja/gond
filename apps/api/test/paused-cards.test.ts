@@ -7,12 +7,13 @@ import { botInputSchema, isPaused, type Bot, type Message } from "@gond/shared";
 import { answerableLate, askApproval, CARD_EXPIRED_LINE, decide, endTurnOnExpiry, pauseOnExpiry, requestApproval, retireLapsedCards } from "../src/approvals.ts";
 import { createApproval, getApproval, pauseApproval } from "../src/data/approvals.ts";
 import { createBot } from "../src/data/bots.ts";
+import { getSecretRequest } from "../src/data/secrets.ts";
 import { getMessage, getThread, listMessages, postMessage } from "../src/data/threads.ts";
 import { ensureDatabase, releaseClaims, resetDbReady } from "../src/db/init.ts";
 import { closeDb } from "../src/db/sqlite.ts";
 import { answerMessage, botTurn, hasWork, postFromPerson, stopCauseOf, stoppedReply, stopThread } from "../src/responder.ts";
 import { approvalsRoutes } from "../src/routes/approvals.ts";
-import { requestSecret } from "../src/secret-requests.ts";
+import { answerSecretRequest, requestSecret } from "../src/secret-requests.ts";
 import type { Env } from "../src/app.ts";
 
 let previous: string | undefined, directory: string;
@@ -174,6 +175,27 @@ describe("a card nobody answered in time", () => {
 });
 
 describe("cards that keep the strict expiry", () => {
+  test("Stop releases a pending secret immediately and a late answer cannot change it or post an expiry line", async () => {
+    const bot = asker("Stopped secret");
+    const controller = new AbortController();
+    const request = { bot, threadId: bot.threadId, name: "TEST_KEY", reason: "for a test", signal: controller.signal };
+    jest.useFakeTimers();
+    try {
+      const waiting = requestSecret(request);
+      const id = listMessages(bot.threadId).find((m) => m.kind === "secret")!.approvalId!;
+      controller.abort("stopped");
+      expect(getSecretRequest(id)?.status).toBe("expired");
+      expect(await waiting).toBe("expired");
+      expect(answerSecretRequest(id, "given")?.status).toBe("expired");
+      expect(await requestSecret(request)).toBe("expired");
+      jest.advanceTimersByTime(FIFTEEN_MINUTES);
+      expect(linesOf(bot)).toEqual([]);
+      expect(listMessages(bot.threadId).filter((m) => m.kind === "secret")).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   test("money, sign-ins, secrets and a server's keys expire at 15 minutes with Gond's line", async () => {
     const bot = asker("Strict");
     const asked = postMessage({ threadId: bot.threadId, author: "you", body: "Order the groceries", answered: true });

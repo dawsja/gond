@@ -436,8 +436,8 @@ export async function runAgentTurn(
   return result;
 }
 
-export function answerAgentTool(config: BoxConfig, agentId: string, answer: { callId: string; content: string | ToolPart[]; isError?: boolean }): Promise<{ ok: true }> {
-  return call(config, "POST", `/agents/${agentId}/tool-result`, answer, 30_000);
+export function answerAgentTool(config: BoxConfig, agentId: string, answer: { callId: string; content: string | ToolPart[]; isError?: boolean; needsAction?: boolean }, signal?: AbortSignal): Promise<{ ok: true }> {
+  return call(config, "POST", `/agents/${agentId}/tool-result`, answer, 30_000, signal);
 }
 
 export function steerAgent(config: BoxConfig, agentId: string, text: string): Promise<{ steered: boolean }> {

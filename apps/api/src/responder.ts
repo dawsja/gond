@@ -565,13 +565,15 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   const agentId = agentIdFor(bot, thread);
   if (activeTurns().has(agentId)) throw new TurnNotStarted("already answering");
   const controller = new AbortController();
+  const connection = new AbortController();
+  const toolSignal = AbortSignal.any([controller.signal, connection.signal]);
 
   const follow = () => controller.abort(parent?.reason);
   if (parent?.aborted) follow();
   else parent?.addEventListener("abort", follow, { once: true });
   const active: Active = { botId: bot.id, threadId: thread.id, userId: thread.userId, messageId: message.id, route: answerGoesTo(message), controller, startedAt: Date.now(), steer: async () => false };
   activeTurns().set(agentId, active);
-  if (active.route === "person") endTurnOnExpiry(controller.signal, () => controller.abort("expired" satisfies StopCause));
+  if (active.route === "person") endTurnOnExpiry(toolSignal, () => controller.abort("expired" satisfies StopCause));
   const steers = new SteerQueue();
   clearWork(thread.id, bot.id);
   activity(thread.id, bot.id, "Thinking…");
@@ -582,9 +584,9 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     if (!targetThread) return "(no conversation)";
     const posted = postMessage({ threadId: target.threadId, author: bot.id, body: prompt, depth, fromThreadId: thread.id, answered: true });
 
-    return botTurn(target, targetThread, posted, controller.signal).catch((error: unknown) => `(${target.name} could not answer: ${error instanceof Error ? error.message : "error"})`);
+    return botTurn(target, targetThread, posted, toolSignal).catch((error: unknown) => `(${target.name} could not answer: ${error instanceof Error ? error.message : "error"})`);
   };
-  const context = { box, bot, thread, message, askBot, syncSoul, stopWork: interruptMessage, isWorking: isBusy, tellWorking, reportTo, signal: controller.signal };
+  const context = { box, bot, thread, message, askBot, syncSoul, stopWork: interruptMessage, isWorking: isBusy, tellWorking, reportTo, signal: toolSignal };
   let reply = "";
   let quiet = false;
   let stopped = false;
@@ -656,7 +658,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   };
   // What this turn finished, in words, for the turn that answers again if this one is cut off.
   const done: string[] = [];
-  if (active.route === "person") pauseOnExpiry(controller.signal, { messageId: message.id, card: message.kind === "prompt" ? message.approvalId : null, done: () => done });
+  if (active.route === "person") pauseOnExpiry(toolSignal, { messageId: message.id, card: message.kind === "prompt" ? message.approvalId : null, done: () => done });
   const resumed = takeInterrupted(message.id);
   const step = (raw: StepUpdate) => {
     clock.step(raw);
@@ -691,7 +693,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     const [memory, teamMemory, nativeMcp, apps] = await Promise.all([
       clock.part("memory", memoryForTurn(box, { bot: bot.id })),
       clock.part("team memory", memoryForTurn(box, { team: bot.userId })),
-      run.native ? clock.part("mcp", nativeMcpTools({ bot: bot, thread, signal: controller.signal })) : null,
+      run.native ? clock.part("mcp", nativeMcpTools({ bot: bot, thread, signal: toolSignal })) : null,
       clock.part("apps", appTools(context)),
       cli ? clock.part("skills", computerCopies) : null,
     ]);
@@ -778,7 +780,8 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       mcpServers,
       home: labels.home,
       timeoutMs: TURN_TIMEOUT_MS,
-      signal: controller.signal,
+      signal: toolSignal,
+      onDisconnect: () => connection.abort(),
       onLog: (line) => activity(thread.id, bot.id, hide(withoutPaths(line, labels.home))),
       onStep: step,
       onText,

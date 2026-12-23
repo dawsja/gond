@@ -30,6 +30,13 @@ test("a text answer is one text part, as always", async () => {
   assert.deepEqual(calls, [{ method: "tools/call", params: { name: "send_message", arguments: { text: "hi" } } }]);
 });
 
+test("a background Codex call carries only its turn id from the request metadata", async () => {
+  const { bridge, calls } = stubBridge({ content: "ok" });
+  const _meta = { "x-codex-turn-metadata": { turn_id: "turn-1", session_id: "session" } };
+  await handleRpc({ id: 9, method: "tools/call", params: { name: "ask_approval", _meta } }, bridge);
+  assert.deepEqual(calls, [{ method: "tools/call", params: { name: "ask_approval", arguments: {}, turnId: "turn-1" } }]);
+});
+
 test("an answer with parts keeps its text and its image", async () => {
   const { bridge } = stubBridge({ content: [{ type: "text", text: "The screen after the click." }, { type: "image", data: PNG, mimeType: "image/png" }], isError: false });
   const reply = await handleRpc({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "computer", arguments: { actions: [{ type: "click", x: 1, y: 2 }] } } }, bridge);

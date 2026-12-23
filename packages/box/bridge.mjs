@@ -4,6 +4,7 @@ import net from "node:net";
 import path from "node:path";
 
 export const IDLE_MS = Math.max(30_000, Number(process.env.BOT_IDLE_MS) || 10 * 60 * 1000);
+export const MAX_AGENT_TURN_MS = 60 * 60 * 1000;
 
 export const EXIT_GRACE_MS = 5_000;
 
@@ -223,42 +224,44 @@ export class BridgedSession {
       return;
     }
     if (message.method === "tools/call") {
-      if (!this.turn) {
+      const turn = this.turn;
+      const { name, arguments: input, turnId } = message.params ?? {};
+      if (!turn || turn.ending || (turnId && turnId !== turn.id)) {
         answer(null, "No turn in flight");
         return;
       }
-      const callId = randomUUID();
-      this.pendingCalls.set(callId, answer);
-      this.turn.onEvent({ type: "tool_call", callId, name: message.params?.name, input: message.params?.arguments ?? {} });
+      const result = await this.callTool(name, input ?? {});
+      if (!result || turn.ending || this.turn !== turn) answer(null, "The turn ended");
+      else answer(result);
       return;
     }
     answer(null, `Unknown method ${message.method}`);
   }
 
+  callTool(name, input) {
+    const callId = randomUUID();
+    const { promise, resolve } = Promise.withResolvers();
+    this.pendingCalls.set(callId, { name, promise, resolve });
+    this.turn.onEvent({ type: "tool_call", callId, name, input });
+    return promise;
+  }
+
   answerTool(callId, { content, isError = false }) {
-    const answer = this.pendingCalls.get(callId);
-    if (!answer) return false;
+    const call = this.pendingCalls.get(callId);
+    if (!call) return false;
     this.pendingCalls.delete(callId);
-    answer({ content, isError });
+    call.resolve({ content, isError });
     return true;
   }
 
-  askPermission(tool, input) {
-    if (!this.turn) return Promise.resolve({ allow: false, message: "No turn in flight" });
-    const callId = randomUUID();
-    return new Promise((resolve) => {
-      this.pendingCalls.set(callId, (result, error) => resolve(error ? { allow: false, message: String(error) } : permissionDecision(result)));
-      this.turn.onEvent({ type: "tool_call", callId, name: "permission", input: { tool_name: tool, input } });
-    });
+  async askPermission(tool, input) {
+    if (!this.turn || this.turn.ending) return { allow: false, message: "No turn in flight" };
+    const result = await this.callTool("permission", { tool_name: tool, input });
+    return result ? permissionDecision(result) : { allow: false, message: "The turn ended" };
   }
 
   dropPendingCalls() {
-    for (const answer of this.pendingCalls.values()) {
-      try {
-        answer(null, "The turn ended");
-      } catch {
-      }
-    }
+    for (const call of this.pendingCalls.values()) call.resolve(null);
     this.pendingCalls.clear();
   }
 

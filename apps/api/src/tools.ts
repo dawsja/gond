@@ -141,6 +141,7 @@ export function toolNotesFor(computer: boolean, codex = false): string {
   if (!codex) return notes.join("\n");
   return [
     ...notes.filter((note) => !note.includes("create_image")),
+    "Keep working through the whole request. Give progress updates as commentary. A final reply ends your run. While a Gond card waits, do independent work and wait for the tool result before finishing, including waiting on any running script cell. Use the answer to carry on without another message from the person. An approval covers only the act shown. Respect a no. If blocked, finish the other parts and say exactly what you still need.",
     "You run in Codex. Use your built-in image generation tool to make and edit pictures, including profile pictures. Use the person's attached images as references. Gond posts generated pictures directly in this chat and saves copies under images/. Don't post the files again, embed local image links or quote their paths. For profile pictures use a square image, then set_profile or update_bot with its path.",
   ].join("\n");
 }
@@ -734,15 +735,20 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         },
         ["summary"],
       ),
-      execute: async (input) => {
+      execute: async (input, _callId, needsAction) => {
         const summary = String(input.summary ?? "").trim();
         if (!summary) return "Say what you want to do in summary.";
         const card = decisionCard(input);
         if (pickNotYesNo(summary, card.allow, card.deny))
           return "Not posted: that is a pick between options, and ask_approval is only a yes or no on one act (allow does it, deny means don't). End your reply with ::choices[First option | Second option] and stop; the person's pick comes back as their message. Then call ask_approval for the act they picked, with a yes-or-no question like \"Copy golem's compose files?\", if it still needs one.";
-        const { decision, aside } = await askApproval({ bot, threadId: thread.id, signal: context.signal, tool: "ask_approval", input: { summary: hideSecrets(summary.slice(0, 300)), ...card }, summary: summary.slice(0, 300) });
+        const question = hideSecrets(summary.slice(0, 300));
+        const { decision, aside, fromCard } = await askApproval({ bot, threadId: thread.id, signal: context.signal, tool: "ask_approval", input: { summary: question, ...card }, summary: question });
         if (aside) return setAsideText(`"${summary.slice(0, 120)}"`);
-        if (decision === "allow" || decision === "always") return card.allow ? `The person chose "${card.allow}". Go ahead.` : "Allowed. Go ahead.";
+        if (decision === "allow" || decision === "always") {
+          if (fromCard) needsAction?.();
+          const answer = card.allow ? `The person chose "${card.allow}".` : "Allowed.";
+          return `${answer} Go ahead with this action only: "${question}". Then carry on with the request.`;
+        }
         if (decision === "expired") return expiredText(`"${summary.slice(0, 120)}"`);
         return card.deny ? `The person chose "${card.deny}": don't do it. Do something else, or say what you would need.` : "Denied: the person said no. Do something else, or say what you would need.";
       },
@@ -1066,14 +1072,17 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         },
         ["name", "reason"],
       ),
-      execute: async (input) => {
+      execute: async (input, _callId, needsAction) => {
         const name = String(input.name ?? "").trim();
         if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)) return "NOT asked: name it in UPPER_SNAKE_CASE, like STRIPE_API_KEY.";
         if (CARD_PART.test(name.toUpperCase())) return "NOT asked: a payment card is never a secret of its own. At the checkout call use_card with the site and the total: the person picks a saved card or types one in, and you type it with type_login.";
         const status = await requestSecret({ bot, threadId: thread.id, name, reason: String(input.reason ?? "").trim().slice(0, 300), replace: input.replace === true, signal: context.signal });
         if (status === "missing") return `NOT asked: there is no ${name} to replace. Ask for it without replace. list_secrets shows what is stored.`;
         if (status === "exists") return `${name} is already stored. Use it with run_with_secrets ($${name} in a command), a type_login action (typed into a field on the screen), or {{secret:${name}}} in an MCP server's headers. If its value is wrong, ask again with replace: true.`;
-        if (status === "given") return `${name} is stored; you never see the value. Use it with run_with_secrets ($${name} in a command), a type_login action, or {{secret:${name}}} in an MCP server's headers (add_mcp_server), and carry on.`;
+        if (status === "given") {
+          needsAction?.();
+          return `${name} is stored; you never see the value. Use it with run_with_secrets ($${name} in a command), a type_login action, or {{secret:${name}}} in an MCP server's headers (add_mcp_server), and carry on.`;
+        }
         if (status === "declined") return `The person declined to give ${name}. Say what you can do without it.`;
         return expiredText(`for ${name}`);
       },
@@ -1094,7 +1103,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         },
         ["site", "fields"],
       ),
-      execute: async (input) => {
+      execute: async (input, _callId, needsAction) => {
         const site = plainText(String(input.site ?? "")).trim().slice(0, 60);
         const prefix = loginPrefix(site);
         if (!prefix) return "NOT asked: name the site, like Uber Eats.";
@@ -1105,8 +1114,10 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         // The card names the page the bot has open, and the details are held to it.
         const shown = siteOnPage(site, pageHost(bot.id));
         if (saved) {
-          const decision = await requestApproval({ bot, threadId: thread.id, tool: "request_login", input: { site: shown }, summary: `Sign in to ${shown} with your saved details`, signal: context.signal });
+          const { decision, aside, fromCard } = await askApproval({ bot, threadId: thread.id, tool: "request_login", input: { site: shown }, summary: `Sign in to ${shown} with your saved details`, signal: context.signal });
+          if (aside) return setAsideText(`to sign in to ${site}`);
           if (decision === "allow" || decision === "always") {
+            if (fromCard) needsAction?.();
             for (const f of fields) {
               const value = readLogin(bot.userId, saved.get(f.name)!);
               if (value !== null) holdLogin(thread.id, f.name, value, { site: boundSite(shown) });
@@ -1116,6 +1127,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
           if (decision === "expired") return expiredText(`to sign in to ${site}`);
         }
         const status = await requestSecret({ bot, threadId: thread.id, name: prefix, reason: String(input.reason ?? "").trim().slice(0, 200) || `to sign you in to ${site}`, target: "login", site: shown, fields, signal: context.signal });
+        if (status === "given") needsAction?.();
         if (status === "given" || status === "exists") return `The person filled it in. ${next}`;
         if (status === "declined") return `The person chose not to sign in to ${site}. Say what you can do without it.`;
         return expiredText(`to sign in to ${site}`);
@@ -1134,13 +1146,16 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         },
         ["site", "total"],
       ),
-      execute: async (input) => {
+      execute: async (input, _callId, needsAction) => {
         const site = plainText(String(input.site ?? "")).trim().slice(0, 80);
         const total = plainText(String(input.total ?? "")).trim().slice(0, 24);
         if (activeCheckout(bot.id, bot.userId!)) return "Use the shopping checkout's purchase card; use_card cannot bypass its quote approval.";
         if (!site || !total) return "NOT asked: say the site and the total, as the checkout shows them.";
         const status = await requestSecret({ bot, threadId: thread.id, name: "CARD", reason: plainText(String(input.reason ?? "")).trim().slice(0, 200) || `to pay on ${site}`, target: "card", site, total, signal: context.signal });
-        if (status === "given") return `The person said yes to paying ${total} on ${site}, and their card is ready for the next 10 minutes. Click into each field and send a type_login action with its name (${Object.keys(CARD_FIELDS).join(", ")}), select: true for a dropdown. Never read the card back off the screen, and don't ask again with ask_approval: this was it.`;
+        if (status === "given") {
+          needsAction?.();
+          return `The person said yes to paying ${total} on ${site}, and their card is ready for the next 10 minutes. Click into each field and send a type_login action with its name (${Object.keys(CARD_FIELDS).join(", ")}), select: true for a dropdown. Never read the card back off the screen, and don't ask again with ask_approval: this was it.`;
+        }
         if (status === "declined") return `The person chose not to pay on ${site} now. Leave the order unpaid and say so.`;
         return expiredText(`to pay on ${site}`);
       },

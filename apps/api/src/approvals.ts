@@ -20,7 +20,7 @@ export type Decision = "allow" | "deny" | "always" | "expired";
  * `aside` is a card the person wrote past instead of answering (`setAside`); its decision is "deny", so a caller that
  * doesn't look for it still does nothing.
  */
-type Answer = { decision: Decision; input: Record<string, unknown>; edited: boolean; send: boolean; note: string | null; aside: boolean };
+type Answer = { decision: Decision; input: Record<string, unknown>; edited: boolean; send: boolean; note: string | null; aside: boolean; fromCard?: boolean };
 
 const holder = globalThis as typeof globalThis & { __gondPendingApprovals?: Map<string, Pending> };
 
@@ -181,7 +181,7 @@ function lateYes(bot: Pick<Bot, "id">, threadId: string, tool: string, input: Re
   const card = turn?.card ? getApproval(turn.card) : null;
   if (!turn || !card || card.status !== "allowed" || card.botId !== bot.id || card.threadId !== threadId || card.tool !== tool) return null;
   if (actionKey(tool, input) !== actionKey(tool, card.input) || !takeLateYes(turn.messageId, card.id)) return null;
-  return { decision: "allow", input: card.input, edited: card.edited, send: card.outcome === "sent", note: null, aside: false };
+  return { decision: "allow", input: card.input, edited: card.edited, send: card.outcome === "sent", note: null, aside: false, fromCard: true };
 }
 
 /**
@@ -476,7 +476,7 @@ export function decide(id: string, given: ApprovalAnswer): Approval | null {
   if (waiter) {
     clearTimeout(waiter.timer);
     pending().delete(id);
-    waiter.resolve({ decision, input, edited: Boolean(edited), send: Boolean(given.send) && decision === "allow", note, aside: false });
+    waiter.resolve({ decision, input, edited: Boolean(edited), send: Boolean(given.send) && decision === "allow", note, aside: false, fromCard: true });
   }
   return resolved;
 }

@@ -118,7 +118,7 @@ export function detailsTools(context: { bot: Bot; thread: Thread; signal?: Abort
         },
         ["site", "details"],
       ),
-      execute: async (input) => {
+      execute: async (input, _callId, needsAction) => {
         const site = text(input.site, 80);
         if (!site) return "NOT asked: name the site the form is on.";
         const wanted = wantedOf(input.details);
@@ -162,6 +162,7 @@ export function detailsTools(context: { bot: Bot; thread: Thread; signal?: Abort
         if (answer.aside) return setAsideText(`to fill in details on ${shown}`);
         if (answer.decision === "expired") return expiredText(`to fill in details on ${shown}`);
         if (answer.decision !== "allow") return `The person chose not to fill in their details on ${shown}. Say what you can do without them.`;
+        needsAction?.();
         const taken = new Set<string>();
         const names: string[] = [];
         for (const { record, field } of ready) {

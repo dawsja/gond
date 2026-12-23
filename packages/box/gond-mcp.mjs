@@ -23,7 +23,8 @@ export async function handleRpc(message, bridge) {
       case "tools/call": {
         const name = params?.name;
         if (typeof name !== "string") return fail(-32602, "Missing tool name");
-        const answer = await bridge("tools/call", { name, arguments: params?.arguments ?? {} });
+        const turnId = params?._meta?.["x-codex-turn-metadata"]?.turn_id;
+        const answer = await bridge("tools/call", { name, arguments: params?.arguments ?? {}, ...(typeof turnId === "string" ? { turnId } : {}) });
         return reply({ content: mcpContent(answer?.content), isError: Boolean(answer?.isError) });
       }
       default:

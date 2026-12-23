@@ -12,7 +12,7 @@ import { CodexSession } from "./codex.mjs";
 import { CODEX_CLI, CodexSignIn, codexStatus, probeCodex } from "./codex-client.mjs";
 import { CLAUDE_BIN, checkClaude } from "./claude.mjs";
 import { AgentSession, PERMISSION_MODES, authStatus, backendOf, forgetClaudeVersion, parseAccess } from "./agents.mjs";
-import { toolResultContent } from "./bridge.mjs";
+import { MAX_AGENT_TURN_MS, toolResultContent } from "./bridge.mjs";
 import { BrowserError, createBrowsers } from "./browser.mjs";
 import { homeUrl, lookOf } from "./home.mjs";
 import { createInputTracker, createRfbReader } from "./recorder.mjs";
@@ -45,7 +45,6 @@ const FILE_JOB = path.join(path.dirname(fileURLToPath(import.meta.url)), "file-j
 
 const MAX_STEER_CHARS = 40_000;
 
-const MAX_AGENT_TURN_MS = 60 * 60 * 1000;
 const ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 const TOKEN_READER_GID = Number(process.env.TOKEN_READER_GID || 1000);
@@ -1933,7 +1932,7 @@ async function agentRoute(request, response, parts, account) {
     } catch (error) {
       throw new HttpError(error.status ?? 400, error.message);
     }
-    if (!agent.answerTool(body.callId, { content, isError: Boolean(body.isError) })) throw new HttpError(404, "No such call");
+    if (!agent.answerTool(body.callId, { content, isError: Boolean(body.isError), needsAction: body.needsAction === true })) throw new HttpError(404, "No such call");
     return { ok: true };
   }
 

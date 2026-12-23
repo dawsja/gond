@@ -12,10 +12,11 @@ function fixture(t) {
   session.sessionId = "thread";
   const events = [];
   const requests = [];
+  let starts = 0;
   session.client = {
     async call(method, params) {
       requests.push({ method, params });
-      if (method === "turn/start") return { turn: { id: "turn" } };
+      if (method === "turn/start") return { turn: { id: ++starts === 1 ? "turn" : `turn-${starts}` } };
       if (method === "turn/steer") return { turnId: "turn" };
       if (method === "fs/readFile") return { dataBase64: "cGljdHVyZQ==" };
     },
@@ -28,8 +29,107 @@ function fixture(t) {
     timeoutMs: 2000, onEvent: (event) => events.push(event),
   });
   notify("turn/started", { turn: { id: "turn" }, turnId: undefined });
-  return { session, notify, requests, events, result };
+  const call = (name, turnId = "turn") => {
+    const before = events.length;
+    void session.onBridgeMessage({ write() {} }, JSON.stringify({ id: before, method: "tools/call", params: { name, turnId } }));
+    return events[before]?.callId;
+  };
+  const complete = (id = "turn") => notify("turn/completed", { turnId: id, turn: { id, status: "completed" } });
+  return { session, notify, requests, events, result, call, complete };
 }
+
+test("a Codex final while Gond is waiting hands the outstanding results back to the same thread once", async (t) => {
+  const { session, notify, requests, events, result, call, complete } = fixture(t);
+  const decision = call("ask_approval");
+  const login = call("request_login");
+  notify("item/completed", { item: { type: "agentMessage", text: "Still waiting." } });
+  complete();
+  await next();
+  assert.equal(session.answerTool(decision, { content: "Allowed. Go ahead." }), true);
+  assert.equal(session.answerTool(decision, { content: "Duplicate" }), false);
+  await next();
+  assert.equal(requests.length, 1);
+  assert.equal(session.answerTool(login, { content: "Use SITE_CODE with type_login." }), true);
+  await next();
+  assert.equal(requests.length, 2);
+  const restart = requests[1];
+  assert.equal(restart.method, "turn/start");
+  assert.equal(restart.params.threadId, "thread");
+  assert.deepEqual(restart.params.input, []);
+  assert.match(restart.params.toolOutput.output, /ask_approval.*Allowed/s);
+  assert.match(restart.params.toolOutput.output, /request_login.*SITE_CODE/s);
+  assert.equal(call("Bash", "turn"), undefined);
+  assert.equal(events.filter((e) => e.type === "tool_call").length, 2);
+  complete();
+  notify("item/completed", { turnId: "turn-2", item: { type: "agentMessage", text: "Signed in and done." } });
+  complete("turn-2");
+  assert.equal((await result).text, "Signed in and done.");
+  assert.equal(requests.length, 2);
+});
+
+test("stopping after a premature final drops the card and never starts another Codex turn", async (t) => {
+  const { session, requests, result, call, complete } = fixture(t);
+  const id = call("request_secret");
+  complete();
+  await next();
+  session.kill();
+  assert.equal(session.answerTool(id, { content: "Stored." }), false);
+  assert.equal((await result).stopReason, "interrupted");
+  assert.equal(requests.filter((r) => r.method === "turn/start").length, 1);
+});
+
+test("a card that unlocked a next step gets one continuation if Codex replies without taking it", async (t) => {
+  const { session, requests, result, call, complete, notify } = fixture(t);
+  session.answerTool(call("ask_approval"), { content: "Allowed.", needsAction: true });
+  await next();
+  notify("item/completed", { item: { type: "agentMessage", text: "Waiting for approval." } });
+  complete();
+  await next();
+  assert.equal(requests.length, 2);
+  assert.match(requests[1].params.toolOutput.output, /Allowed/);
+  notify("item/completed", { turnId: "turn-2", item: { type: "agentMessage", text: "The site is offline." } });
+  complete("turn-2");
+  assert.equal((await result).text, "The site is offline.");
+  assert.equal(requests.length, 2);
+});
+
+test("an approval followed by work and a declined card both finish normally", async (t) => {
+  const { session, requests, result, call, complete, notify } = fixture(t);
+  session.answerTool(call("request_login"), { content: "Ready.", needsAction: true });
+  await next();
+  notify("item/started", { item: { type: "mcpToolCall", id: "b", server: "gond", tool: "browser" } });
+  session.answerTool(call("browser"), { content: "Signed in." });
+  session.answerTool(call("ask_approval"), { content: "Denied." });
+  await next();
+  complete();
+  assert.equal((await result).ok, true);
+  assert.equal(requests.length, 1);
+});
+
+test("a failed turn with an open card never continues on a later yes", async (t) => {
+  const { session, notify, requests, result, call } = fixture(t);
+  const id = call("ask_approval");
+  notify("turn/completed", { turn: { id: "turn", status: "failed", error: { message: "Disconnected" } } });
+  assert.equal((await result).error, "Disconnected");
+  assert.equal(session.answerTool(id, { content: "Allowed.", needsAction: true }), false);
+  assert.equal(requests.length, 1);
+});
+
+test("a native permission arriving after the Codex turn ended never grants the old request", async (t) => {
+  const { session, events, requests, result, complete } = fixture(t);
+  const permission = session.approve("item/commandExecution/requestApproval", { threadId: "thread", turnId: "turn", command: "pwd" });
+  const id = events.at(-1).callId;
+  complete();
+  await next();
+  session.answerTool(id, { content: '{"behavior":"allow","updatedInput":{"command":"pwd"}}' });
+  assert.equal((await permission).decision, "decline");
+  await next();
+  const output = requests[1].params.toolOutput.output;
+  assert.match(output, /without running/);
+  assert.doesNotMatch(output, /updatedInput|pwd/);
+  complete("turn-2");
+  assert.equal((await result).ok, true);
+});
 
 test("a Codex turn streams, steers, accounts once, and delivers each finished image once", async (t) => {
   const { session, notify, requests, events, result } = fixture(t);

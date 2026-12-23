@@ -1,5 +1,5 @@
 import path from "node:path";
-import { BridgedSession, promptChangeReminder } from "./bridge.mjs";
+import { BridgedSession, MAX_AGENT_TURN_MS, permissionDecision, promptChangeReminder } from "./bridge.mjs";
 import { argsKeyFor, mcpServersConfig } from "./agents.mjs";
 import { CodexClient } from "./codex-client.mjs";
 
@@ -12,11 +12,22 @@ function inputs(prompt, images = []) {
 }
 
 function codexServers(servers, script, socket) {
-  const configured = { gond: { command: process.execPath, args: [script, socket], required: true, tool_timeout_sec: 600, default_tools_approval_mode: "approve" } };
+  const configured = { gond: { command: process.execPath, args: [script, socket], required: true, tool_timeout_sec: MAX_AGENT_TURN_MS / 1000, default_tools_approval_mode: "approve" } };
   for (const [name, server] of Object.entries(mcpServersConfig(servers))) {
     configured[name] = server.type === "http" ? { url: server.url, http_headers: server.headers } : server;
   }
   return configured;
+}
+
+async function delayedResult({ name, promise }) {
+  const result = await promise;
+  if (!result) return null;
+  if (name === "permission") {
+    const { allow } = permissionDecision(result);
+    return { name, decision: allow ? "allowed" : "denied", status: "The native request ended without running. Any new call needs its own permission." };
+  }
+  const { content, isError } = result;
+  return { name, isError, content: Array.isArray(content) ? content.map((part) => part.type === "text" ? part.text : "[image omitted]") : content };
 }
 
 function toolStep(item) {
@@ -115,7 +126,7 @@ export class CodexSession extends BridgedSession {
 
   async approve(method, params) {
     const turn = this.turn;
-    const active = () => turn && turn === this.turn && !this.limited && params.threadId === this.sessionId && (!turn.id || turn.id === params.turnId);
+    const active = () => turn && turn === this.turn && !turn.ending && !this.limited && params.threadId === this.sessionId && (!turn.id || turn.id === params.turnId);
     if (method === "item/permissions/requestApproval") return { permissions: {}, scope: "turn" };
     if (method === "item/tool/requestUserInput") return { answers: {} };
     if (method === "mcpServer/elicitation/request") {
@@ -147,15 +158,18 @@ export class CodexSession extends BridgedSession {
     this.systemPromptText = systemPrompt;
     const { promise, resolve } = Promise.withResolvers();
     const interrupt = () => this.kill();
-    const turn = {
-      resolve, onEvent, files: new Map(), images: new Set(), deliveries: [], signal, interrupt,
-      timer: setTimeout(interrupt, timeoutMs), text: "", partial: "", total: null,
-    };
-    this.turn = turn;
+    const run = { resolve, onEvent, signal, interrupt, timer: setTimeout(interrupt, timeoutMs), total: null };
     signal?.addEventListener("abort", interrupt, { once: true });
     onEvent({ type: "init", sessionId: this.sessionId, permissionMode: null });
-    if (signal?.aborted) interrupt();
-    else void this.client.call("turn/start", { threadId: this.sessionId, input: inputs(text, images) }).then(
+    this.startTurn(run, { input: inputs(text, images) });
+    return promise;
+  }
+
+  startTurn(run, params) {
+    const turn = { run, onEvent: run.onEvent, files: new Map(), images: new Set(), deliveries: [], ready: [], text: "", partial: "" };
+    this.turn = turn;
+    if (run.signal?.aborted) return this.kill();
+    void this.client.call("turn/start", { threadId: this.sessionId, ...params }).then(
       (result) => { turn.id = result.turn.id; },
       (error) => {
         if (this.turn !== turn) return;
@@ -163,7 +177,6 @@ export class CodexSession extends BridgedSession {
         void this.close();
       },
     );
-    return promise;
   }
 
   async steer(text) {
@@ -177,14 +190,20 @@ export class CodexSession extends BridgedSession {
     }
   }
 
+  answerTool(callId, result) {
+    const call = this.pendingCalls.get(callId);
+    if (call && this.turn && !this.turn.ending && result.needsAction && !result.isError) this.turn.ready.push(call);
+    return super.answerTool(callId, result);
+  }
+
   notify(method, params) {
     const turn = this.turn;
-    if (!turn || (params.threadId && params.threadId !== this.sessionId)) return;
+    if (!turn || turn.ending || (params.threadId && params.threadId !== this.sessionId)) return;
     if (method !== "turn/started" && params.turnId && params.turnId !== turn.id) return;
     const emit = turn.onEvent;
     switch (method) {
       case "turn/started":
-        turn.id = params.turn.id;
+        turn.id ??= params.turn.id;
         break;
       case "item/agentMessage/delta":
         turn.partial += params.delta;
@@ -202,7 +221,10 @@ export class CodexSession extends BridgedSession {
         if (item.type === "fileChange") turn.files.set(item.id, item.changes);
         const step = toolStep(item);
         if (!step) break;
-        if (!done) emit({ type: "text_end" });
+        if (!done) {
+          turn.ready.length = 0;
+          emit({ type: "text_end" });
+        }
         const failed = item.error || item.failure || ["failed", "declined", "cancelled"].includes(item.status);
         emit({ type: "step", step: { id: item.id, ...step, status: done ? failed ? "failed" : "done" : "running", output: item.aggregatedOutput?.slice(0, 24000) } });
         if (item.type === "imageGeneration" && !this.limited) {
@@ -219,8 +241,8 @@ export class CodexSession extends BridgedSession {
       }
       case "thread/tokenUsage/updated": {
         const usage = params.tokenUsage;
-        if (!usage?.last || !turn.id || usage.total?.totalTokens === turn.total) break;
-        turn.total = usage.total?.totalTokens;
+        if (!usage?.last || !turn.id || usage.total?.totalTokens === turn.run.total) break;
+        turn.run.total = usage.total?.totalTokens;
         emit({ type: "usage", models: { [this.model]: codexTokens(usage.last) } });
         break;
       }
@@ -234,13 +256,27 @@ export class CodexSession extends BridgedSession {
       case "turn/completed":
         if (turn.id && turn.id !== params.turn.id) break;
         turn.ending = true;
-        void Promise.all(turn.deliveries).then(() => {
-          if (turn !== this.turn) return;
-          const error = params.turn.error?.message ?? turn.error ?? turn.imageError;
-          this.finish({ ok: params.turn.status === "completed" && !error, stopReason: params.turn.status, error, signedOut: /unauthorized|sign in again|refresh token/i.test(error ?? "") });
-        });
+        void this.complete(turn, params.turn);
         break;
     }
+  }
+
+  async complete(turn, result) {
+    const pending = [...turn.ready, ...this.pendingCalls.values()];
+    if (pending.length) turn.onEvent({ type: "text_end" });
+    await Promise.all(turn.deliveries);
+    if (turn !== this.turn) return;
+    const error = result.error?.message ?? turn.error ?? turn.imageError;
+    const ok = result.status === "completed" && !error;
+    if (ok && pending.length) {
+      const answers = await Promise.all(pending.map(delayedResult));
+      if (turn !== this.turn) return;
+      turn.onEvent({ type: "activity", line: "Continuing with the results" });
+      const output = "Use these Gond tool results to finish the original task. Respect denials and check what already ran before acting. Never repeat a completed action. If blocked, explain what you still need.\n" + JSON.stringify(answers);
+      this.startTurn(turn.run, { input: [], toolOutput: { name: "gond", namespace: null, output } });
+      return;
+    }
+    this.finish({ ok, stopReason: result.status, error, signedOut: /unauthorized|sign in again|refresh token/i.test(error ?? "") });
   }
 
   async deliver(turn, item, failed) {
@@ -267,14 +303,14 @@ export class CodexSession extends BridgedSession {
     const turn = this.turn;
     if (!turn) return;
     this.turn = null;
-    clearTimeout(turn.timer);
-    turn.signal?.removeEventListener("abort", turn.interrupt);
+    clearTimeout(turn.run.timer);
+    turn.run.signal?.removeEventListener("abort", turn.run.interrupt);
     for (const id of turn.images) {
       if (!turn.imagesDone?.has(id)) turn.onEvent({ type: "picture", id, state: "failed" });
     }
     this.dropPendingCalls();
     if (this.running) this.armIdle();
-    turn.resolve({ text: turn.partial || turn.text, ...result });
+    turn.run.resolve({ text: turn.partial || turn.text, ...result });
   }
 
   kill() {

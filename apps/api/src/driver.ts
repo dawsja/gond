@@ -10,7 +10,7 @@ export type ToolResult = string | ToolPart[];
 export type DriverTool = {
   description: string;
   inputSchema: unknown;
-  execute: (input: Record<string, unknown>, callId: string) => Promise<unknown>;
+  execute: (input: Record<string, unknown>, callId: string, needsAction?: () => void) => Promise<unknown>;
   native?: { anthropic?: unknown };
 };
 
@@ -85,6 +85,7 @@ type CliTurn = {
   home?: string | null;
   timeoutMs: number;
   signal?: AbortSignal;
+  onDisconnect?: () => void;
 
   onLog?: (line: string) => void;
 
@@ -171,19 +172,29 @@ export function workSteps(line: string, context: ToolLabelContext = {}): StepUpd
 
 export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
   const inflight: Promise<void>[] = [];
+  let deliveryFailed = false;
   const handleCall = async (callId: string, name: string, input: Record<string, unknown>) => {
+    if (turn.signal?.aborted) return;
     const tool = turn.tools[name];
     let content: ToolResult;
     let isError = false;
+    let needsAction = false;
     try {
       if (!tool) throw new Error(`No such tool: ${name}`);
-      const value = await tool.execute(input, callId);
+      const value = await tool.execute(input, callId, () => { needsAction = true; });
       content = isToolParts(value) ? clipParts(value) : clipToolResult(resultAsText(value));
     } catch (error) {
       content = error instanceof Error ? error.message : "Tool failed";
       isError = true;
     }
-    await answerAgentTool(turn.box, turn.agentId, { callId, content, isError }).catch(() => undefined);
+    if (turn.signal?.aborted) return;
+    try {
+      await answerAgentTool(turn.box, turn.agentId, { callId, content, isError, needsAction }, turn.signal);
+    } catch {
+      if (turn.signal?.aborted) return;
+      deliveryFailed = true;
+      turn.onDisconnect?.();
+    }
   };
 
   const context: ToolLabelContext = { home: turn.home ?? null, servers: (turn.mcpServers ?? []).flatMap((server) => (typeof (server as { name?: unknown }).name === "string" ? [{ name: (server as { name: string }).name }] : [])) };
@@ -240,7 +251,15 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
         }
       },
     },
-  ).finally(() => Promise.allSettled(inflight));
+  ).then((result) => {
+    if (!result?.ok) turn.onDisconnect?.();
+    return result;
+  }, (error) => {
+    turn.onDisconnect?.();
+    if (!deliveryFailed) throw error;
+    return null;
+  }).finally(() => Promise.allSettled(inflight));
+  if (deliveryFailed) return { ok: false, text: "", stopReason: "tool_result", error: "Couldn't return a tool result to the computer. Check what ran before trying again.", recovered: false };
   if (!result) return { ok: false, text: "", stopReason: "no_result", error: "The box closed the stream without a result", recovered: false };
   return {
     ok: result.ok && !pictureError,

@@ -5916,6 +5916,54 @@ describe("failed turns, Try again, and taking lines back", () => {
   }
   const sse = (...events: unknown[]) => new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
 
+  test("a lost Codex approval result ends the run and releases its other cards", async () => {
+    const { updateAi } = await import("../src/data/ai.ts");
+    const { createBot } = await import("../src/data/bots.ts");
+    const { getSecretRequest } = await import("../src/data/secrets.ts");
+    const { getThread, listMessages, postMessage } = await import("../src/data/threads.ts");
+    const { decide } = await import("../src/approvals.ts");
+    const { botTurn, isBusy } = await import("../src/responder.ts");
+    const { botInputSchema } = await import("@gond/shared");
+    const owner = "u-lost-card";
+    updateAi(owner, { engine: "codex" });
+    const bot = createBot(botInputSchema.parse({ name: "Runner" }), owner);
+    const thread = getThread(bot.threadId)!;
+    const answers: unknown[] = [];
+    await withBox(
+      async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/tool-result")) {
+          answers.push(await request.json());
+          return Response.json({ error: "No such call" }, { status: 404 });
+        }
+        if (!path.endsWith("/turn")) return Response.json({ ok: true });
+        const calls = [
+          { type: "tool_call", callId: "ask", name: "ask_approval", input: { summary: "Start the test?" } },
+          { type: "tool_call", callId: "login", name: "request_login", input: { site: "test.example", fields: ["code"] } },
+        ];
+        return new Response(new ReadableStream({
+          start(controller) {
+            for (const call of calls) controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(call)}\n\n`));
+            request.signal.addEventListener("abort", () => controller.close());
+          },
+        }), { headers: { "Content-Type": "text/event-stream" } });
+      },
+      async () => {
+        const lines = () => listMessages(thread.id);
+        const turn = botTurn(bot, thread, postMessage({ threadId: thread.id, author: "you", body: "Run the test" }));
+        for (let i = 0; i < 200 && !lines().some((m) => m.kind === "secret"); i++) await Bun.sleep(5);
+        const login = lines().find((m) => m.kind === "secret")!.approvalId!;
+        decide(lines().find((m) => m.kind === "approval")!.approvalId!, { decision: "allow" });
+        expect(await turn).toBe("");
+        expect(answers).toHaveLength(1);
+        expect(answers[0]).toMatchObject({ callId: "ask", needsAction: true, isError: false });
+        expect(isBusy(bot.id, thread.id)).toBe(false);
+        expect(getSecretRequest(login)?.status).toBe("expired");
+        expect(lines().at(-1)?.body).toContain("Check what ran before trying again");
+      },
+    );
+  });
+
   test("weather stays on its chat or routine reply and incomplete data never makes a card", async () => {
     const { setUserWeatherUnit, userWeatherUnit } = await import("../src/data/prefs.ts");
     const { createBot } = await import("../src/data/bots.ts");
