@@ -129,16 +129,19 @@ describe("approvals", () => {
 describe("sessions", () => {
   test("a CLI session resumes on the same run, starts over after another, and gets the full prompt when the window misses lines", async () => {
     const { pickUp, runKey } = await import("../src/responder.ts");
-    const plan = runKey({ engine: "claude", access: { kind: "plan" } });
-    const key = runKey({ engine: "claude", access: { kind: "api", baseUrl: "http://api/llm/anthropic", token: "t1" } });
-    expect(plan).toBe("claude:plan");
+    const claude = { engine: "claude", access: { kind: "plan" } } as const;
+    const plan = runKey(claude, bot);
+    const key = runKey({ engine: "claude", access: { kind: "api", baseUrl: "http://api/llm/anthropic", token: "t1" } }, bot);
+    expect(plan).toMatch(/^claude:plan:[a-f0-9]{64}$/);
     expect(key).not.toBe(plan);
-    expect(runKey({ engine: "claude", access: { kind: "api", baseUrl: "http://api/llm/anthropic", token: "t2" } })).not.toBe(key);
-    expect(runKey({ engine: "codex", access: { kind: "plan" } })).toBe("codex:plan");
+    expect(runKey({ engine: "claude", access: { kind: "api", baseUrl: "http://api/llm/anthropic", token: "t2" } }, bot)).not.toBe(key);
+    expect(runKey({ engine: "codex", access: { kind: "plan" } }, bot)).toBe(plan.replace("claude", "codex"));
+    expect(runKey(claude, { description: "" })).not.toBe(plan);
 
     const at = (createdAt: string) => ({ createdAt });
     const window = [at("2026-01-01T00:00:02Z"), at("2026-01-01T00:00:03Z")];
     expect(pickUp(undefined, plan, window, 30)).toEqual({ fresh: false, since: null });
+    expect(pickUp({ run: "claude:plan", at: null }, plan, window, 30)).toEqual({ fresh: true, since: null });
     expect(pickUp({ run: plan, at: "2026-01-01T00:00:02Z" }, plan, window, 30)).toEqual({ fresh: false, since: "2026-01-01T00:00:02Z" });
     expect(pickUp({ run: plan, at: null }, plan, window, 30)).toEqual({ fresh: false, since: null });
     expect(pickUp({ run: "native:chatgpt", at: null }, plan, window, 30)).toEqual({ fresh: true, since: null });

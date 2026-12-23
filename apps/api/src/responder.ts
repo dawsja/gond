@@ -54,19 +54,13 @@ const ROOM_LOOKBACK = 30;
 
 type Seen = { run: string; at: string | null };
 
-/** The engine and account a turn runs on, as far as a CLI session's history goes: a model change within one keeps it. */
-export function runKey(run: Pick<EngineRun, "engine" | "access" | "native">): string {
+export function runKey(run: Pick<EngineRun, "engine" | "access" | "native">, bot: Pick<Bot, "description">): string {
   if (run.native) return `native:${run.native.kind}`;
-  if (run.access.kind === "plan") return `${run.engine}:plan`;
-  return `${run.engine}:api:${createHash("sha256").update(`${run.access.baseUrl}\n${run.access.token}`).digest("hex").slice(0, 16)}`;
+  const account = run.access.kind === "plan" ? "plan" : `api:${createHash("sha256").update(`${run.access.baseUrl}\n${run.access.token}`).digest("hex").slice(0, 16)}`;
+  const instructions = createHash("sha256").update(bot.description.trim()).digest("hex");
+  return `${run.engine}:${account}:${instructions}`;
 }
 
-/**
- * How a CLI session picks the conversation up. One whose agent last ran on another engine or account
- * (a ChatGPT plan, a key) missed what was said there, so it starts `fresh` on the full prompt. One on the
- * same run hears only what is new since `at`, unless more came than the window holds (`window`, the
- * conversation's last `size` lines, oldest first): then the full prompt's summary covers what the window drops.
- */
 export function pickUp(seen: Seen | undefined, run: string, window: Pick<Message, "createdAt">[], size: number): { fresh: boolean; since: string | null } {
   if (seen && seen.run !== run) return { fresh: true, since: null };
   const since = seen?.at ?? null;
@@ -79,6 +73,7 @@ const TURN_TIMEOUT_MS = 45 * 60 * 1000;
 
 type Active = {
   botId: string;
+  description?: string;
   threadId: string;
   userId: string;
   messageId: string;
@@ -308,7 +303,15 @@ export function asideText(body: string, teammate: string): string {
   return `The person wrote to you in your chat with them while you work on what ${teammate} asked of you:\n\n${body}\n\nYour final answer goes to ${teammate}, not to the person, so answer them now with post_message. If they ask for something else, do it too and tell them with post_message; if it has to wait, say so, finish ${teammate}'s task, then do it and tell them before your final answer. Keep what is theirs out of your final answer, and carry on with the task.`;
 }
 
+function runningWithOldInstructions(thread: Thread, targets: Bot[]): boolean {
+  return targets.some((bot) => {
+    const turn = turnOf(bot.id, thread.id);
+    return turn && (turn.description ?? "") !== bot.description.trim();
+  });
+}
+
 function steerableTurns(thread: Thread, message: Pick<Message, "author" | "body">, targets = targetsFor(message, thread, listBots({ includeHidden: true, userId: thread.userId }), roomBefore(thread), workingIn(thread.id))): { turns: Active[]; all: boolean } {
+  if (runningWithOldInstructions(thread, targets)) return { turns: [], all: false };
   const running = turnsIn(thread.id);
   const turns = targets.flatMap((bot) => running.find((turn) => turn.botId === bot.id) ?? []);
   return { turns, all: targets.length > 0 && turns.length === targets.length };
@@ -555,6 +558,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   if (isUpdating()) throw new TurnNotStarted("The computer is updating; the bots answer when it's back.");
   const agentId = agentIdFor(bot, thread);
   if (activeTurns().has(agentId)) throw new TurnNotStarted("already answering");
+  const agent = { agentId, botId: bot.id, threadId: thread.id };
   const controller = new AbortController();
   const connection = new AbortController();
   const toolSignal = AbortSignal.any([controller.signal, connection.signal]);
@@ -562,7 +566,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   const follow = () => controller.abort(parent?.reason);
   if (parent?.aborted) follow();
   else parent?.addEventListener("abort", follow, { once: true });
-  const active: Active = { botId: bot.id, threadId: thread.id, userId: thread.userId, messageId: message.id, route: answerGoesTo(message), controller, startedAt: Date.now(), steer: async () => false };
+  const active: Active = { botId: bot.id, description: bot.description.trim(), threadId: thread.id, userId: thread.userId, messageId: message.id, route: answerGoesTo(message), controller, startedAt: Date.now(), steer: async () => false };
   activeTurns().set(agentId, active);
   if (active.route === "person") endTurnOnExpiry(toolSignal, () => controller.abort("expired" satisfies StopCause));
   const steers = new SteerQueue();
@@ -740,11 +744,12 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     const inUse = skillsInUse(skillsFor(message.body, skills));
     const turnNotes = `${inUse ? `\n\n${inUse}` : ""}${resumed ? `\n\n${resumed}` : ""}`;
     const prompt = promptFor(bot, thread, message, bots, delivered.files, { summary: getSummary(thread.id)?.summary }) + turnNotes;
-    ranOn = runKey(run);
+    const key = runKey(run, bot);
     const seen = agentSession(agentId);
-    const pick = run.native ? { fresh: false, since: null } : pickUp(seen ? { run: seen.run, at: seen.seenAt } : undefined, ranOn, recentMessages(thread.id, CONTEXT_LINES), CONTEXT_LINES);
-    // Forgets the session on the computer, so it starts over instead of resuming history from before the switch.
-    if (pick.fresh) await closeAgent(box!, agentId).catch(() => undefined);
+    const pick = run.native ? { fresh: false, since: null } : pickUp(seen ? { run: seen.run, at: seen.seenAt } : undefined, key, recentMessages(thread.id, CONTEXT_LINES), CONTEXT_LINES);
+    if (pick.fresh) await closeAgent(box!, agentId);
+    if (cli && (!seen || pick.fresh)) saveAgentSession(agent, { run: key, sessionId: null, seenAt: null });
+    ranOn = key;
     // The CLI session to resume: this agent's own on this run. Without one the box resumes what it kept itself.
     session = !run.native && !pick.fresh && seen?.run === ranOn ? seen.sessionId : null;
     const since = pick.since;
@@ -794,7 +799,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     }).finally(() => pictures?.close());
     controller.signal.throwIfAborted();
     if (result.launch) clock.launched(result.launch);
-    saveAgentSession({ agentId, botId: bot.id, threadId: thread.id }, { run: ranOn, sessionId: run.native ? null : (result.sessionId ?? session), seenAt: result.ok && !run.native ? message.createdAt : null });
+    saveAgentSession(agent, { run: ranOn, sessionId: run.native ? null : (result.sessionId ?? session), seenAt: result.ok && !run.native ? message.createdAt : null });
     const text = pictures?.posted ? result.text.replace(/!\[[^\]]*\]\([^)]+\)/g, "").trim() : result.text;
     const said = result.ok ? withoutQuietReply(text) : "";
     const silent = result.ok && !said && Boolean(result.text.trim());
@@ -818,7 +823,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       await endUnanswered(`${bot.name} couldn't finish: ${detail.slice(0, 500)}`, detail, setupProblem(result, engineName));
     }
   } catch (error) {
-    if (ranOn) saveAgentSession({ agentId, botId: bot.id, threadId: thread.id }, { run: ranOn, sessionId: session, seenAt: null });
+    if (ranOn) saveAgentSession(agent, { run: ranOn, sessionId: session, seenAt: null });
     if (cli && error instanceof BoxError && error.status === 409 && Date.now() - Date.parse(message.createdAt) < AWAY_GIVE_UP_MS) {
       // The computer is still ending a turn of this bot's that Gond lost (it restarted just now): try again shortly.
       again = true;
@@ -1038,6 +1043,10 @@ export async function answerMessage(message: Message): Promise<void> {
   for (const botId of pausedOn(message)) answeredAlready.add(botId);
   const named = answering ? wokenBy(message, thread, answering, bots) : targetsFor(message, thread, bots, before, workingIn(thread.id));
   const owed = named.filter((b) => !answeredAlready.has(b.id));
+  if (message.author === "you" && runningWithOldInstructions(thread, owed)) {
+    releaseClaim(message.id);
+    return;
+  }
   if (answeredAlready.size && !owed.length) {
     markAnswered(message.id);
     return;

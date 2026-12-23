@@ -13,7 +13,7 @@ import { updateAi } from "../src/data/ai.ts";
 import { agentSession } from "../src/data/sessions.ts";
 import { ensureDatabase, resetDbReady } from "../src/db/init.ts";
 import { closeDb } from "../src/db/sqlite.ts";
-import { botTurn, promptFor } from "../src/responder.ts";
+import { answerMessage, botTurn, postFromPerson, promptFor } from "../src/responder.ts";
 import { agentToolsFor, clipToolResult } from "../src/driver.ts";
 import { toolList } from "../src/native.ts";
 import { clippedLines } from "../src/transcript.ts";
@@ -116,6 +116,82 @@ test("providers receive only one search definition and the internal permission c
 });
 
 for (const engine of ["claude", "codex"] as const) {
+  test(`${engine} replaces saved instructions on the next message and keeps the conversation`, async () => {
+    const { bot, thread, ask } = chat();
+    const agent = `${bot.id}--${thread.id}`;
+    updateAi(owner, { engine, enabled: [engine] });
+    updateBot(bot.id, { description: "Use the weekly report.\n\n## Format\nAlways include a chart." });
+    const turns: { systemPrompt: string; prompt: string; session?: string; followUp?: string }[] = [];
+    const closed: string[] = [];
+    const launchKeys: (string | undefined)[] = [];
+    let refuseClose = false;
+    const fake = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (request.method === "DELETE") {
+          if (refuseClose) return Response.json({ error: "Still closing" }, { status: 503 });
+          closed.push(path);
+        }
+        if (path.endsWith("/steer")) return Response.json({ steered: true });
+        if (!path.endsWith("/turn")) return Response.json({ ok: true });
+        const input = await request.json() as typeof turns[number];
+        launchKeys.push(agentSession(agent)?.run);
+        turns.push(input);
+        const result = { type: "result", ok: true, text: "Report ready", sessionId: input.session ?? `session-${turns.length}` };
+        return new Response(`data: ${JSON.stringify(result)}\n\n`, { headers: { "Content-Type": "text/event-stream" } });
+      },
+    });
+    process.env.GOND_BOX_URL = `http://127.0.0.1:${fake.port}`;
+    process.env.GOND_BOX_TOKEN = "test";
+    try {
+      await answerMessage(ask("Check the April totals"));
+      expect(turns[0]!.systemPrompt).toContain("Always include a chart.");
+      expect(launchKeys[0]).toBe(agentSession(agent)!.run);
+      updateBot(bot.id, { description: "Use the weekly report." });
+      closeDb();
+      resetDbReady();
+      await answerMessage(ask("Show those totals again"));
+      expect(launchKeys[1]).toBe(agentSession(agent)!.run);
+      expect(launchKeys[1]).not.toBe(launchKeys[0]);
+      expect(closed).toEqual([`/agents/${agent}`]);
+      expect(turns[1]!.session).toBeUndefined();
+      expect(turns[1]!.followUp).toBeUndefined();
+      expect(turns[1]!.systemPrompt).toContain("Use the weekly report.");
+      expect(turns[1]!.systemPrompt).not.toContain("Always include a chart.");
+      expect(turns[1]!.prompt).toContain("Check the April totals");
+      expect(turns[1]!.prompt).toContain("Report ready");
+      updateBot(bot.id, { pinned: true });
+      writeMemory({ bot: bot.id }, "", "Next report due Friday");
+      const pending = answerMessage(ask("Check May too"));
+      updateBot(bot.id, { description: "" });
+      const next = await postFromPerson(thread, { body: "Now show both months" });
+      await pending;
+      expect(turns[2]!.session).toBe("session-2");
+      expect(turns[2]!.followUp).toContain("Check May too");
+      expect(next.steered).toBe(false);
+      await answerMessage(next);
+      expect(closed).toEqual([`/agents/${agent}`, `/agents/${agent}`]);
+      expect(turns[3]!.session).toBeUndefined();
+      expect(turns[3]!.systemPrompt).not.toContain("Use the weekly report.");
+      expect(turns[3]!.prompt).toContain("Now show both months");
+
+      const prior = agentSession(agent);
+      updateBot(bot.id, { description: "Report totals as a table." });
+      refuseClose = true;
+      await answerMessage(ask("Check June"));
+      expect(turns).toHaveLength(4);
+      expect(agentSession(agent)).toEqual(prior);
+      refuseClose = false;
+      await answerMessage(ask("Try June again"));
+      expect(closed).toHaveLength(3);
+      expect(turns[4]!.session).toBeUndefined();
+      expect(turns[4]!.systemPrompt).toContain("Report totals as a table.");
+    } finally {
+      fake.stop(true);
+    }
+  });
+
   test(`${engine} partial text and a late result cannot replace the terminal answer or trigger a second action`, async () => {
     createBot(botInputSchema.parse({ name: "Lead", notify: false }), owner);
     const { bot, thread, ask } = chat();

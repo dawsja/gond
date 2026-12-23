@@ -137,15 +137,21 @@ commit, things that stay true) hold here too.
   (house rules, the last `CONTEXT_LINES`) and a `followUp` with only
   what arrived since that agent's last turn (`runKey`, and what it saw in
   `gond_agent_sessions`: `agentSession`, `saveAgentSession`).
-  `pickUp` forgets a CLI session whose last turn ran on another engine or
-  account (`closeAgent`), and sends the full prompt when more lines
-  arrived than the window holds. The transcript and the memory a prompt
+  `runKey` binds each CLI session to the engine, account and a hash of
+  the bot's saved instructions (`description`). Codex replays the original
+  developer instructions even on resume. A change starts a fresh session
+  with the conversation and summary. Record the new key after `closeAgent`
+  succeeds and before the CLI starts, since the box can resume its own
+  copy even if the API restarts during the first turn. A person's
+  message waits for a fresh turn if the bot is still using old instructions.
+  `pickUp` also sends the full prompt when more lines arrived than the
+  window holds. The transcript and the memory a prompt
   carries are read in `src/transcript.ts`. The box sends the follow-up only to a
   session it resumed (`turnPrompt` in `packages/box/sessions.mjs`).
   Each agent's session id is kept with it there and named to the box
   (`session`); the box keeps its own copy in `/state/sessions.json`
   (`createSessionStore`) and resumes that only for an API that names none
-  (`sessionToStart`), so an upgrade loses no session. A session is tied
+  (`sessionToStart`). A session is tied
   to the model service it was made on (`backendOf`), and never resumed on
   another: Claude can't read another
   model's thinking, and an unknown context size makes Claude Code compact

@@ -1989,10 +1989,6 @@
         "preview": "The computer went away (restarting, updating, down): the messages it cut off ..."
       },
       {
-        "hash": "3fbcd92e39c11410",
-        "preview": "Forgets the session on the computer, so it starts over instead of resuming hi..."
-      },
-      {
         "hash": "49d10de187cd3fcd",
         "preview": "The person moved on: a card nobody answered in time can't be answered late an..."
       },
@@ -2017,10 +2013,6 @@
         "preview": "A bot's room line that names a member who has spoken here since already reach..."
       },
       {
-        "hash": "771e45352eeb2aea",
-        "preview": "The engine and account a turn runs on, as far as a CLI session's history goes..."
-      },
-      {
         "hash": "85299f9e42d2a2f9",
         "preview": "A room's message answered again after a cut skips the bots that had already a..."
       },
@@ -2035,10 +2027,6 @@
       {
         "hash": "99502fcdd059d22a",
         "preview": "The computer is still ending a turn of this bot's that Gond lost (it restarte..."
-      },
-      {
-        "hash": "a2ee8e94de096d2b",
-        "preview": "* How a CLI session picks the conversation up. One whose agent last ran on an..."
       },
       {
         "hash": "a970194167e09b1d",

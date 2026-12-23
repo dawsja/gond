@@ -2928,7 +2928,7 @@ describe("stop", () => {
     const { createBot } = await import("../src/data/bots.ts");
     const { botInputSchema } = await import("@gond/shared");
     const { getThread, postMessage } = await import("../src/data/threads.ts");
-    const { botTurn } = await import("../src/responder.ts");
+    const { botTurn, runKey } = await import("../src/responder.ts");
     const { agentSession, saveAgentSession } = await import("../src/data/sessions.ts");
     const { getSummary } = await import("../src/data/summaries.ts");
     const { summarizeThread, SUMMARY_BATCH } = await import("../src/summaries.ts");
@@ -2957,11 +2957,13 @@ describe("stop", () => {
     try {
       const bot = createBot(botInputSchema.parse({ name: "Recall Bot" }), "u-recall");
       const thread = getThread(bot.threadId)!;
+      const run = engineRun(getAi("u-recall"), "u-recall");
+      const key = runKey(run, bot);
       const first = postMessage({ threadId: thread.id, author: "you", body: "Remember the order" });
       await botTurn(bot, thread, first);
       expect(turns[0]!.followUp).toBeUndefined();
       expect(turns[0]!.session).toBeUndefined();
-      expect(agentSession(`${bot.id}--${thread.id}`)).toEqual({ run: "claude:plan", sessionId: "s-1", seenAt: first.createdAt });
+      expect(agentSession(`${bot.id}--${thread.id}`)).toEqual({ run: key, sessionId: "s-1", seenAt: first.createdAt });
 
       await new Promise((resolve) => setTimeout(resolve, 5));
       const second = postMessage({ threadId: thread.id, author: "you", body: "And the drink" });
@@ -2975,7 +2977,6 @@ describe("stop", () => {
       expect(resumed.followUp).not.toContain("Reply 1");
 
       for (let i = 0; i < SUMMARY_BATCH + 30; i += 1) postMessage({ threadId: thread.id, author: i % 2 ? bot.id : "you", body: `line ${i}`, answered: true });
-      const run = engineRun(getAi("u-recall"), "u-recall");
       expect(await summarizeThread({ box: boxConfig("u-recall"), bot, thread, bots: [bot], run, window: 30 })).toBe(true);
       const summary = getSummary(thread.id)!;
       expect(summary.summary).toBe("- Decisions: the person wants Sonic on Fridays");
@@ -3000,7 +3001,7 @@ describe("stop", () => {
       expect(deleted.slice(before)).toEqual([`/agents/${agent}`]);
       expect(turns.at(-1)!.followUp).toBeUndefined();
       expect(turns.at(-1)!.session).toBeUndefined();
-      expect(agentSession(agent)).toEqual({ run: "claude:plan", sessionId: `s-${turns.length}`, seenAt: fourth.createdAt });
+      expect(agentSession(agent)).toEqual({ run: key, sessionId: `s-${turns.length}`, seenAt: fourth.createdAt });
     } finally {
       fake.stop(true);
       if (boxUrl === undefined) delete process.env.GOND_BOX_URL;
