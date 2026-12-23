@@ -27,9 +27,14 @@ export function createWriting(send: (text: string | null) => void, redact: (text
   const flush = () => {
     cancel = null;
     if (latest === null) return;
+    const text = latest.trim();
+    if (couldBeQuiet(text)) return;
+    // A last line on its way to being the marker never shows, nor does the marker itself (see `withoutQuietReply`).
+    const end = text.lastIndexOf("\n");
+    const visible = end >= 0 && couldBeQuiet(text.slice(end + 1)) ? text.slice(0, end) : text;
     sentAt = timers.now();
     shown = true;
-    send(redact(latest));
+    send(redact(withoutQuietReply(visible)));
   };
 
   const stop = () => {
@@ -43,12 +48,7 @@ export function createWriting(send: (text: string | null) => void, redact: (text
   return {
     text(text: string | null) {
       if (text === null) return stop();
-      const trimmed = text.trim();
-      if (couldBeQuiet(trimmed)) return;
-      // A last line on its way to being the marker never shows, nor does the marker itself (see `withoutQuietReply`).
-      const lines = trimmed.split("\n");
-      if (lines.length > 1 && couldBeQuiet(lines.at(-1) ?? "")) lines.pop();
-      latest = withoutQuietReply(lines.join("\n"));
+      latest = text;
       if (cancel) return;
       const wait = sentAt + WRITING_INTERVAL_MS - timers.now();
       if (wait <= 0) flush();

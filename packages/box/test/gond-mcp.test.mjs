@@ -2,7 +2,19 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loggable } from "../agents.mjs";
 import { toolResultContent } from "../bridge.mjs";
-import { handleRpc, mcpContent } from "../gond-mcp.mjs";
+import { handleRpc, mcpContent, takeLines } from "../gond-mcp.mjs";
+
+test("line framing scans new chunks, preserves split CRLF and limits each complete or pending frame", () => {
+  const input = { pending: "" };
+  for (let i = 0; i < 100; i++) assert.deepEqual(takeLines(input, "abc"), []);
+  assert.deepEqual(takeLines(input, "\r"), []);
+  assert.deepEqual(takeLines(input, "\n\nnext\r\nlast"), ["abc".repeat(100), "", "next"]);
+  assert.deepEqual(takeLines(input, "\n1234\n", 4), ["last", "1234"]);
+  assert.deepEqual(takeLines(input, "1234", 4), []);
+  assert.equal(takeLines(input, "5", 4), null);
+  assert.equal(takeLines(input, "5\n", 4), null);
+  assert.equal(takeLines({ pending: "" }, "12345\n", 4), null);
+});
 
 const PNG = Buffer.from("iVBORw0KGgo=", "base64").toString("base64");
 

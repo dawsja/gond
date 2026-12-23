@@ -24,20 +24,21 @@ import {
 } from "@/lib/theme/theme";
 
 function syncShell(resolved: ResolvedTheme, system: boolean) {
+  const desktop = desktopShell();
+  const mac = macShell();
+  const mobile = mobileShell();
+  if (!desktop?.setTheme && !mac && !mobile?.setTheme) return;
   // The CSS optimizer may shorten #000000 to #000; native color parsers need six digits.
   const background = getComputedStyle(document.documentElement).getPropertyValue("--background").trim()
     .replace(/^#([\da-f])([\da-f])([\da-f])$/i, "#$1$1$2$2$3$3");
-  const desktop = desktopShell();
   if (typeof desktop?.setTheme === "function") {
     void desktop.setTheme(background, resolved === "dark", system);
     return;
   }
-  const mac = macShell();
   if (mac) {
     mac.setTheme(background, resolved === "dark", system);
     return;
   }
-  const mobile = mobileShell();
   if (typeof mobile?.setTheme !== "function") return;
   // Android's bridge matches a call by its argument count, so only the iPhone hears whether this follows the system.
   if (mobile.platform() === "ios") mobile.setTheme(background, resolved === "dark", system);

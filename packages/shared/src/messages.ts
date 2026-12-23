@@ -109,6 +109,7 @@ export function replyLine(quote: Quote | null, nameOf: (author: MessageAuthor) =
 
 export const MAX_ATTACHMENTS = 6;
 export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
+export const MAX_MESSAGE_BODY_BYTES = MAX_ATTACHMENTS * MAX_ATTACHMENT_BYTES + 1024 * 1024;
 
 export const MAX_SENT_FILE_BYTES = 100 * 1024 * 1024;
 

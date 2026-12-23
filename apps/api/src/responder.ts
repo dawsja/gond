@@ -477,6 +477,8 @@ function textAttachments(message: Message): string {
 }
 
 type PromptOptions = {
+  recent?: Message[];
+  attachmentText?: string;
   since?: string | null;
   summary?: string | null;
 };
@@ -496,15 +498,16 @@ export function promptFor(bot: Bot, thread: Thread, message: Message, bots: Bot[
           ? "Gond itself (a system report, not the person)"
           : `${names.get(message.author) ?? message.author}, a teammate`;
   const since = options.since ?? null;
-  const history = transcript(thread, bots, bot, message, CONTEXT_LINES, { after: since });
+  const recent = options.recent ?? recentMessages(thread.id, CONTEXT_LINES);
+  const history = transcript(thread, bots, bot, message, CONTEXT_LINES, { after: since, recent });
   const heading = since ? "New in the conversation since your last turn (newest last):" : "The conversation so far (newest last):";
   const earlier = !since && options.summary ? `Earlier in this conversation, summarized. Later corrections and current memory take precedence over these older notes.\n${options.summary}` : "";
-  const files = [attachmentNote(delivered), textAttachments(message)].filter(Boolean).join("\n\n");
+  const files = [attachmentNote(delivered), options.attachmentText ?? textAttachments(message)].filter(Boolean).join("\n\n");
 
   const route = answerGoesTo(message);
   // A session a teammate woke was told to answer it in its final line; every turn in the same
   // session whose answer reaches the person must hear that it only ever reaches the person.
-  const teammates = route === "person" ? [...new Set(recentMessages(thread.id, CONTEXT_LINES).filter((m) => m.id !== message.id && m.fromThreadId && !PEOPLE_AND_GOND.has(m.author) && m.author !== bot.id).map((m) => names.get(m.author) ?? "a teammate"))] : [];
+  const teammates = route === "person" ? [...new Set(recent.filter((m) => m.id !== message.id && m.fromThreadId && !PEOPLE_AND_GOND.has(m.author) && m.author !== bot.id).map((m) => names.get(m.author) ?? "a teammate"))] : [];
   const toPerson = teammates.length
     ? `\n\nYour answer goes to the person only, in this chat, like anything you post with post_message. ${teammates.join(" and ")} wrote here as a teammate and was answered already; to tell a teammate something now (a result, a reply), call message_bot, or delegate_bot for new work, then answer the person.`
     : "";
@@ -695,13 +698,15 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
     // None of these wait on another, and each is a round trip to the computer or a service. SOUL.md and the
     // skills' folders are on the computer for a CLI session to read; the API's own engines carry both in
     // the prompt and its tools, so they don't wait on a computer that may be away.
-    const computerCopies = Promise.all([syncSoul(bot), skillsReady(bot.userId)]).catch((error: unknown) => console.warn(`[gond] couldn't bring ${bot.name}'s files up to date on the computer: ${error instanceof Error ? error.message : error}`));
-    const [memory, teamMemory, nativeMcp, apps] = await Promise.all([
-      clock.part("memory", memoryForTurn(box, { bot: bot.id })),
-      clock.part("team memory", memoryForTurn(box, { team: bot.userId })),
+    const available = run.native && computerAway() ? null : box;
+    const computerCopies = available && Promise.all([syncSoul(bot), skillsReady(bot.userId)]).catch((error: unknown) => console.warn(`[gond] couldn't bring ${bot.name}'s files up to date on the computer: ${error instanceof Error ? error.message : error}`));
+    const [memory, teamMemory, nativeMcp, apps, delivered] = await Promise.all([
+      clock.part("memory", memoryForTurn(available, { bot: bot.id })),
+      clock.part("team memory", memoryForTurn(available, { team: bot.userId })),
       run.native ? clock.part("mcp", nativeMcpTools({ bot, thread, messageId: message.id, signal: toolSignal })) : null,
       clock.part("apps", appTools(context)),
-      cli ? clock.part("skills", computerCopies) : null,
+      message.attachments.length ? clock.part("files", deliverAttachments(box, bot, message, controller.signal, { pdf: run.native ? readsPdf(run.native) : run.engine === "claude" })) : { files: [], inline: [] },
+      cli && computerCopies ? clock.part("skills", computerCopies) : null,
     ]);
     // Gond's own tools first and the person's apps and servers last: providers cache the tool list as a
     // prefix, so a change in an app's tools then leaves Gond's cached.
@@ -739,21 +744,22 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       mcpServers: nativeMcp?.servers ?? mcpServersFor(bot).map((m) => ({ name: m.name, note: m.authStatus === "needed" ? `not attached yet: it waits for the person to sign in, from its card or Settings → Apps → MCP servers → ${m.name} → Sign in, and its tools arrive on your next reply after that` : m.authStatus === "error" ? `sign-in problem (${m.authError ?? "unknown"}); its tools may fail` : undefined })),
     });
 
-    const delivered = message.attachments.length ? await clock.part("files", deliverAttachments(box, bot, message, controller.signal, { pdf: run.native ? readsPdf(run.native) : run.engine === "claude" })) : { files: [], inline: [] };
     controller.signal.throwIfAborted();
     const inUse = skillsInUse(skillsFor(message.body, skills));
     const turnNotes = `${inUse ? `\n\n${inUse}` : ""}${resumed ? `\n\n${resumed}` : ""}`;
-    const prompt = promptFor(bot, thread, message, bots, delivered.files, { summary: getSummary(thread.id)?.summary }) + turnNotes;
+    const recent = recentMessages(thread.id, CONTEXT_LINES);
+    const attachmentText = textAttachments(message);
+    const prompt = promptFor(bot, thread, message, bots, delivered.files, { recent, attachmentText, summary: getSummary(thread.id)?.summary }) + turnNotes;
     const key = runKey(run, bot);
     const seen = agentSession(agentId);
-    const pick = run.native ? { fresh: false, since: null } : pickUp(seen ? { run: seen.run, at: seen.seenAt } : undefined, key, recentMessages(thread.id, CONTEXT_LINES), CONTEXT_LINES);
+    const pick = run.native ? { fresh: false, since: null } : pickUp(seen ? { run: seen.run, at: seen.seenAt } : undefined, key, recent, CONTEXT_LINES);
     if (pick.fresh) await closeAgent(box!, agentId);
     if (cli && (!seen || pick.fresh)) saveAgentSession(agent, { run: key, sessionId: null, seenAt: null });
     ranOn = key;
     // The CLI session to resume: this agent's own on this run. Without one the box resumes what it kept itself.
     session = !run.native && !pick.fresh && seen?.run === ranOn ? seen.sessionId : null;
     const since = pick.since;
-    const followUp = since ? promptFor(bot, thread, message, bots, delivered.files, { since }) + turnNotes : undefined;
+    const followUp = since ? promptFor(bot, thread, message, bots, delivered.files, { recent, attachmentText, since }) + turnNotes : undefined;
     summaryRun = run;
     clock.ready();
     const result = run.native

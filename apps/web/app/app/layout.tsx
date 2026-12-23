@@ -14,10 +14,11 @@ export default async function AppLayout({ children }: { children: React.ReactNod
   // A layout can't see which page it wraps, so the page itself sends the person to sign in and back.
   if ("signedOut" in session) return <SignInAgain />;
   const { user } = session;
+  if (user.role !== "admin") return <Shell user={user}>{children}</Shell>;
   const settings = await apiFetch("/api/settings")
     .then((r) => (r.ok ? r.json() : null))
     .then((d: { settings?: { onboarding: { done: boolean } } } | null) => d?.settings ?? null)
     .catch(() => null);
-  if (user.role === "admin" && settings && !settings.onboarding.done) redirect("/onboarding");
+  if (settings && !settings.onboarding.done) redirect("/onboarding");
   return <Shell user={user}>{children}</Shell>;
 }

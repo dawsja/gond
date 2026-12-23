@@ -18,7 +18,6 @@ import { openProfile, ProfileMark } from "@/components/profiles";
 import { openShellDialog } from "@/components/shell";
 import { useStore } from "@/components/store";
 import { failed } from "@/components/failed";
-import { authClient } from "@/lib/auth/client";
 import { nativeShell } from "@/lib/shell";
 
 export function useSignOut() {
@@ -26,6 +25,7 @@ export function useSignOut() {
   return async function signOut() {
     // The apps signed in through the system browser, so the provider's session lives there and its
     // logout page would open there too; they only end Gond's session.
+    const { authClient } = await import("@/lib/auth/client");
     const { data } = await authClient.signOut(nativeShell() ? { disableRedirect: true } : undefined);
 
     if (data?.redirect && data.url) return;

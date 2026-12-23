@@ -2,33 +2,19 @@
 
 import type { AiSettings, BoxStatus } from "@gond/shared";
 import { ChevronLeft, ChevronRight, LogOut } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AboutCard } from "@/components/about-card";
 import { ServerUpdateCard } from "@/components/server-update-card";
 import { AccountSection } from "@/components/account-section";
-import { ArtifactsSection } from "@/components/artifacts/artifacts-section";
-import { ExportCard } from "@/components/export-card";
 import { AppearanceCard } from "@/components/appearance-card";
 import { PersonalizationCard } from "@/components/personalization-card";
 import { ProfilesCard } from "@/components/profiles";
-import { AppsCard } from "@/components/apps-card";
-import { ComposioCard } from "@/components/composio-card";
-import { ComputerCard } from "@/components/computer-card";
-import { AiSteps } from "@/components/ai-steps";
 import { HomeResetCard } from "@/components/home-reset-card";
-import { McpCard } from "@/components/mcp-card";
-import { NotificationsSection } from "@/components/notifications-section";
-import { OidcCard } from "@/components/oidc-card";
-import { UsageSection } from "@/components/usage-section";
-import { SecretsCard } from "@/components/secrets-card";
-import { SecuritySection } from "@/components/security-section";
 import { DetailsCard } from "@/components/details-card";
 import { ServerCard } from "@/components/server-card";
-import { ServerStorageSection } from "@/components/server-storage-section";
-import { SkillsCard } from "@/components/skills-card";
-import { UsersCard } from "@/components/users-card";
 import { useLiveEvents } from "@/components/hq/live-events";
 import { useSwipeBack } from "@/hooks/use-swipe-back";
 import { useStableCallback } from "@/hooks/use-stable-callback";
@@ -46,6 +32,22 @@ import { api } from "@/lib/api";
 import type { SessionUser } from "@/lib/session";
 import { SETTINGS_SECTIONS, groupedSections, settingsHref, type SettingsSection } from "@/lib/settings-sections";
 import { cn } from "@/lib/utils";
+
+const ArtifactsSection = dynamic(() => import("@/components/artifacts/artifacts-section").then((m) => m.ArtifactsSection));
+const ExportCard = dynamic(() => import("@/components/export-card").then((m) => m.ExportCard));
+const AppsCard = dynamic(() => import("@/components/apps-card").then((m) => m.AppsCard));
+const ComposioCard = dynamic(() => import("@/components/composio-card").then((m) => m.ComposioCard));
+const ComputerCard = dynamic(() => import("@/components/computer-card").then((m) => m.ComputerCard));
+const AiSteps = dynamic(() => import("@/components/ai-steps").then((m) => m.AiSteps));
+const McpCard = dynamic(() => import("@/components/mcp-card").then((m) => m.McpCard));
+const NotificationsSection = dynamic(() => import("@/components/notifications-section").then((m) => m.NotificationsSection));
+const OidcCard = dynamic(() => import("@/components/oidc-card").then((m) => m.OidcCard));
+const UsageSection = dynamic(() => import("@/components/usage-section").then((m) => m.UsageSection));
+const SecretsCard = dynamic(() => import("@/components/secrets-card").then((m) => m.SecretsCard));
+const SecuritySection = dynamic(() => import("@/components/security-section").then((m) => m.SecuritySection));
+const ServerStorageSection = dynamic(() => import("@/components/server-storage-section").then((m) => m.ServerStorageSection));
+const SkillsCard = dynamic(() => import("@/components/skills-card").then((m) => m.SkillsCard));
+const UsersCard = dynamic(() => import("@/components/users-card").then((m) => m.UsersCard));
 
 export function SettingsPage({ user, section, index = false }: { user: SessionUser; section: SettingsSection; index?: boolean }) {
   const { me, admin } = useStore();

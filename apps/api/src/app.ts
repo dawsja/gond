@@ -90,7 +90,7 @@ export function createApp() {
   // The person, as the open profile shows them: its picture, colour and talk, the person's own role.
   app.get("/api/me", (c) => {
     const person = getUser(personId(c));
-    const user = getUser(userId(c));
+    const user = userId(c) === personId(c) ? person : getUser(userId(c));
     return person && user ? c.json({ user: { ...user, id: person.id, role: person.role } }) : c.json({ error: "Sign in to continue" }, 401);
   });
 

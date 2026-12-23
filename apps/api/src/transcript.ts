@@ -3,9 +3,9 @@ import { getApproval } from "./data/approvals.ts";
 import { recentMessages } from "./data/threads.ts";
 import { clipOutput } from "./work.ts";
 
-export function transcript(thread: Thread, bots: Bot[], self: Bot, upTo: Message, count = 30, options: { after?: string | null } = {}): string {
+export function transcript(thread: Thread, bots: Bot[], self: Bot, upTo: Message, count = 30, options: { after?: string | null; recent?: Message[] } = {}): string {
   const after = options.after ?? null;
-  const lines = recentMessages(thread.id, count).filter((m) => m.createdAt <= upTo.createdAt && (!after || (m.createdAt > after && m.author !== self.id && (!m.steered || m.id === upTo.id))));
+  const lines = (options.recent ?? recentMessages(thread.id, count)).filter((m) => m.createdAt <= upTo.createdAt && (!after || (m.createdAt > after && m.author !== self.id && (!m.steered || m.id === upTo.id))));
   return transcriptLines(lines, bots, self);
 }
 

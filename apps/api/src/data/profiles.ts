@@ -77,9 +77,9 @@ export function setProfileMuted(id: string, muted: boolean): void {
 export function activeProfile(sessionId: string, personId: string): string {
   const db = ensureDatabase();
   const picked = db.query("SELECT profile_id FROM gond_session_profiles WHERE session_id = ?").get(sessionId) as { profile_id: string } | null;
-  if (picked && personOf(picked.profile_id) === personId && profileOf(picked.profile_id)) return picked.profile_id;
+  if (picked && profileOf(picked.profile_id)?.personId === personId) return picked.profile_id;
   const last = db.query("SELECT id FROM gond_profiles WHERE person_id = ? AND last_active_at IS NOT NULL ORDER BY last_active_at DESC LIMIT 1").get(personId) as { id: string } | null;
-  return last && profileOf(last.id) ? last.id : personId;
+  return last?.id ?? personId;
 }
 
 export function setActiveProfile(sessionId: string, profile: ProfileRow): void {

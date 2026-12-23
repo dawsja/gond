@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_BODY_BYTES } from "@gond/shared";
 import { createApp } from "./app.ts";
 import { getAuth } from "./auth.ts";
 import { apiPort } from "./config.ts";
@@ -24,6 +25,7 @@ void resumeTeachings().catch((error: unknown) => console.error("[gond] picking u
 const app = createApp();
 const server = Bun.serve({
   port: apiPort(),
+  maxRequestBodySize: MAX_MESSAGE_BODY_BYTES,
   hostname: process.env.HOST || "0.0.0.0",
   fetch: app.fetch,
 

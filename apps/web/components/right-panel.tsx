@@ -8,10 +8,10 @@ import { formats } from "@/components/artifacts/artifact-card";
 import { useArtifactLibrary } from "@/hooks/use-artifact-library";
 import { settingsHref } from "@/lib/settings-sections";
 import { Clock } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BotAvatar } from "@/components/bot-avatar";
 import { BotFiles } from "@/components/bot-files";
-import { useLiveEvents } from "@/components/hq/live-events";
+import type { useBotRoutines } from "@/components/noticed";
 import { RoutineDetails, setRoutineEnabled } from "@/components/routine-dialog";
 import { SCREEN_PREVIEW_MS, ScreenPanel, SleepingScreen, useScreenAwake, useScreenDrivers, wakeScreen } from "@/components/screen-panel";
 import { openShellDialog } from "@/components/shell";
@@ -21,7 +21,6 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
-import { api } from "@/lib/api";
 import { describeRoutine } from "@/lib/schedule";
 import { cn } from "@/lib/utils";
 
@@ -61,7 +60,7 @@ function RoutineRow({ routine, onOpen, onChange }: { routine: Routine; onOpen: (
 
 type ScreenProps = { open: string | null; onExpand: (botId: string) => void; onCollapse: () => void };
 
-type DetailsProps = { thread: Thread; bot: Bot | null; screen?: ScreenProps; onArtifact: (ref: ArtifactRef) => void };
+type DetailsProps = { routineList: ReturnType<typeof useBotRoutines>; thread: Thread; bot: Bot | null; screen?: ScreenProps; onArtifact: (ref: ArtifactRef) => void };
 
 function ChatArtifacts({ threadId, onArtifact }: { threadId: string; onArtifact: (ref: ArtifactRef) => void }) {
   const { data, failed, refresh } = useArtifactLibrary({ threadId, limit: "3" });
@@ -93,27 +92,11 @@ function ChatArtifacts({ threadId, onArtifact }: { threadId: string; onArtifact:
   );
 }
 
-function RightPanelContent({ thread, bot, screen, onArtifact }: DetailsProps) {
+function RightPanelContent({ thread, bot, screen, onArtifact, routineList }: DetailsProps) {
   const { bots } = useStore();
-  const [routines, setRoutines] = useState<Routine[] | null>(null);
-  const [routinesFailed, setRoutinesFailed] = useState(false);
+  const { routines, failed: routinesFailed, load } = routineList;
   const [viewing, setViewing] = useState<Routine | null>(null);
   const drivers = useScreenDrivers(thread.id);
-
-  const botId = bot?.id;
-  const load = useCallback(async () => {
-    if (!botId) return;
-    const data = await api<{ routines: Routine[] }>(`/api/routines?bot=${botId}`).catch(() => null);
-    setRoutinesFailed(!data);
-    if (data) setRoutines(data.routines);
-  }, [botId]);
-
-  useEffect(() => {
-    void Promise.resolve().then(load);
-  }, [load]);
-  useLiveEvents((event) => {
-    if (event.topic === "settings") void load();
-  });
 
   if (!bot) {
     const members = thread.members.map((id) => bots.find((b) => b.id === id)).filter((b): b is Bot => Boolean(b));
@@ -202,9 +185,18 @@ function RightPanelContent({ thread, bot, screen, onArtifact }: DetailsProps) {
 }
 
 export function RightPanel(props: DetailsProps) {
+  const panel = useRef<HTMLElement>(null);
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const element = panel.current;
+    if (!element) return;
+    const observer = new ResizeObserver(() => setVisible(element.offsetWidth > 0));
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
   return (
-    <aside className="island my-2 mr-2 hidden w-72 shrink-0 flex-col gap-6 overflow-y-auto overscroll-contain px-4 pt-5 pb-4 xwide:flex mac:flex mac:mt-[calc(var(--safe-top)+8px)] desktop:mt-16">
-      <RightPanelContent {...props} />
+    <aside ref={panel} className="island my-2 mr-2 hidden w-72 shrink-0 flex-col gap-6 overflow-y-auto overscroll-contain px-4 pt-5 pb-4 xwide:flex mac:flex mac:mt-[calc(var(--safe-top)+8px)] desktop:mt-16">
+      {visible ? <RightPanelContent {...props} /> : null}
     </aside>
   );
 }

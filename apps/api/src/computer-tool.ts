@@ -296,6 +296,8 @@ type Context = {
  * whole desktop and the persistent browser. Both send structured steps to the
  * box's drivers; one approval and one action budget cover both for the reply.
  */
+const quoteInput = quoteSchema.toJSONSchema();
+
 export function computerTool(context: Context): { computer: DriverTool; browser: DriverTool; send_screenshot: DriverTool; hand_over: DriverTool; submit_checkout: DriverTool; prepare_checkout: DriverTool } {
   const { box, bot, thread } = context;
   const pictures = context.imageResults !== false;
@@ -573,7 +575,7 @@ export function computerTool(context: Context): { computer: DriverTool; browser:
 
   const prepare: DriverTool = {
     description: "Read the live final checkout and present its final itemized quote for explicit purchase approval. First verify selected variant, quantity and shipping address. This checks the live URL and page text. It never submits an order. Amounts are currency minor units. Cross-origin hosted checkouts require human handoff in this release.",
-    inputSchema: { type: "object", properties: { checkoutId: { type: "string" }, quote: quoteSchema.toJSONSchema() }, required: ["checkoutId", "quote"], additionalProperties: false },
+    inputSchema: { type: "object", properties: { checkoutId: { type: "string" }, quote: quoteInput }, required: ["checkoutId", "quote"], additionalProperties: false },
     execute: async raw => {
       try {
         const checkout = checkoutRecord(String(raw.checkoutId), bot.userId!);

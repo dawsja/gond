@@ -92,13 +92,17 @@ export function StoreProvider({ user, children }: { user: Me; children: ReactNod
     const a = await api<{ approvals: Approval[] }>("/api/approvals?status=pending");
     setApprovals((current) => keep(current, a.approvals));
   }, []);
+  const checkApprovals = useCallback(() => loadApprovals().catch(() => undefined), [loadApprovals]);
   // The chat list shows once bots and conversations are in; the computer's state and the rest follow on their own.
-  const refresh = useCallback(async () => {
+  const loadShell = useCallback(async () => {
     const lists = loadBots()
       .catch(() => undefined)
       .then(() => setLoaded(true));
-    await Promise.all([lists, loadApprovals(), loadBoxUpdate(), loadDesktop(), loadProfiles()].map((load) => load.catch(() => undefined)));
-  }, [loadBots, loadApprovals, loadBoxUpdate, loadDesktop, loadProfiles]);
+    await Promise.all([lists, loadBoxUpdate(), loadDesktop(), loadProfiles()].map((load) => load.catch(() => undefined)));
+  }, [loadBots, loadBoxUpdate, loadDesktop, loadProfiles]);
+  const refresh = useCallback(async () => {
+    await Promise.all([loadShell(), checkApprovals()]);
+  }, [loadShell, checkApprovals]);
 
   // A notice from another profile opens with `?profile=`: open that profile here first.
   useEffect(() => {
@@ -122,8 +126,8 @@ export function StoreProvider({ user, children }: { user: Me; children: ReactNod
     refreshRef.current = refresh;
   }, [refresh]);
   useEffect(() => {
-    void Promise.resolve().then(refresh);
-  }, [refresh]);
+    void Promise.resolve().then(loadShell);
+  }, [loadShell]);
 
   const listsTimer = useRef<number | null>(null);
   const listsAskedAt = useRef(0);
@@ -147,10 +151,10 @@ export function StoreProvider({ user, children }: { user: Me; children: ReactNod
   const live = useLiveEvents((message) => {
     if (message.topic === "open" && message.first) {
       loadBotsSoon();
-      void loadApprovals().catch(() => undefined);
+      void checkApprovals();
     } else if (message.topic === "open") void refreshRef.current();
     else if (message.topic === "bots" || message.topic === "thread") loadBotsSoon();
-    else if (message.topic === "approvals") void loadApprovals().catch(() => undefined);
+    else if (message.topic === "approvals") void checkApprovals();
     else if (message.topic === "me") void loadMe().catch(() => undefined);
     else if (message.topic === "profiles") void loadProfiles().catch(() => undefined);
     else if (message.topic === "box") void loadBoxUpdate().catch(() => undefined);
@@ -163,12 +167,12 @@ export function StoreProvider({ user, children }: { user: Me; children: ReactNod
         return { ...current, [message.threadId]: forThread };
       });
     }
-  });
+  }, checkApprovals);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (!document.hidden) void refreshRef.current();
-    }, pollInterval(live, POLL_MS));
+    }, pollInterval(live, POLL_MS, 60_000));
     return () => window.clearInterval(timer);
   }, [live]);
 

@@ -26,7 +26,7 @@ import { PdfViewer, type ViewerPdf } from "@/components/pdf-viewer";
 import { isPdfAttachment } from "@/lib/pdf-viewer";
 import { Markdown } from "@/components/markdown";
 import { PictureFall, type PictureReveal } from "@/components/picture-making";
-import { NoticedLinks, noticedRuns, RunMarker, useWatches, WatchesContext, type Noticed } from "@/components/noticed";
+import { NoticedLinks, noticedRuns, RunMarker, useBotRoutines, WatchesContext, type Noticed } from "@/components/noticed";
 import { DetailsSheet, RightPanel } from "@/components/right-panel";
 import { ScreenPanel, useScreenDrivers } from "@/components/screen-panel";
 import { SecretCard } from "@/components/secret-card";
@@ -731,8 +731,12 @@ function NativeJump({ onCanJump, jumpRev }: { onCanJump: (can: boolean) => void;
 }
 
 export function Conversation({ threadId }: { threadId: string }) {
-  const { bots, threads, approvals, refresh, boxUpdating, desktop } = useStore();
   const activity = useActivity();
+  return <ConversationBody threadId={threadId} working={Object.keys(activity[threadId] ?? {})} />;
+}
+
+const ConversationBody = memo(function ConversationBody({ threadId, working }: { threadId: string; working: string[] }) {
+  const { bots, threads, approvals, refresh, boxUpdating, desktop } = useStore();
   const router = useRouter();
   const nativeChrome = useNativeUi();
   const composer = useRef<ComposerHandle>(null);
@@ -850,10 +854,10 @@ export function Conversation({ threadId }: { threadId: string }) {
   useSwipeBack("/app");
   useEffect(() => {
     void Promise.resolve().then(() => {
-      void loadInfo();
+      void refreshInfo();
       void post(`/api/threads/${threadId}/read`).catch(() => undefined);
     });
-  }, [threadId, loadInfo]);
+  }, [threadId, refreshInfo]);
 
   const live = useLiveEvents((event) => {
     if (event.topic === "open") {
@@ -888,9 +892,8 @@ export function Conversation({ threadId }: { threadId: string }) {
     return () => window.clearTimeout(timer);
   }, [live]);
 
-  const working = activity[threadId] ?? {};
   // Which bots work here changes as a turn picks up a line, so the details (what each answers) follow.
-  const workingKey = Object.keys(working).sort().join(" ");
+  const workingKey = [...working].sort().join(" ");
   useEffect(() => {
     if (workingKey) void Promise.resolve().then(refreshInfo);
   }, [workingKey, refreshInfo]);
@@ -898,15 +901,16 @@ export function Conversation({ threadId }: { threadId: string }) {
   const isRoom = thread?.kind === "room";
   const bot = info?.bot ?? null;
   const answering = info?.answering;
-  const watches = useWatches(bot?.id ?? null);
+  const routineList = useBotRoutines(bot?.id ?? null);
+  const { watches } = routineList;
   const roomBots = useMemo(() => (isRoom && thread ? roomMembers(thread, bots) : []), [isRoom, thread, bots]);
   const roomDrivers = useScreenDrivers(threadId);
   // A line that names nobody is placed by the router after it is sent, so only a line steered into running answers is named ahead.
-  const roomWorking = [...new Set([...Object.keys(working), ...(info?.busy ?? [])])];
+  const roomWorking = [...new Set([...working, ...(info?.busy ?? [])])];
   const answersNext = roomBots.length && roomWorking.length ? roomTargets("", roomBots, messages, roomWorking).map((b) => b.name) : [];
   const handOff = useMemo(() => messages.findLast((m) => m.kind === "control") ?? null, [messages]);
   // The person's lines no bot has read yet: `waiting` as loaded, until a turn takes one up or a bot answers it.
-  const botWorking = Boolean(bot && (bot.id in working || info?.busy.includes(bot.id)));
+  const botWorking = Boolean(bot && (working.includes(bot.id) || info?.busy.includes(bot.id)));
   const botName = bot?.name ?? null;
   const unreadNote = useMemo(() => {
     const map = new Map<string, string>();
@@ -947,11 +951,11 @@ export function Conversation({ threadId }: { threadId: string }) {
   }
 
   async function resendEdited(message: Message, text: string): Promise<boolean> {
-    const working = Object.keys(activity[threadId] ?? {}).length > 0 || Boolean(info?.busy.length);
+    const inProgress = working.length > 0 || Boolean(info?.busy.length);
     const stops = Boolean(info?.answering?.includes(message.id));
     try {
       if (stops) await post(`/api/threads/${threadId}/interrupt`);
-      const data = await sendEdit({ body: text, editing: message.id, after: working && !stops });
+      const data = await sendEdit({ body: text, editing: message.id, after: inProgress && !stops });
       add([data.message]);
       setSent(data.message.id);
       setEditing(null);
@@ -1055,7 +1059,7 @@ export function Conversation({ threadId }: { threadId: string }) {
     );
   }
 
-  const busy = Object.keys(working).length > 0 || Boolean(info?.busy.length);
+  const busy = working.length > 0 || Boolean(info?.busy.length);
   const roomLine = info ? `${info.thread.members.length} bots` : "";
   const row = threadMap.get(threadId);
   const driving = (bot ? [bot] : roomDrivers).filter((b) => desktop?.drivers.some((driver) => driver.threadId === threadId && driver.botId === b.id));
@@ -1273,8 +1277,8 @@ export function Conversation({ threadId }: { threadId: string }) {
       {artifact ? (
         <ArtifactViewer key={artifact.key} threadId={threadId} initial={artifact.ref} onClose={() => setArtifact(null)}
           onAsk={(id, author, ref) => replyTo({ id, author, artifact: ref, body: "", attachments: [] })} />
-      ) : panel && info ? <RightPanel thread={info.thread} bot={bot} screen={screenProps} onArtifact={openArtifact} /> : null}
-      {info ? <DetailsSheet open={details} onOpenChange={setDetails} thread={info.thread} bot={bot} screen={screenProps} onArtifact={(ref) => { setDetails(false); openArtifact(ref); }} /> : null}
+      ) : panel && info ? <RightPanel routineList={routineList} thread={info.thread} bot={bot} screen={screenProps} onArtifact={openArtifact} /> : null}
+      {info ? <DetailsSheet routineList={routineList} open={details} onOpenChange={setDetails} thread={info.thread} bot={bot} screen={screenProps} onArtifact={(ref) => { setDetails(false); openArtifact(ref); }} /> : null}
       {screen ? <ScreenPanel botId={screen} expanded onExpand={() => setScreen(screen)} onCollapse={() => setScreen(null)} /> : null}
       {nativeChrome && chips.length ? (
         // The room's faces, unseen, for the app's @mention chips.
@@ -1294,4 +1298,4 @@ export function Conversation({ threadId }: { threadId: string }) {
       {exchange ? <ExchangeDialog key={exchange} threadId={threadId} withThreadId={exchange} onClose={() => setExchange(null)} /> : null}
     </div>
   );
-}
+}, (prev, next) => prev.threadId === next.threadId && prev.working.length === next.working.length && prev.working.every((id, i) => id === next.working[i]));

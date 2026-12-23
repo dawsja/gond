@@ -41,14 +41,10 @@ export function TeachingProvider({ children }: { children: ReactNode }) {
     else setOpenId(null);
   }, [put]);
 
-  useEffect(() => {
-    void Promise.resolve().then(loadOpen);
-  }, [loadOpen]);
-
   useLiveEvents((message) => {
     if (message.topic === "open") void loadOpen();
     else if (message.topic === "teaching") put(message.teaching);
-  });
+  }, loadOpen);
 
   const value = useMemo<TeachingState>(() => ({ open: openId ? (byId[openId] ?? null) : null, byId, seenAt, put }), [openId, byId, seenAt, put]);
   return <TeachingContext.Provider value={value}>{children}</TeachingContext.Provider>;

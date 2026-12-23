@@ -7,7 +7,7 @@ FROM oven/bun:1.4.4 AS bun
 FROM node:24.22.1-bookworm
 COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 RUN apt-get update \
- && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tini ripgrep jq tzdata \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends curl tini ripgrep jq tzdata \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --uid 1001 --user-group agent \
  && mkdir -p /home/agent/.bots /home/agent/.cache /home/agent/.claude /state \
@@ -102,7 +102,7 @@ RUN chmod 755 desktop.sh update.sh \
 VOLUME ["/state", "/home/agent", "/home/agent/.bots", "/home/agent/.cache", "/home/agent/.claude"]
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["node", "-e", "fetch('http://127.0.0.1:' + (process.env.PORT || 8787) + '/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  CMD curl --fail --silent --show-error --max-time 4 --output /dev/null "http://127.0.0.1:${PORT:-8787}/health"
 # tini reaps processes a timeout killed. Root only to run commands as the
 # agent user; see server.mjs.
 ENTRYPOINT ["tini", "--"]

@@ -180,6 +180,7 @@ export type McpServerNote = { name: string; note?: string };
 // a sign-in or new headers make a new key.
 const listings = new Map<string, { at: number; tools: McpToolInfo[] }>();
 const refreshing = new Set<string>();
+const retryAfter = new Map<string, number>();
 // After a failed refresh, the next is tried this much later rather than on every turn.
 const RETRY_LISTING_MS = 60_000;
 // Signed in or not is what changes a server's tools; a probe flipping it between fine and failing isn't.
@@ -191,9 +192,10 @@ const listingKey = (server: McpServer) => JSON.stringify([server.id, server.url,
  * (`mcp__<server>__<tool>`) so approvals and saved rules hold unchanged.
  */
 export async function nativeMcpTools(context: { bot: Bot; thread: Thread; messageId?: string; signal?: AbortSignal }): Promise<{ tools: Record<string, DriverTool>; servers: McpServerNote[] }> {
-  const tools: Record<string, DriverTool> = {};
+  const configured = mcpServersFor(context.bot);
+  const byServer = configured.map((): Record<string, DriverTool> => ({}));
   const servers = await Promise.all(
-    mcpServersFor(context.bot).map(async (server): Promise<McpServerNote> => {
+    configured.map(async (server, index): Promise<McpServerNote> => {
       if (server.transport !== "http") return { name: server.name, note: "runs as a command on the computer, so it needs Claude Code or Codex" };
       if (server.authStatus === "needed") return { name: server.name, note: `not attached yet: it waits for the person to sign in, from its card or Settings → Apps → MCP servers → ${server.name} → Sign in` };
       const session = new McpSession(server);
@@ -205,6 +207,8 @@ export async function nativeMcpTools(context: { bot: Bot; thread: Thread; messag
         }));
       const key = listingKey(server);
       const cached = listings.get(key);
+      if (!cached && Date.now() < (retryAfter.get(key) ?? 0)) return { name: server.name, note: "recently unavailable, will retry shortly" };
+      retryAfter.delete(key);
       let listed: McpToolInfo[];
       if (cached) {
         // A listing past its time still serves this turn while a fresh one is fetched beside it, so a slow
@@ -228,14 +232,18 @@ export async function nativeMcpTools(context: { bot: Bot; thread: Thread; messag
           listed = await session.listTools(signal);
           listings.set(key, { at: Date.now(), tools: listed });
         } catch (error) {
-          listings.delete(key);
+          if (!context.signal?.aborted && !listings.has(key)) {
+            const now = Date.now();
+            for (const [failed, until] of retryAfter) if (until <= now) retryAfter.delete(failed);
+            retryAfter.set(key, now + RETRY_LISTING_MS);
+          }
           return { name: server.name, note: `didn't answer this time (${error instanceof Error ? error.message : "unknown error"}); tell the person if you need it` };
         }
       }
       for (const tool of listed) {
         const name = `mcp__${server.name}__${tool.name}`;
         if (!TOOL_NAME.test(name)) continue;
-        tools[name] = {
+        byServer[index]![name] = {
           description: `${server.name}: ${tool.description ?? tool.title ?? tool.name}`.slice(0, 1000),
           inputSchema: tool.inputSchema ?? { type: "object", properties: {} },
           execute: async (input) => {
@@ -261,5 +269,7 @@ export async function nativeMcpTools(context: { bot: Bot; thread: Thread; messag
       return { name: server.name };
     }),
   );
+  const tools: Record<string, DriverTool> = {};
+  for (const group of byServer) Object.assign(tools, group);
   return { tools, servers };
 }

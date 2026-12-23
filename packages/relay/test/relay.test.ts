@@ -19,6 +19,27 @@ function sqlOf(db: Database): Sql {
   };
 }
 
+test("usage totals reuse the day's reads until a report arrives or the UTC window moves", () => {
+  const db = new Database(":memory:", { strict: true });
+  const sql = sqlOf(db);
+  let reads = 0;
+  let clock = Date.UTC(2026, 0, 1);
+  const store = createUsageStore({ ...sql, all: (query, ...args) => {
+    reads++;
+    return sql.all(query, ...args);
+  } }, () => clock);
+  expect(store.totals().tokens).toBe(0);
+  store.report("one", "first", 12);
+  expect(store.totals().days).toHaveLength(1);
+  const before = reads;
+  expect(store.totals().tokens).toBe(12);
+  expect(reads).toBe(before);
+  clock += LIMITS.usageDays * 86_400_000;
+  expect(store.totals().days).toEqual([]);
+  expect(store.totals().tokens).toBe(12);
+  db.close();
+});
+
 function testRelay(options: { now?: () => number; fcm?: Fcm } = {}) {
   const db = new Database(":memory:", { strict: true });
   const sql = sqlOf(db);
@@ -193,6 +214,11 @@ describe("push", () => {
     });
     expect(await fcm.send(token, { d: "YQ" }, null, { platform: "ios", quiet: true })).toBe("sent");
     expect((messages[3]!.body as { message: { apns: unknown } }).message.apns).toEqual({ headers: { "apns-push-type": "background", "apns-priority": "5" }, payload: { aps: { "content-available": 1 } } });
+
+    const cold = createFcm(account, { endpoint: base });
+    const burst = await Promise.all(Array.from({ length: 5 }, () => cold.send(token, { d: "YQ" }, null)));
+    expect(burst).toEqual(Array(5).fill("sent"));
+    expect(grants).toHaveLength(2);
 
     const gone = createFcm(JSON.stringify({ ...JSON.parse(account), project_id: "gone" }), { endpoint: base });
     expect(await gone.send(token, { d: "YQ" }, null)).toBe("gone");

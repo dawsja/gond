@@ -3,6 +3,7 @@
 import type { LiveEvent } from "@gond/shared";
 import { useCallback, useEffect, useRef } from "react";
 import { pollInterval, useLiveEvents } from "@/components/hq/live-events";
+import { pollWhileShown } from "@/lib/poll";
 import { singleFlight } from "@/lib/single-flight";
 import { useStableCallback } from "./use-stable-callback";
 
@@ -37,11 +38,12 @@ export function useArtifactRefresh({ key, threadId, artifactId, delay = 0 }: Opt
   }, [key, delay, read, refresh]);
 
   useEffect(() => {
-    const timer = window.setInterval(refresh, pollInterval(live, artifactId ? 8000 : 15_000));
-    window.addEventListener("focus", refresh);
+    const stop = pollWhileShown(refresh, pollInterval(live, artifactId ? 8000 : 15_000));
+    const onFocus = () => { if (!document.hidden) refresh(); };
+    window.addEventListener("focus", onFocus);
     return () => {
-      window.clearInterval(timer);
-      window.removeEventListener("focus", refresh);
+      stop();
+      window.removeEventListener("focus", onFocus);
     };
   }, [live, artifactId, refresh]);
   return refresh;

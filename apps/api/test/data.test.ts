@@ -4387,7 +4387,13 @@ describe("the computer", () => {
       const zip = storeAttachment({ name: "../site.zip", mediaType: "application/zip", data: new Uint8Array([1, 2, 3]) });
       const message = postMessage({ threadId: thread.id, author: "you", body: "", attachments: [photo, pdf, zip] });
 
-      const { files, inline } = await deliverAttachments(boxConfig("u-admin")!, bot, message);
+      const [{ files, inline }, second] = await Promise.all([
+        deliverAttachments(boxConfig("u-admin")!, bot, message),
+        deliverAttachments(boxConfig("u-admin")!, { id: "other", name: "Second" }, message, undefined, { pdf: false }),
+      ]);
+      expect(second.inline).toHaveLength(1);
+      expect(second.inline[0]).toBe(inline[0]);
+      expect(state.uploads.get(`.bots/other/${files[0]!.path}`)?.byteLength).toBe(big.byteLength);
       const photoPath = `.bots/${bot.id}/inbox/${photo.id.replace(/^f-/, "").slice(0, 8)}-20261019_144246.jpg`;
       expect(state.uploads.get(photoPath)?.byteLength).toBe(big.byteLength);
       expect([...state.uploads.keys()].some((path) => path.endsWith("-site.zip") && !path.includes(".."))).toBe(true);
@@ -4643,7 +4649,12 @@ describe("cards that expire", () => {
       expect(tools).toContain("memory_write");
       for (const name of ["Bash", "Read", "browser", "computer", "send_file", "run_with_secrets", "request_login"]) expect(tools).not.toContain(name);
 
-      process.env.GOND_BOX_URL = "http://127.0.0.1:9";
+      const awayRequests: string[] = [];
+      const offline = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(request) {
+        awayRequests.push(new URL(request.url).pathname);
+        return new Response(null, { status: 503 });
+      } });
+      process.env.GOND_BOX_URL = offline.url.origin;
       const away = globalThis as { __gondComputerAway?: number };
       away.__gondComputerAway = Date.now() + 60_000;
       try {
@@ -4651,7 +4662,10 @@ describe("cards that expire", () => {
         await answerMessage(meanwhile);
         expect((ensureDatabase().query("SELECT answered_at FROM gond_messages WHERE id = ?").get(meanwhile.id) as { answered_at: string | null }).answered_at).not.toBeNull();
         expect(listMessages(thread.id).at(-1)!.body).toBe("Tea, as always.");
+        expect(awayRequests).not.toContain("/files");
+        expect(JSON.stringify(asked.at(-1)!.messages[0])).toContain("Drinks tea, never coffee.");
       } finally {
+        offline.stop(true);
         away.__gondComputerAway = 0;
         delete process.env.GOND_BOX_URL;
       }

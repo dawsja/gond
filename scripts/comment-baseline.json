@@ -4111,10 +4111,6 @@
     ],
     "apps/web/components/hq/live-events.ts": [
       {
-        "hash": "3b5677ea12496e3e",
-        "preview": "Whether the stream has opened or failed since the first listener came. Until ..."
-      },
-      {
         "hash": "ca4df590bf4ccf4a",
         "preview": "`first`: the page's first connection, which only has to cover what changed be..."
       }
@@ -5423,10 +5419,6 @@
       {
         "hash": "a61201b625cc33ae",
         "preview": "Like a Chrome the person opens, its page as big as the window, without the \"c..."
-      },
-      {
-        "hash": "b19695cdab848f92",
-        "preview": "A change to an element's inline style alone is an animation (a carousel, a ti..."
       },
       {
         "hash": "b51fa8ed17151019",

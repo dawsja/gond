@@ -1,4 +1,4 @@
-import { ACCENTS, isProfileIcon, MAX_PROFILES, profileLabelError, type Profile } from "@gond/shared";
+import { ACCENTS, DEFAULT_ACCENT, isAccent, isProfileIcon, MAX_PROFILES, profileLabelError, type Profile } from "@gond/shared";
 import { boxConfig, removeBoxAccount } from "./box.ts";
 import { disconnect, forgetComposioCache } from "./composio.ts";
 import { ensureDatabase } from "./db/init.ts";
@@ -6,30 +6,37 @@ import { setUserAccent, userAccent } from "./data/prefs.ts";
 import { insertProfile, profileOf, profilesOf, removeProfileRows, updateProfile, type ProfileRow } from "./data/profiles.ts";
 import { listConnections } from "./data/settings.ts";
 import { UNREAD_LINES } from "./data/threads.ts";
-import { avatarUrl, deleteUserData } from "./data/users.ts";
+import { avatarUrlAt, deleteUserData } from "./data/users.ts";
 import { emit } from "./events.ts";
 import { signOutGrok } from "./grok.ts";
 import { stopAll } from "./responder.ts";
 
 const ICON_ERROR = "Pick one of the icons on offer";
 
-export const UNREAD_CONVERSATIONS = `SELECT COUNT(*) AS n FROM gond_threads t WHERE t.user_id = ?
+const unreadForProfile = `SELECT COUNT(*) FROM gond_threads t WHERE t.user_id = p.value
   AND NOT EXISTS (SELECT 1 FROM gond_bots b WHERE b.thread_id = t.id AND b.hidden = 1)
   AND EXISTS (SELECT 1 FROM gond_messages m WHERE m.thread_id = t.id AND ${UNREAD_LINES} AND m.from_thread_id IS NULL AND m.created_at > COALESCE(t.last_read_at, ''))`;
 
-function waiting(userId: string): { unread: number; needsYou: number } {
-  const db = ensureDatabase();
-  const unread = db.query(UNREAD_CONVERSATIONS).get(userId) as { n: number };
-  const needsYou = db.query("SELECT COUNT(*) AS n FROM gond_approvals a JOIN gond_bots b ON b.id = a.bot_id WHERE b.user_id = ? AND a.status = 'pending'").get(userId) as { n: number };
-  return { unread: Number(unread.n), needsYou: Number(needsYou.n) };
-}
+export const PROFILE_STATUS = `SELECT p.value AS id, prefs.accent, COALESCE(own.updated_at, fallback.updated_at) AS avatar,
+    (${unreadForProfile}) AS unread,
+    (SELECT COUNT(*) FROM gond_approvals a JOIN gond_bots b ON b.id = a.bot_id WHERE b.user_id = p.value AND a.status = 'pending') AS needsYou
+    FROM json_each(?) p
+    LEFT JOIN gond_user_prefs prefs ON prefs.user_id = p.value
+    LEFT JOIN gond_user_avatars own ON own.user_id = p.value
+    LEFT JOIN gond_user_avatars fallback ON fallback.user_id = ?`;
 
-function toProfile(row: ProfileRow): Profile {
-  return { id: row.id, label: row.label, isDefault: row.isDefault, icon: row.icon, accent: userAccent(row.id), avatar: avatarUrl(row.id), muted: row.muted, ...waiting(row.id) };
+function withStatus(personId: string, rows: ProfileRow[]): Profile[] {
+  const status = ensureDatabase().query(PROFILE_STATUS)
+    .all(JSON.stringify(rows.map((row) => row.id)), personId) as { id: string; accent: string | null; avatar: string | null; unread: number; needsYou: number }[];
+  const byId = new Map(status.map((item) => [item.id, item]));
+  return rows.map(({ id, label, isDefault, icon, muted }) => {
+    const { accent, avatar, unread, needsYou } = byId.get(id)!;
+    return { id, label, isDefault, icon, muted, accent: isAccent(accent) ? accent : DEFAULT_ACCENT, avatar: avatarUrlAt(avatar), unread, needsYou };
+  });
 }
 
 export function listProfiles(personId: string): Profile[] {
-  return profilesOf(personId).map(toProfile);
+  return withStatus(personId, profilesOf(personId));
 }
 
 export function createProfile(personId: string, label: string, icon: string | null = null): Profile | { error: string } {
@@ -42,7 +49,7 @@ export function createProfile(personId: string, label: string, icon: string | nu
   const accent = ACCENTS.find((a) => !worn.has(a));
   if (accent) setUserAccent(row.id, accent);
   emit({ topic: "profiles", userId: personId });
-  return toProfile(row);
+  return withStatus(personId, [row])[0]!;
 }
 
 export function editProfile(id: string, change: { label?: string; icon?: string | null }): Profile | { error: string } {
@@ -57,7 +64,7 @@ export function editProfile(id: string, change: { label?: string; icon?: string 
   updateProfile(id, { label: change.label?.trim(), icon: change.icon });
   emit({ topic: "profiles", userId: profile.personId });
   emit({ topic: "me", userId: id });
-  return toProfile(profileOf(id)!);
+  return withStatus(profile.personId, [profileOf(id)!])[0]!;
 }
 
 export async function deleteProfile(id: string): Promise<void> {

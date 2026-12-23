@@ -48,16 +48,22 @@ export function mcpContent(content) {
   return [{ type: "text", text: JSON.stringify(content ?? "") }];
 }
 
-export function takeLines(state, chunk) {
-  state.pending += chunk;
+export function takeLines(state, chunk, limit = Infinity) {
   const lines = [];
-  let newline = state.pending.indexOf("\n");
-  while (newline !== -1) {
-    lines.push(state.pending.slice(0, newline).replace(/\r$/, ""));
-    state.pending = state.pending.slice(newline + 1);
-    newline = state.pending.indexOf("\n");
+  let start = 0;
+  for (;;) {
+    const end = chunk.indexOf("\n", start);
+    if (end < 0) {
+      if (state.pending.length + chunk.length - start > limit) return null;
+      state.pending += chunk.slice(start);
+      return lines;
+    }
+    if (state.pending.length + end - start > limit) return null;
+    const line = state.pending + chunk.slice(start, end);
+    lines.push(line.endsWith("\r") ? line.slice(0, -1) : line);
+    state.pending = "";
+    start = end + 1;
   }
-  return lines;
 }
 
 function main(socketPath) {

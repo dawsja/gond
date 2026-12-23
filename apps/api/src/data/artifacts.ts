@@ -75,15 +75,26 @@ function prepare(userId: string, kind: ArtifactKind, title: string, raw: string)
       source = staticMarkup(raw, kind === "svg");
       check(source);
       check(source.replace(/<[^>]*>/g, ""));
-    } else if (kind === "dashboard" || kind === "calculator") {
+    }
+    if (!source.trim()) invalid("There's nothing safe to display in this artifact");
+    if (Buffer.byteLength(source) > ARTIFACT_BYTES) throw new ArtifactError(413, "too_large", "Keep this artifact under 16 KB");
+    if (kind === "dashboard" || kind === "calculator") {
       const json = JSON.parse(raw, (key, value) => {
         check(key);
         if (typeof value === "string" || typeof value === "number") check(String(value));
         return value;
       });
-      const parsed = (kind === "dashboard" ? dashboardSchema : calculatorSchema).safeParse(json);
-      if (!parsed.success) invalid(`Check the fields and values in the ${kind}.`, artifactValidationHint(parsed.error, json));
+      if (kind === "dashboard") {
+        const parsed = dashboardSchema.safeParse(json);
+        if (!parsed.success) invalid("Check the fields and values in the dashboard.", artifactValidationHint(parsed.error, json));
+        return { kind, source, data: parsed.data } as const;
+      } else {
+        const parsed = calculatorSchema.safeParse(json);
+        if (!parsed.success) invalid("Check the fields and values in the calculator.", artifactValidationHint(parsed.error, json));
+        return { kind, source, data: parsed.data } as const;
+      }
     }
+    return { kind, source } as const;
   } catch (error) {
     if (error instanceof ArtifactError) throw error;
     if (error instanceof SyntaxError && (kind === "dashboard" || kind === "calculator")) {
@@ -91,9 +102,6 @@ function prepare(userId: string, kind: ArtifactKind, title: string, raw: string)
     }
     invalid(`Couldn't read the ${kind}. Check its format and try again.`);
   }
-  if (!source.trim()) invalid("There's nothing safe to display in this artifact");
-  if (Buffer.byteLength(source) > ARTIFACT_BYTES) throw new ArtifactError(413, "too_large", "Keep this artifact under 16 KB");
-  return source;
 }
 
 const meta = `artifact_id AS id, revision, title, actor AS author, message_id AS messageId, created_at AS createdAt, restored_from AS restoredFrom`;
@@ -114,11 +122,7 @@ export function readArtifact(scope: Scope, id: string, revision?: number): Artif
   if (!row?.source) missing();
   const { source_sha256, format_version, source: raw, ...entry } = row;
   if (format_version !== 1 || hash(raw) !== source_sha256) invalid("Couldn't verify this version");
-  const { kind } = latest;
-  const source = prepare(scope.userId, kind, entry.title, raw);
-  if (kind === "dashboard") return { ...entry, formatVersion: 1, source, kind, data: dashboardSchema.parse(JSON.parse(source)) };
-  if (kind === "calculator") return { ...entry, formatVersion: 1, source, kind, data: calculatorSchema.parse(JSON.parse(source)) };
-  return { ...entry, formatVersion: 1, source, kind };
+  return { ...entry, formatVersion: 1, ...prepare(scope.userId, latest.kind, entry.title, raw) };
 }
 
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -152,7 +156,7 @@ export function saveArtifact(change: Change): ArtifactRef {
   const restored = "revision" in input ? readArtifact(actor, id, input.revision) : null;
   const kind = "kind" in input ? input.kind : current!.kind;
   const title = ("title" in input ? input.title : restored?.title) ?? current!.title;
-  const source = prepare(userId, kind, title, "source" in input ? input.source : restored!.source);
+  const { source } = prepare(userId, kind, title, "source" in input ? input.source : restored!.source);
   const bytes = Buffer.byteLength(source);
   const revision = (current?.revision ?? 0) + 1;
   const result = transaction((db) => {

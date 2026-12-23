@@ -49,6 +49,39 @@ function chat() {
   return { bot, thread, ask };
 }
 
+test("parallel MCP listings keep server order and a failed server gets a break between attempts", async () => {
+  const { bot, thread } = chat();
+  const betaListed = Promise.withResolvers<void>();
+  let attempts = 0;
+  const fake = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(request) {
+      const { id, method } = await request.json() as { id: number; method: string };
+      const path = new URL(request.url).pathname;
+      if (path === "/offline") {
+        attempts++;
+        return new Response(null, { status: 503 });
+      }
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (method === "initialize") return Response.json({ jsonrpc: "2.0", id, result: { protocolVersion: "2025-06-18", capabilities: {} } });
+      if (path === "/alpha") await betaListed.promise;
+      else betaListed.resolve();
+      return Response.json({ jsonrpc: "2.0", id, result: { tools: [{ name: "search" }] } });
+    },
+  });
+  try {
+    for (const name of ["alpha", "beta", "offline"]) {
+      createMcpServer({ name, transport: "http", url: `${fake.url.origin}/${name}`, headers: {}, args: [], env: {}, enabled: true }, owner);
+    }
+    const load = async () => Object.keys((await nativeMcpTools({ bot, thread })).tools);
+    expect(await load()).toEqual(["mcp__alpha__search", "mcp__beta__search"]);
+    expect(await load()).toEqual(["mcp__alpha__search", "mcp__beta__search"]);
+    expect(attempts).toBe(1);
+  } finally {
+    fake.stop(true);
+  }
+});
+
 test("large results and summary lines keep final corrections at the same input size as many short ones", () => {
   const { bot, ask } = chat();
   const text = "FIRST " + "word ".repeat(9_999) + "LAST";

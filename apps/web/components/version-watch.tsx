@@ -29,7 +29,6 @@ export function VersionWatch() {
   }, []);
 
   useEffect(() => {
-    void Promise.resolve().then(check);
     const onVisible = () => document.visibilityState === "visible" && void check();
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
@@ -37,7 +36,7 @@ export function VersionWatch() {
 
   useLiveEvents((event) => {
     if (event.topic === "open") void check();
-  });
+  }, check);
 
   return null;
 }

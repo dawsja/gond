@@ -1,13 +1,14 @@
 "use client";
 
-import type { Message } from "@gond/shared";
+import { MAX_ATTACHMENTS, type Message } from "@gond/shared";
+import dynamic from "next/dynamic";
 import { ArrowUp, Camera, Folder, Image as ImageIcon, ListEnd, Paperclip, X } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type FormEvent, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { ConversationChrome } from "@/components/conversation-chrome";
 import { formatBytes } from "@/lib/bytes";
 import { isPreviewableImage } from "@/lib/file-kind";
 import { ReplyingTo } from "@/components/reply-quote";
-import { matchMentions, matchSkills, MentionFace, SlashMenu, slashQuery, useSkillsLibrary, type Mentionable } from "@/components/slash-menu";
+import { matchMentions, matchSkills, MentionFace, slashQuery, useSkillsLibrary, type Mentionable } from "@/components/slash-menu";
 import { TeachPillFor } from "@/components/teach/teach-controls";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Attachment, AttachmentAction, AttachmentActions, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle } from "@/components/ui/attachment";
@@ -27,7 +28,9 @@ import { historyStep } from "@/lib/sent-history";
 import { isPhoneShell, useNativeShell } from "@/lib/shell";
 import { cn } from "@/lib/utils";
 
-export const MAX_FILES = 6;
+const SlashMenu = dynamic(() => import("@/components/slash-options").then((m) => m.SlashMenu));
+
+export const MAX_FILES = MAX_ATTACHMENTS;
 
 export type ComposerHandle = { focus: () => void; attach: (files: File[]) => void };
 

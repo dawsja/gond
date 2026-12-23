@@ -139,8 +139,9 @@ export class Accounts {
 
   /** The person's time zone as the API last named it, kept in memory: every request about a home names it again. */
   noteTimeZone(id, value) {
+    if (!this.records.has(id) || this.zones.get(id) === value) return;
     const zone = timeZoneOf(value);
-    if (zone && this.records.has(id)) this.zones.set(id, zone);
+    if (zone) this.zones.set(id, zone);
   }
 
   agentAccount() {

@@ -22,12 +22,14 @@ export function createUsageStore(sql: Sql, now: () => number = Date.now) {
     if (tokens > 0) sql.run("INSERT INTO relay_usage_days (day, tokens) VALUES (?, ?) ON CONFLICT(day) DO UPDATE SET tokens = tokens + excluded.tokens", new Date(at).toISOString().slice(0, 10), tokens);
   };
 
+  let cached: { from: string; totals: UsageTotals } | null = null;
   return {
     now,
     report(key: string, epoch: string, tokens: number): "counted" | "too_soon" {
       const at = now();
       const row = sql.all("SELECT epoch, tokens, banked, at FROM relay_usage WHERE key = ?", key)[0] as { epoch: string; tokens: number; banked: number; at: number } | undefined;
       if (row && at - Number(row.at) < LIMITS.usageEveryMs) return "too_soon";
+      cached = null;
       const hours = row ? Math.max(1, (at - Number(row.at)) / 3_600_000) : 1;
       const most = Math.floor(LIMITS.usageTokensPerHour * hours);
       if (!row) {
@@ -46,10 +48,13 @@ export function createUsageStore(sql: Sql, now: () => number = Date.now) {
       return "counted";
     },
     totals(): UsageTotals {
-      const row = sql.all("SELECT COALESCE(SUM(tokens + banked), 0) AS tokens, COUNT(*) AS gonds, MIN(first_at) AS since FROM relay_usage")[0] ?? {};
       const from = new Date(now() - (LIMITS.usageDays - 1) * 86_400_000).toISOString().slice(0, 10);
+      if (cached?.from === from) return cached.totals;
+      const row = sql.all("SELECT COALESCE(SUM(tokens + banked), 0) AS tokens, COUNT(*) AS gonds, MIN(first_at) AS since FROM relay_usage")[0] ?? {};
       const days = sql.all("SELECT day, tokens FROM relay_usage_days WHERE day >= ? ORDER BY day", from).map((d) => ({ day: String(d.day), tokens: Number(d.tokens) }));
-      return { tokens: Number(row.tokens ?? 0), gonds: Number(row.gonds ?? 0), since: row.since === null || row.since === undefined ? null : Number(row.since), days };
+      const totals = { tokens: Number(row.tokens ?? 0), gonds: Number(row.gonds ?? 0), since: row.since === null || row.since === undefined ? null : Number(row.since), days };
+      cached = { from, totals };
+      return totals;
     },
   };
 }

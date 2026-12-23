@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_BODY_BYTES } from "@gond/shared";
 import type { NextConfig } from "next";
 import { env } from "./lib/env";
 
@@ -12,6 +13,8 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   transpilePackages: ["@gond/shared"],
   experimental: {
+    proxyClientMaxBodySize: MAX_MESSAGE_BODY_BYTES,
+    proxyTimeout: 120_000,
     optimizePackageImports: ["lucide-react"],
   },
   async headers() {

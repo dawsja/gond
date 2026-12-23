@@ -54,6 +54,22 @@ export function attachmentNote(files: Delivered[]): string {
   ].join("\n");
 }
 
+const previews = new WeakMap<ChatAttachment, Promise<InlineFile | null>>();
+
+function picture(meta: ChatAttachment, data: Uint8Array): Promise<InlineFile | null> {
+  const existing = previews.get(meta);
+  if (existing) return existing;
+  const job = previewPicture(data, meta.mediaType)
+    .then((jpeg) => ({ name: meta.name, mediaType: "image/jpeg", data: Buffer.from(jpeg).toString("base64") }))
+    .catch((error: unknown) => {
+      console.warn(`[gond] no preview of ${meta.name}: ${error instanceof Error ? error.message : error}`);
+      if (meta.mediaType === "image/bmp" || data.byteLength > INLINE_IMAGE_BYTES) return null;
+      return { name: meta.name, mediaType: meta.mediaType, data: Buffer.from(data).toString("base64") };
+    });
+  previews.set(meta, job);
+  return job;
+}
+
 /**
  * Saves every file the person sent into the bot's inbox on the computer, when
  * there is one, and makes what the model is shown with the message: a
@@ -68,6 +84,7 @@ export async function deliverAttachments(box: BoxConfig | null, bot: Pick<Bot, "
     if (!file) continue;
     const relative = inboxPath(meta);
     const full = `${botHome(bot.id)}/${relative}`;
+    const preview = PREVIEW_TYPES.has(meta.mediaType) ? picture(meta, file.data) : null;
     let saved = false;
     if (box) {
       try {
@@ -77,18 +94,8 @@ export async function deliverAttachments(box: BoxConfig | null, bot: Pick<Bot, "
         console.warn(`[gond] could not save ${meta.name} for ${bot.name}: ${error instanceof Error ? error.message : error}`);
       }
     }
-    let shown: InlineFile | null = null;
-    if (PREVIEW_TYPES.has(meta.mediaType)) {
-      try {
-        const preview = await previewPicture(file.data, meta.mediaType);
-        shown = { name: meta.name, mediaType: "image/jpeg", data: Buffer.from(preview).toString("base64") };
-      } catch (error) {
-        console.warn(`[gond] no preview of ${meta.name} for ${bot.name}: ${error instanceof Error ? error.message : error}`);
-      }
-    }
-    if (!shown && PREVIEW_TYPES.has(meta.mediaType) && meta.mediaType !== "image/bmp" && file.data.byteLength <= INLINE_IMAGE_BYTES) {
-      shown = { name: meta.name, mediaType: meta.mediaType, data: Buffer.from(file.data).toString("base64") };
-    } else if (meta.mediaType === "application/pdf" && options.pdf !== false && file.data.byteLength <= INLINE_PDF_BYTES) {
+    let shown = await preview;
+    if (meta.mediaType === "application/pdf" && options.pdf !== false && file.data.byteLength <= INLINE_PDF_BYTES) {
       shown = { name: meta.name, mediaType: meta.mediaType, data: Buffer.from(file.data).toString("base64") };
     }
     if (shown) inline.push(shown);

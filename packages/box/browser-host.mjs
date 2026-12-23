@@ -7,7 +7,7 @@ import { describeStep, DRAG_PRESS_MS, DRAG_STEP_MS, dragPath, humanPath, LOOK_ST
 import { takeLines } from "./gond-mcp.mjs";
 import { isHomePage } from "./home.mjs";
 import { teachPage } from "./teach-script.mjs";
-import { compactSnapshot, listChanges, snapshotControls } from "./snapshot.mjs";
+import { compactControls, listChanges, snapshotControls } from "./snapshot.mjs";
 
 export const VIEWPORT = { width: 1280, height: 800 };
 export const SCROLL_PIXELS = 100;
@@ -219,20 +219,29 @@ export function photoLines(photos) {
 function quiet({ quietMs, maxMs }) {
   return new Promise((resolve) => {
     let timer = null;
-    // A change to an element's inline style alone is an animation (a carousel, a ticker, a spinner), never
-    // the page settling into what was asked; counting it held every batch on such a page for maxMs.
+    const changed = new WeakSet();
     const observer = new MutationObserver((records) => {
-      if (records.every((record) => record.type === "attributes" && record.attributeName === "style")) return;
+      const meaningful = records.some((record) => {
+        if (record.type !== "attributes") return true;
+        if (record.attributeName === "style") return false;
+        if (record.attributeName !== "class") return true;
+        if (changed.has(record.target)) return false;
+        changed.add(record.target);
+        return true;
+      });
+      if (!meaningful) return;
       clearTimeout(timer);
       timer = setTimeout(done, quietMs);
     });
     function done() {
+      clearTimeout(timer);
+      clearTimeout(deadline);
       observer.disconnect();
       resolve();
     }
     observer.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
     timer = setTimeout(done, quietMs);
-    setTimeout(done, maxMs);
+    const deadline = setTimeout(done, maxMs);
   });
 }
 
@@ -734,11 +743,12 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
     try {
       const snapshot = await current.ariaSnapshot({ mode: "ai", boxes: true, timeout: SHOT_TIMEOUT_MS });
       // A ref inside a frame has its box in the frame's own page, which this document can't hit-test.
-      const boxes = snapshotControls(snapshot)
-        .filter(({ ref }) => !/^f\d/.test(ref))
+      const controls = snapshotControls(snapshot);
+      const boxes = controls
+        .filter(({ ref, box }) => !/^f\d/.test(ref) && box.y + box.height > 0 && box.y < view.height && box.x + box.width > 0 && box.x < view.width)
         .map(({ ref, box }) => ({ ref, ...box }));
-      const clipped = await current.evaluate(clippedOf, boxes).catch(() => []);
-      return compactSnapshot(snapshot, view, new Set(clipped));
+      const clipped = boxes.length ? await current.evaluate(clippedOf, boxes).catch(() => []) : [];
+      return compactControls(controls, view, new Set(clipped));
     } catch {
       return null;
     }
@@ -812,7 +822,7 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
       ...(shot ? {} : { width: size.width, height: size.height }),
       ...(zoom ? { zoom } : {}),
       url: shown.url(),
-      title: await shown.title().catch(() => ""),
+      title: tabs.find((tab) => tab.active)?.title ?? await shown.title().catch(() => ""),
       tabs,
       done,
       error,

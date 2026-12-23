@@ -131,18 +131,30 @@ type BoxAccount = { id: string; name: string; uid: number | null; home: string }
 
 const knownAccounts = new Map<string, BoxAccount>();
 
+const creatingAccounts = new Map<string, { url: string; request: Promise<BoxAccount> }>();
+
 async function ensureBoxAccount(config: BoxConfig): Promise<BoxAccount> {
-  if (!config.user) throw new BoxError("No person to make an account for", 400);
-  const user = getUser(config.user);
+  const id = config.user;
+  if (!id) throw new BoxError("No person to make an account for", 400);
+  const pending = creatingAccounts.get(id);
+  if (pending?.url === config.url) return pending.request;
+  const user = getUser(id);
   if (!user) throw new BoxError("No such person", 404);
   // A profile's account is named for the person and the profile, so its home reads as whose it is.
   const name = user.profile.isDefault ? user.name : `${user.name} ${user.profile.label}`;
-  const { account } = await call<{ ok: true; account: BoxAccount }>({ ...config, user: null }, "POST", "/accounts", { id: user.id, name, email: user.email, admin: isAdmin(user) }, 30_000);
-  knownAccounts.set(user.id, account);
-  return account;
+  const request = call<{ ok: true; account: BoxAccount }>({ ...config, user: null }, "POST", "/accounts", { id: user.id, name, email: user.email, admin: isAdmin(user) }, 30_000).then(({ account }) => account);
+  creatingAccounts.set(id, { url: config.url, request });
+  try {
+    const account = await request;
+    if (creatingAccounts.get(id)?.request === request) knownAccounts.set(id, account);
+    return account;
+  } finally {
+    if (creatingAccounts.get(id)?.request === request) creatingAccounts.delete(id);
+  }
 }
 
 export function forgetBoxAccounts(): void {
+  creatingAccounts.clear();
   knownAccounts.clear();
 }
 
@@ -152,6 +164,7 @@ export function boxHome(userId: string): string | null {
 
 export async function removeBoxAccount(config: BoxConfig, userId: string): Promise<void> {
   await call({ ...config, user: null }, "DELETE", `/accounts/${userId}`, undefined, 120_000);
+  creatingAccounts.delete(userId);
   knownAccounts.delete(userId);
 }
 

@@ -136,7 +136,11 @@ function toMessages(rows: MessageRow[]): Message[] {
     .query("SELECT message_id, author, emoji FROM gond_message_reactions WHERE message_id IN (SELECT value FROM json_each(?)) ORDER BY created_at, rowid")
     .all(JSON.stringify(rows.map((row) => row.id))) as ({ message_id: string } & Reaction)[];
   const reactions = new Map<string, Reaction[]>();
-  for (const { message_id, author, emoji } of reactionRows) reactions.set(message_id, [...(reactions.get(message_id) ?? []), { author, emoji }]);
+  for (const { message_id, author, emoji } of reactionRows) {
+    const group = reactions.get(message_id);
+    if (group) group.push({ author, emoji });
+    else reactions.set(message_id, [{ author, emoji }]);
+  }
   const quotedIds = [...new Set(rows.flatMap((row) => (row.reply_to ? [row.reply_to] : [])))];
   const quoted = new Map<string, QuotedRow>();
   if (quotedIds.length) {
@@ -209,7 +213,11 @@ function toThreads(rows: ThreadRow[]): Thread[] {
   const ids = JSON.stringify(rows.map((row) => row.id));
   const memberRows = db.query("SELECT thread_id, bot_id FROM gond_thread_members WHERE thread_id IN (SELECT value FROM json_each(?)) ORDER BY rowid").all(ids) as { thread_id: string; bot_id: string }[];
   const members = new Map<string, string[]>();
-  for (const { thread_id, bot_id } of memberRows) members.set(thread_id, [...(members.get(thread_id) ?? []), bot_id]);
+  for (const { thread_id, bot_id } of memberRows) {
+    const group = members.get(thread_id);
+    if (group) group.push(bot_id);
+    else members.set(thread_id, [bot_id]);
+  }
   const latest = (where: string) =>
     new Map(
       (
@@ -573,6 +581,7 @@ export function searchMessages(query: string, userId: string, limit = 50): Messa
 }
 
 export function claimPendingMessages(owner: string, room: (userId: string) => number): Message[] {
+  if (!ensureDatabase().query("SELECT 1 FROM gond_messages WHERE answered_at IS NULL AND claimed_by IS NULL AND kind IN ('message', 'prompt') LIMIT 1").get()) return [];
   return transaction((db) => {
     const rows = db
       .query(
@@ -686,8 +695,7 @@ export function releaseClaim(id: string) {
 }
 
 export function threadBusy(threadId: string): boolean {
-  const row = ensureDatabase().query("SELECT COUNT(*) AS n FROM gond_messages WHERE thread_id = ? AND answered_at IS NULL AND kind = 'message'").get(threadId) as { n: number };
-  return Number(row.n) > 0;
+  return Boolean(ensureDatabase().query("SELECT 1 FROM gond_messages WHERE thread_id = ? AND answered_at IS NULL AND kind = 'message' LIMIT 1").get(threadId));
 }
 
 export function storeAttachment(file: Upload): ChatAttachment {
@@ -713,6 +721,8 @@ export function getAttachment(id: string): { meta: ChatAttachment; data: Uint8Ar
   return { meta: { id: row.id, name: row.name, mediaType: row.media_type, size: row.size }, data: row.data };
 }
 
+export const EXPORT_PAGE = "SELECT rowid AS r, * FROM gond_messages WHERE thread_id = ? AND rowid > ? AND created_at >= ? AND kind NOT IN ('prompt', 'activity') ORDER BY rowid LIMIT ?";
+
 /**
  * A conversation's lines as the person sees them (hidden prompts and old activity lines left out), in
  * the order they were written, a page at a time after `afterRowid` and from `since` on: an export
@@ -720,7 +730,7 @@ export function getAttachment(id: string): { meta: ChatAttachment; data: Uint8Ar
  */
 export function messagesInOrder(threadId: string, options: { afterRowid?: number; since?: string | null; limit?: number } = {}): { messages: Message[]; last: number } {
   const rows = ensureDatabase()
-    .query("SELECT rowid AS r, * FROM gond_messages WHERE thread_id = ? AND rowid > ? AND created_at >= ? AND kind NOT IN ('prompt', 'activity') ORDER BY rowid LIMIT ?")
+    .query(EXPORT_PAGE)
     .all(threadId, options.afterRowid ?? 0, options.since ?? "", options.limit ?? 500) as (MessageRow & { r: number })[];
   return { messages: toMessages(rows), last: rows.at(-1)?.r ?? options.afterRowid ?? 0 };
 }

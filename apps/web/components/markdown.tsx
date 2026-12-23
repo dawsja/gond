@@ -8,7 +8,7 @@ import { CopyButton } from "@/components/copy-button";
 import { Button } from "@/components/ui/button";
 import { Separator } from "@/components/ui/separator";
 import { Toggle } from "@/components/ui/toggle";
-import { badgeOf, calloutOf, choiceRowOf, definitionsOf, questionsOf, isLineBreak, meterOf, parseMarkdown, plainText, prepareMarkdown, safeHref, sourceOf, type CalloutKind, type Definitions } from "@/lib/markdown";
+import { badgeOf, calloutOf, choiceRowOf, definitionsOf, questionsOf, isLineBreak, meterOf, parsePreparedMarkdown, plainText, prepareMarkdown, safeHref, sourceOf, type CalloutKind, type Definitions } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 
 type Doc = { documentMode: boolean; source: string; definitions: Definitions };
@@ -357,8 +357,9 @@ function NodeView({ node, doc, depth }: { node: Nodes; doc: Doc; depth: number }
 
 export const Markdown = memo(function Markdown({ text, className, documentMode = false }: { text: string; className?: string; documentMode?: boolean }) {
   const { root, doc } = useMemo(() => {
-    const root = parseMarkdown(text);
-    return { root, doc: { documentMode, source: prepareMarkdown(text), definitions: definitionsOf(root) } };
+    const source = prepareMarkdown(text);
+    const root = parsePreparedMarkdown(source);
+    return { root, doc: { documentMode, source, definitions: definitionsOf(root) } };
   }, [text, documentMode]);
   return (
     <div className={className ?? "flex flex-col gap-2 text-[14px] leading-6"}>

@@ -588,7 +588,6 @@ export function baseTools(context: Context): Record<string, DriverTool> {
   };
 
   return withoutComputer(box, validateCoordination({
-    ...artifactTools(context),
     get_weather: {
       description: "Get current weather and six days of hourly forecasts from Open-Meteo. The last successful lookup appears as a card with your final answer to the person.",
       inputSchema: schema({
@@ -1531,6 +1530,7 @@ export function baseTools(context: Context): Record<string, DriverTool> {
         );
       },
     },
+    ...artifactTools(context),
   }));
 
   function ownRoutine(ref: string) {

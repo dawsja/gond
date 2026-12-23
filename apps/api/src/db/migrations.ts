@@ -1311,6 +1311,18 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
     steps TEXT NOT NULL, failed INTEGER NOT NULL, pending INTEGER NOT NULL, updated_at TEXT NOT NULL
   );
   `,
+  `
+  CREATE INDEX gond_messages_thread_rowid ON gond_messages (thread_id);
+  CREATE INDEX gond_messages_unanswered_thread ON gond_messages (thread_id) WHERE answered_at IS NULL;
+  CREATE INDEX gond_messages_check_ins ON gond_messages (thread_id, created_at) WHERE check_in = 1;
+  CREATE INDEX gond_bots_hidden_thread ON gond_bots (thread_id) WHERE hidden = 1;
+  CREATE INDEX gond_routines_bot_created ON gond_routines (bot_id, created_at);
+  CREATE INDEX gond_routine_runs_time ON gond_routine_runs (routine_id, started_at);
+  CREATE INDEX gond_approvals_thread_created ON gond_approvals (thread_id, created_at);
+  CREATE INDEX gond_approvals_created ON gond_approvals (created_at);
+  CREATE INDEX gond_usage_created ON gond_usage (created_at);
+  CREATE INDEX gond_attachments_created ON gond_attachments (created_at);
+  `,
 ];
 
 /**

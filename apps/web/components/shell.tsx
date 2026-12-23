@@ -3,7 +3,6 @@
 import dynamic from "next/dynamic";
 import { Suspense, useEffect, useState, type ReactNode } from "react";
 import { ShareBotDialog, SharedTemplate } from "@/components/bot-template";
-import { ComputerPanel } from "@/components/computer-panel";
 import { failed } from "@/components/failed";
 import { ShellNotifications } from "@/components/shell-notifications";
 import { NativeSidebar } from "@/components/native-sidebar";
@@ -18,6 +17,7 @@ import type { SessionUser } from "@/lib/session";
 import { useNativeSidebar } from "@/lib/native-ui";
 import { downloadRevealer, macShell, shellBridge, type DesktopDownload } from "@/lib/shell";
 
+const ComputerPanel = dynamic(() => import("@/components/computer-panel").then((m) => m.ComputerPanel));
 const BotDialog = dynamic(() => import("@/components/bot-dialog").then((m) => m.BotDialog));
 const RoomDialog = dynamic(() => import("@/components/room-dialog").then((m) => m.RoomDialog));
 const ProfilesDialog = dynamic(() => import("@/components/profiles").then((m) => m.ProfilesDialog));

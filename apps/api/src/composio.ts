@@ -273,7 +273,7 @@ export async function toolsFor(userId: string): Promise<ComposioTool[]> {
   const hit = toolCache.get(key);
   if (hit && Date.now() - hit.at < TOOL_CACHE_MS) return hit.tools;
   const running = toolFetches.get(key);
-  if (running) return running;
+  if (running) return hit?.tools ?? running;
   const loading: Promise<ComposioTool[]> = loadTools(userId, wanted, hit, (tools) => {
     // A load the cache was forgotten under (a new key, a disconnect) mustn't fill it with what it found.
     if (toolFetches.get(key) === loading) toolCache.set(key, { at: Date.now(), tools });
@@ -281,7 +281,10 @@ export async function toolsFor(userId: string): Promise<ComposioTool[]> {
     if (toolFetches.get(key) === loading) toolFetches.delete(key);
   });
   toolFetches.set(key, loading);
-  return loading;
+  if (!hit) return loading;
+  hit.at = Date.now() - TOOL_CACHE_MS + 60_000;
+  void loading.catch(() => undefined);
+  return hit.tools;
 }
 
 async function loadTools(userId: string, wanted: string[], hit: { tools: ComposioTool[] } | undefined, keep: (tools: ComposioTool[]) => void): Promise<ComposioTool[]> {

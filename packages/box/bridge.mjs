@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { takeLines } from "./gond-mcp.mjs";
 
 export const IDLE_MS = Math.max(30_000, Number(process.env.BOT_IDLE_MS) || 10 * 60 * 1000);
 export const MAX_AGENT_TURN_MS = 60 * 60 * 1000;
@@ -190,14 +191,9 @@ export class BridgedSession {
       clients.add(socket);
       socket.once("close", () => clients.delete(socket));
       socket.setEncoding("utf8");
-      let pending = "";
+      const input = { pending: "" };
       socket.on("data", (chunk) => {
-        pending += chunk;
-        let newline = pending.indexOf("\n");
-        while (newline !== -1) {
-          const line = pending.slice(0, newline);
-          pending = pending.slice(newline + 1);
-          newline = pending.indexOf("\n");
+        for (const line of takeLines(input, chunk)) {
           if (line.trim()) void this.onBridgeMessage(socket, line);
         }
       });

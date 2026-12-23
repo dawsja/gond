@@ -1,3 +1,4 @@
+import { MAX_MESSAGE_BODY_BYTES } from "@gond/shared";
 import { getSessionCookie } from "better-auth/cookies";
 import { NextResponse, type NextRequest } from "next/server";
 import { apiUrl } from "@/lib/api-url";
@@ -10,6 +11,9 @@ export function proxy(request: NextRequest) {
 
   if (pathname === "/api" || pathname.startsWith("/api/")) {
     if (isInternalApiPath(pathname)) return new NextResponse(null, { status: 404 });
+    if (Number(request.headers.get("content-length")) > MAX_MESSAGE_BODY_BYTES) {
+      return NextResponse.json({ error: "This upload is too large" }, { status: 413 });
+    }
     return NextResponse.rewrite(new URL(`${pathname}${search}`, apiUrl()));
   }
   if (PUBLIC_PATH.test(pathname) || getSessionCookie(request)) return NextResponse.next();
@@ -21,5 +25,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|icon\\.png|logo\\.png|logo-maskable\\.png|apple-touch-icon\\.png|notification-badge\\.png|opengraph-image\\.png|manifest\\.webmanifest|sw\\.js|robots\\.txt).*)"],
+  matcher: ["/((?!_next/static|_next/image|favicon\\.ico|icon\\.png|logo\\.png|logo-maskable\\.png|apple-touch-icon\\.png|notification-badge\\.png|opengraph-image\\.png|manifest\\.webmanifest|sw\\.js|robots\\.txt|forecast-[a-z]+\\.webp$).*)"],
 };

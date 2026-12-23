@@ -12,10 +12,9 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   await connection();
   const { next, error } = await searchParams;
   const target = safeNext(typeof next === "string" ? next : null, "/app");
-  const accounts = await countAccounts();
+  const [accounts, session, config] = await Promise.all([countAccounts(), getSessionUser(), getAuthConfig()]);
   if (accounts === 0) redirect("/register");
-  if ("user" in (await getSessionUser())) redirect(target);
-  const config = await getAuthConfig();
+  if ("user" in session) redirect(target);
   const oidc = config?.oidc ?? null;
   return (
     <AuthShell eyebrow="Sign in" title="Welcome back" description={oidc ? `Sign in with ${oidc.name}, or with the admin account.` : "Sign in to your bots."}>

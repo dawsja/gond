@@ -13,6 +13,14 @@ data
 .env.*
 !.env.example
 .claude
+.codex-attachments
+apps/android
+apps/desktop
+apps/ios
+apps/mac
+**/target
+**/.gradle
+**/.build
 skills-lock.json
 docker-compose.yml
 .dockerignore

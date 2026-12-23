@@ -127,7 +127,10 @@ function parseStream(line: string): StreamEvent | null {
 }
 
 export function activityLine(line: string, context: ToolLabelContext = {}): string[] {
-  const event = parseStream(line);
+  return activityOf(parseStream(line), context);
+}
+
+function activityOf(event: StreamEvent | null, context: ToolLabelContext): string[] {
   if (event?.type !== "assistant") return [];
   const blocks = Array.isArray(event.message?.content) ? (event.message.content as ContentBlock[]) : [];
   const out: string[] = [];
@@ -152,7 +155,10 @@ function resultText(content: unknown): string {
 }
 
 export function workSteps(line: string, context: ToolLabelContext = {}): StepUpdate[] {
-  const event = parseStream(line);
+  return stepsOf(parseStream(line), context);
+}
+
+function stepsOf(event: StreamEvent | null, context: ToolLabelContext): StepUpdate[] {
   if (event?.type !== "assistant" && event?.type !== "user") return [];
   const blocks = Array.isArray(event.message?.content) ? (event.message.content as ContentBlock[]) : [];
   const out: StepUpdate[] = [];
@@ -241,8 +247,10 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
           if (segment) turn.onText?.(null);
           segment = "";
         } else if (event.type === "line") {
-          if (turn.onLog) for (const line of activityLine(event.line, context)) turn.onLog(line);
-          if (turn.onStep) for (const step of workSteps(event.line, context)) turn.onStep(step);
+          if (!turn.onLog && !turn.onStep) return;
+          const parsed = parseStream(event.line);
+          if (turn.onLog) for (const line of activityOf(parsed, context)) turn.onLog(line);
+          if (turn.onStep) for (const step of stepsOf(parsed, context)) turn.onStep(step);
         } else if (event.type === "usage") {
           // Claude Code's own cost is an estimate at Anthropic's list prices, not what anyone billed.
           for (const [model, tokens] of Object.entries(event.models)) turn.onUsage?.({ model, tokens, cost: null });

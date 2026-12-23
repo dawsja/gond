@@ -385,9 +385,8 @@ export function readResponses(events: unknown[]): Step {
   return { text, calls, searches: [], stopReason, raw, usage };
 }
 
-async function sendResponses(turn: NativeTurn, input: unknown[], onText?: TextSink): Promise<Step> {
+async function sendResponses(turn: NativeTurn, input: unknown[], tools: unknown[], onText?: TextSink): Promise<Step> {
   const { baseUrl, token } = turn.access;
-  const tools = toolList(turn.access, turn.tools, turn.model);
   const res = await fetch(upstreamUrl(baseUrl, "responses", ""), {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "text/event-stream", authorization: `Bearer ${token}` },
@@ -407,8 +406,9 @@ async function sendResponses(turn: NativeTurn, input: unknown[], onText?: TextSi
   const events: unknown[] = [];
   const words = responsesText(onText);
   for await (const event of sseStream(res.body!)) {
-    events.push(event);
     words(event);
+    const type = (event as { type?: string } | null)?.type;
+    if (type === "response.output_item.done" || type === "response.completed" || type === "response.incomplete" || type === "response.failed" || type === "error") events.push(event);
   }
   return readResponses(events);
 }
@@ -444,16 +444,16 @@ export function withCacheBreakpoints(system: string, tools: unknown[], messages:
   };
 }
 
-async function send(turn: NativeTurn, messages: unknown[], onText?: TextSink): Promise<Step> {
-  if (isPlanProvider(turn.access.kind)) return sendResponses(turn, messages, onText);
+async function send(turn: NativeTurn, messages: unknown[], tools: unknown[], onText?: TextSink): Promise<Step> {
+  if (isPlanProvider(turn.access.kind)) return sendResponses(turn, messages, tools, onText);
   const { kind, baseUrl, token } = turn.access;
   const openai = isOpenAiShaped(kind);
   const url = upstreamUrl(baseUrl, openai ? "chat/completions" : "v1/messages", "");
   const body = openai
-    ? { model: turn.model, messages: [{ role: "system", content: turn.instructions }, ...messages], tools: toolList(turn.access, turn.tools, turn.model), ...outputLimit(turn.access), stream: true, stream_options: { include_usage: true } }
+    ? { model: turn.model, messages: [{ role: "system", content: turn.instructions }, ...messages], tools, ...outputLimit(turn.access), stream: true, stream_options: { include_usage: true } }
     : anthropicNative(turn.access)
-      ? { model: turn.model, ...withCacheBreakpoints(turn.instructions, toolList(turn.access, turn.tools, turn.model), messages), max_tokens: MAX_OUTPUT_TOKENS, stream: true }
-      : { model: turn.model, system: turn.instructions, messages, tools: toolList(turn.access, turn.tools, turn.model), max_tokens: MAX_OUTPUT_TOKENS, stream: true };
+      ? { model: turn.model, ...withCacheBreakpoints(turn.instructions, tools, messages), max_tokens: MAX_OUTPUT_TOKENS, stream: true }
+      : { model: turn.model, system: turn.instructions, messages, tools, max_tokens: MAX_OUTPUT_TOKENS, stream: true };
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...authHeaders(kind, baseUrl, token), ...(openai ? {} : { "anthropic-version": ANTHROPIC_VERSION, ...betaHeaders(turn.access, turn.tools) }) },
@@ -564,6 +564,7 @@ export function stepMessages(kind: ProviderKind, answers: ToolAnswer[], steers: 
 
 export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
   const { kind } = turn.access;
+  const tools = toolList(turn.access, turn.tools, turn.model);
   const media = mediaBlocks(kind, turn.attachments);
   const first = media.length ? [...media, isPlanProvider(kind) ? { type: "input_text", text: turn.prompt } : { type: "text", text: turn.prompt }] : turn.prompt;
   const messages: unknown[] = [{ role: "user", content: first }];
@@ -576,7 +577,7 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
     let answer: Step;
     try {
       const before = said.filter(Boolean);
-      answer = await send(turn, messages, turn.onText && ((text) => turn.onText!(text === null ? null : [...before, text].join("\n\n"))));
+      answer = await send(turn, messages, tools, turn.onText && ((text) => turn.onText!(text === null ? null : [...before, text].join("\n\n"))));
     } catch (error) {
       if (turn.signal?.aborted) return { ok: false, text: "", stopReason: "aborted", error: null };
       throw error;

@@ -27,11 +27,10 @@ export function userTimezone(userId: string | null | undefined): string {
 }
 
 export function setUserTimezone(profileId: string, timezone: unknown): boolean {
-  if (!validTimezone(timezone)) return false;
   const userId = personOf(profileId);
   const db = ensureDatabase();
   const current = db.query("SELECT timezone FROM gond_user_prefs WHERE user_id = ?").get(userId) as { timezone: string | null } | null;
-  if (current?.timezone === timezone) return false;
+  if (current?.timezone === timezone || !validTimezone(timezone)) return false;
   const at = now();
   db.query("INSERT INTO gond_user_prefs (user_id, timezone, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET timezone = excluded.timezone, updated_at = excluded.updated_at").run(userId, timezone, at);
   const profiles = profileIds(userId);
@@ -79,9 +78,24 @@ export function setUserWeatherUnit(userId: string, unit: WeatherPreference) {
 
 type Talk = { style: ReplyStyle; emoji: EmojiLevel };
 
-export function userTalk(userId: string): Talk {
-  const row = ensureDatabase().query("SELECT reply_style, emoji FROM gond_user_prefs WHERE user_id = ?").get(userId) as { reply_style: string | null; emoji: string | null } | null;
+type TalkRow = { reply_style: string | null; emoji: string | null };
+
+function talkOf(row: TalkRow | null): Talk {
   return { style: isReplyStyle(row?.reply_style) ? row.reply_style : "default", emoji: isEmojiLevel(row?.emoji) ? row.emoji : "default" };
+}
+
+export function profilePreferences(userId: string) {
+  const row = ensureDatabase().query("SELECT accent, weather_unit, reply_style, emoji FROM gond_user_prefs WHERE user_id = ?").get(userId) as (TalkRow & { accent: string | null; weather_unit: string }) | null;
+  return {
+    accent: isAccent(row?.accent) ? row.accent : DEFAULT_ACCENT,
+    weatherUnit: isWeatherPreference(row?.weather_unit) ? row.weather_unit : "auto" as const,
+    ...talkOf(row),
+  };
+}
+
+export function userTalk(userId: string): Talk {
+  const row = ensureDatabase().query("SELECT reply_style, emoji FROM gond_user_prefs WHERE user_id = ?").get(userId) as TalkRow | null;
+  return talkOf(row);
 }
 
 export function setUserTalk(userId: string, talk: Talk) {

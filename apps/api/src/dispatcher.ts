@@ -1,7 +1,7 @@
 import { getBot } from "./data/bots.ts";
 import { claimDueFollowUps } from "./data/follow-ups.ts";
 import { claimDueRoutines, insertRoutineRun } from "./data/routines.ts";
-import { transaction } from "./db/init.ts";
+import { ensureDatabase, transaction } from "./db/init.ts";
 import { runDueCheckIns } from "./check-ins.ts";
 import { TURNS_PER_PERSON } from "./config.ts";
 import { claimPendingMessages, insertMessage, releaseClaim } from "./data/threads.ts";
@@ -96,8 +96,12 @@ async function tick() {
   if (current.ticking || current.stopped) return;
   current.ticking = true;
   try {
-    runDueRoutines();
-    runDueFollowUps();
+    const at = new Date();
+    const due = ensureDatabase().query(`SELECT
+      EXISTS(SELECT 1 FROM gond_routines WHERE enabled = 1 AND next_run_at <= ?1) AS routines,
+      EXISTS(SELECT 1 FROM gond_follow_ups WHERE fired_at IS NULL AND due_at <= ?1) AS followUps`).get(at.toISOString()) as { routines: number; followUps: number };
+    if (due.routines) runDueRoutines(at);
+    if (due.followUps) runDueFollowUps(at);
     expireDueCheckouts();
     if (!isUpdating() && !computerAway()) runDueShoppingChecks();
     if (Date.now() - current.lastChase > 60_000) {

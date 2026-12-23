@@ -36,6 +36,7 @@ export function useMessageHistory(fetchPage: (query: PageQuery) => Promise<Messa
   // A reload makes every page still on its way stale.
   const round = useRef(0);
   const asked = useRef(new Set<string>());
+  const loading = useRef<Promise<void> | null>(null);
   const earlierRun = useRef<Promise<boolean> | null>(null);
 
   useEffect(() => {
@@ -65,7 +66,7 @@ export function useMessageHistory(fetchPage: (query: PageQuery) => Promise<Messa
 
   const putApproval = useStableCallback((approval: Approval) => setApprovals((current) => putApprovals(current, [approval])));
 
-  const reload = useStableCallback(async () => {
+  const readLatest = useStableCallback(async () => {
     const mine = ++round.current;
     const messages = await read({ limit: page }).catch(() => null);
     if (mine !== round.current) return;
@@ -75,10 +76,20 @@ export function useMessageHistory(fetchPage: (query: PageQuery) => Promise<Messa
     hydrate(messages);
   });
 
+  const reload = useStableCallback(() => {
+    const run = readLatest().finally(() => {
+      if (loading.current === run) loading.current = null;
+    });
+    loading.current = run;
+    return run;
+  });
+
   const catchUpNow = useStableCallback(async () => {
+    const mine = round.current;
+    if (loading.current) await loading.current;
+    if (mine !== round.current) return;
     // Cards whose approvals failed to load get another try; `asked` skips the rest.
     hydrate(shown.current);
-    const mine = round.current;
     for (let rounds = 0; rounds < CATCH_UP_ROUNDS; rounds += 1) {
       const from = newest.current;
       if (!from) return reload();

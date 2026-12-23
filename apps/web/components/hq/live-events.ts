@@ -19,8 +19,6 @@ let hiddenAt = 0;
 
 let refusals = 0;
 let watching = false;
-// Whether the stream has opened or failed since the first listener came. Until then every listener is
-// loading what it shows on mount, so the first open has nothing for them to catch up on.
 let started = false;
 
 const SILENT_MS = 60_000;
@@ -111,21 +109,27 @@ function disconnect() {
   setConnected(false);
 }
 
-export function useLiveEvents(onMessage: Listener): boolean {
+export function useLiveEvents(onMessage: Listener, initialLoad?: () => void): boolean {
   const handler = useRef(onMessage);
   useEffect(() => {
     handler.current = onMessage;
   }, [onMessage]);
 
   useEffect(() => {
-    const listener: Listener = (message) => handler.current(message);
+    let timer: number | undefined;
+    const listener: Listener = (message) => {
+      if (message.topic === "open") window.clearTimeout(timer);
+      handler.current(message);
+    };
     listeners.add(listener);
     connect();
+    if (initialLoad) timer = window.setTimeout(initialLoad, source && !started ? 200 : 0);
     return () => {
+      window.clearTimeout(timer);
       listeners.delete(listener);
       if (listeners.size === 0) disconnect();
     };
-  }, []);
+  }, [initialLoad]);
 
   return useSyncExternalStore(
     (notify) => {

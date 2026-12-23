@@ -1858,8 +1858,8 @@ describe("message indexes", () => {
   test("a conversation's page, its unread counts and the ticks' lookups read an index, never every row", async () => {
     const { Database } = await import("bun:sqlite");
     const { runMigrations } = await import("../src/db/migrations.ts");
-    const { messagePage, UNREAD_COUNTS } = await import("../src/data/threads.ts");
-    const { UNREAD_CONVERSATIONS } = await import("../src/profiles.ts");
+    const { EXPORT_PAGE, messagePage, UNREAD_COUNTS } = await import("../src/data/threads.ts");
+    const { PROFILE_STATUS } = await import("../src/profiles.ts");
     const { DUE_CHECKOUTS } = await import("../src/data/shopping.ts");
     const db = new Database(":memory:", { strict: true });
     runMigrations(db);
@@ -1871,10 +1871,13 @@ describe("message indexes", () => {
       expect(page).not.toContain("MULTI-INDEX OR");
       expect(page).not.toMatch(/SCAN gond_messages(?! USING)/);
     }
-    for (const unread of [plan(UNREAD_COUNTS), plan(UNREAD_CONVERSATIONS)]) {
+    for (const unread of [plan(UNREAD_COUNTS), plan(PROFILE_STATUS)]) {
       expect(unread).toContain("gond_messages_unread");
       expect(unread).not.toContain("gond_messages_thread");
     }
+    expect(plan(PROFILE_STATUS)).toContain("gond_bots_hidden_thread");
+    expect(plan(EXPORT_PAGE)).toContain("gond_messages_thread_rowid");
+    expect(plan(EXPORT_PAGE)).not.toContain("TEMP B-TREE");
     expect(plan(DUE_CHECKOUTS)).toContain("gond_commerce_expiry");
     expect(plan("SELECT * FROM gond_routines WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ?")).toContain("gond_routines_due");
     expect(plan("SELECT * FROM gond_delegations WHERE status = 'open' AND from_thread_id = ? ORDER BY created_at")).toContain("gond_delegations_open");

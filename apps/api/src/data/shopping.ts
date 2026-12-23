@@ -53,7 +53,10 @@ export function shoppingRow(id: string, userId: string): Row {
 }
 
 export function shoppingRecord(id: string, userId: string): ShoppingRecord {
-  const row = shoppingRow(id, userId);
+  return recordOf(shoppingRow(id, userId), userId);
+}
+
+function recordOf(row: Row, userId: string): ShoppingRecord {
   const value = JSON.parse(decryptSecret(row.payload));
   if (row.kind === "checkout") return { ...value, state: row.state, revision: row.revision, address: row.private ? JSON.parse(decryptSecret(row.private)) : null, updatedAt: row.updated_at };
   if (row.kind === "order") return { ...value, tracking: row.state, nextCheckAt: row.next_check_at, checkout: shoppingRecord(value.checkoutId, userId) };
@@ -330,13 +333,15 @@ export function trackingChecked(id: string, userId: string, state: "active" | "p
 }
 
 export function claimTracking(at = now()): Row[] {
+  const due = "FROM gond_commerce WHERE kind = 'order' AND state = 'active' AND next_check_at <= ? AND (lease_until IS NULL OR lease_until <= ?)";
+  if (!ensureDatabase().query(`SELECT 1 ${due} LIMIT 1`).get(at, at)) return [];
   return transaction((db) => {
-    const rows = db.query("SELECT * FROM gond_commerce WHERE kind = 'order' AND state = 'active' AND next_check_at <= ? AND (lease_until IS NULL OR lease_until <= ?) LIMIT 5").all(at, at) as Row[];
+    const rows = db.query(`SELECT * ${due} LIMIT 5`).all(at, at) as Row[];
     for (const row of rows) db.query("UPDATE gond_commerce SET lease_until = ?, next_check_at = ? WHERE id = ?").run(new Date(Date.parse(at) + 30 * 60_000).toISOString(), new Date(Date.parse(at) + 6 * 3600_000).toISOString(), row.id);
     return rows;
   });
 }
 
 export function listShopping(userId: string, threadId: string): ShoppingRecord[] {
-  return (ensureDatabase().query("SELECT id FROM gond_commerce WHERE user_id = ? AND thread_id = ? ORDER BY created_at DESC LIMIT 50").all(userId, threadId) as { id: string }[]).map((r) => shoppingRecord(r.id, userId));
+  return (ensureDatabase().query("SELECT * FROM gond_commerce WHERE user_id = ? AND thread_id = ? ORDER BY created_at DESC LIMIT 50").all(userId, threadId) as Row[]).map((row) => recordOf(row, userId));
 }

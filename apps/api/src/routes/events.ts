@@ -19,11 +19,14 @@ function ownerOf(threadId: string): string | null {
   return owner;
 }
 
-const serialized = new WeakMap<LiveEvent, string>();
-function frame(event: LiveEvent): string {
-  let text = serialized.get(event);
-  if (!text) serialized.set(event, (text = `data: ${JSON.stringify(event)}\n\n`));
-  return text;
+const encoder = new TextEncoder();
+const opening = encoder.encode(`retry: ${RETRY_MS}\n: connected\n\n`);
+const ping = encoder.encode("event: ping\ndata: {}\n\n");
+const serialized = new WeakMap<LiveEvent, Uint8Array>();
+function frame(event: LiveEvent): Uint8Array {
+  let bytes = serialized.get(event);
+  if (!bytes) serialized.set(event, (bytes = encoder.encode(`data: ${JSON.stringify(event)}\n\n`)));
+  return bytes;
 }
 
 const NUDGE_MS = 1_500;
@@ -41,18 +44,17 @@ export function eventsRoutes() {
       if (known === undefined) mine.set(owner, (known = personOf(owner) === person));
       return known;
     };
-    const encoder = new TextEncoder();
     let cleanup = () => {};
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        const send = (text: string) => {
+        const send = (bytes: Uint8Array) => {
           try {
-            controller.enqueue(encoder.encode(text));
+            controller.enqueue(bytes);
           } catch {
             cleanup();
           }
         };
-        send(`retry: ${RETRY_MS}\n: connected\n\n`);
+        send(opening);
         let nudging: ReturnType<typeof setTimeout> | null = null;
         const nudge = () => {
           nudging ??= setTimeout(() => {
@@ -72,7 +74,7 @@ export function eventsRoutes() {
           else if (event.topic === "thread") nudge();
         });
 
-        const keepalive = setInterval(() => send("event: ping\ndata: {}\n\n"), KEEPALIVE_MS);
+        const keepalive = setInterval(() => send(ping), KEEPALIVE_MS);
         cleanup = () => {
           clearInterval(keepalive);
           if (nudging) clearTimeout(nudging);

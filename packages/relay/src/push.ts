@@ -38,8 +38,14 @@ export function createFcm(serviceAccount: string, options: { fetch?: typeof fetc
   const endpoint = options.endpoint ?? "https://fcm.googleapis.com";
   let cached: { token: string; until: number } | null = null;
 
-  async function accessToken(): Promise<string> {
+  let refreshing: Promise<string> | null = null;
+  function accessToken(): Promise<string> | string {
     if (cached && cached.until > now()) return cached.token;
+    refreshing ??= refresh().finally(() => { refreshing = null; });
+    return refreshing;
+  }
+
+  async function refresh(): Promise<string> {
     const iat = Math.floor(now() / 1000);
     const assertion = await signJwt(account, { iss: account.client_email, scope: SCOPE, aud: tokenUri, iat, exp: iat + 3600 });
     const res = await fetcher(tokenUri, {
@@ -71,7 +77,7 @@ export function createFcm(serviceAccount: string, options: { fetch?: typeof fetc
       if (!res) return "failed";
       await res.body?.cancel().catch(() => undefined);
       if (res.ok) return "sent";
-      if (res.status === 401) cached = null;
+      if (res.status === 401 && cached?.token === auth) cached = null;
       // NOT_FOUND is a token the phone gave up: the app was removed or its data cleared.
       return res.status === 404 ? "gone" : "failed";
     },

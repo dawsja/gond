@@ -2,7 +2,7 @@
 
 import { isWatchRun, routineName, type Bot, type Message, type Routine } from "@gond/shared";
 import { Clock, Eye } from "lucide-react";
-import { createContext, useCallback, useContext, useEffect, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useLiveEvents } from "@/components/hq/live-events";
 import { Marker, MarkerContent } from "@/components/ui/marker";
 import { Popover, PopoverContent, PopoverDescription, PopoverHeader, PopoverTitle, PopoverTrigger } from "@/components/ui/popover";
@@ -10,20 +10,25 @@ import { toast } from "@/components/ui/toast";
 import { api, post } from "@/lib/api";
 import { describeSchedule, describeTrigger } from "@/lib/schedule";
 
-export function useWatches(botId: string | null): Routine[] {
-  const [watches, setWatches] = useState<Routine[]>([]);
+export function useBotRoutines(botId: string | null) {
+  const request = useRef(0);
+  const [result, setResult] = useState<{ botId: string; routines: Routine[] | null; failed: boolean } | null>(null);
   const load = useCallback(async () => {
-    if (!botId) return setWatches([]);
+    if (!botId) return;
+    const currentRequest = ++request.current;
     const data = await api<{ routines: Routine[] }>(`/api/routines?bot=${botId}`).catch(() => null);
-    if (data) setWatches(data.routines.filter((r) => r.watch && r.enabled));
+    if (currentRequest !== request.current) return;
+    setResult((current) => ({ botId, routines: data?.routines ?? (current?.botId === botId ? current.routines : null), failed: !data }));
   }, [botId]);
   useEffect(() => {
     void Promise.resolve().then(load);
   }, [load]);
   useLiveEvents((event) => {
-    if (event.topic === "settings") void load();
+    if (event.topic === "settings" || (event.topic === "open" && !event.first)) void load();
   });
-  return watches;
+  const routines = result?.botId === botId ? result.routines : null;
+  const watches = useMemo(() => routines?.filter((r) => r.watch && r.enabled) ?? [], [routines]);
+  return { routines, watches, load, failed: result?.botId === botId && result.failed };
 }
 
 export const WatchesContext = createContext<Routine[]>([]);

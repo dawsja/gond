@@ -83,7 +83,11 @@ export function snapshotControls(snapshot) {
   return controls;
 }
 
-export function compactSnapshot(snapshot, view, unseen = new Set()) {
+export function compactSnapshot(snapshot, view, unseen) {
+  return compactControls(snapshotControls(snapshot), view, unseen);
+}
+
+export function compactControls(controls, view, unseen = new Set()) {
   const out = [];
   const entries = [];
   let above = 0;
@@ -91,7 +95,7 @@ export function compactSnapshot(snapshot, view, unseen = new Set()) {
   let chars = 0;
   let cut = 0;
   let inside = 0;
-  for (const { ref, role, name, states, value, url, box } of snapshotControls(snapshot)) {
+  for (const { ref, role, name, states, value, url, box } of controls) {
     const { x, y, width, height } = box;
     if (y + height <= 0) {
       above++;

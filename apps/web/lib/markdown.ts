@@ -88,13 +88,17 @@ export function copyText(source: string): string {
 }
 
 export function parseMarkdown(source: string): Root {
-  return fromMarkdown(prepareMarkdown(source), { extensions, mdastExtensions });
+  return parsePreparedMarkdown(prepareMarkdown(source));
+}
+
+export function parsePreparedMarkdown(source: string): Root {
+  return fromMarkdown(source, { extensions, mdastExtensions });
 }
 
 export function parseInline(source: string): PhrasingContent[] {
   const out: PhrasingContent[] = [];
   const text = prepareMarkdown(source);
-  for (const block of parseMarkdown(text).children) {
+  for (const block of parsePreparedMarkdown(text).children) {
     if (out.length) out.push({ type: "text", value: "\n" });
     if (block.type === "paragraph" || block.type === "heading") out.push(...block.children);
     else out.push({ type: "text", value: sourceOf(block, text) });

@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { killTree } from "./bridge.mjs";
+import { takeLines } from "./gond-mcp.mjs";
 
 export const CODEX_CLI = createRequire(import.meta.url).resolve("@openai/codex/bin/codex.js");
 const MAX_FRAME = 48 * 1024 * 1024;
@@ -23,12 +24,11 @@ export class CodexClient {
     child.once("error", (error) => this.close(error));
     child.once("close", () => this.close(new Error("Codex stopped unexpectedly.")));
     child.stdin.on("error", (error) => this.close(error));
-    let pending = "";
+    const input = { pending: "" };
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => {
-      const frames = (pending + chunk).split("\n");
-      pending = frames.pop();
-      if (pending.length > MAX_FRAME) return this.close(new Error("The response from Codex was too large."));
+      const frames = takeLines(input, chunk, MAX_FRAME);
+      if (!frames) return this.close(new Error("The response from Codex was too large."));
       for (const line of frames) {
         if (this.closed || !line.trim()) continue;
         try {
