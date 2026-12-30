@@ -381,6 +381,7 @@ One line each: where to start, and what must not change.
   the redactor. A blob in `gond_export_files`, kept `EXPORT_KEEP_DAYS`
   (7). An export preparing at start fails with a line; deleting one stops
   it.
+- **Hermes Agent** (`hermes-export-card.tsx`, `POST /api/exports/hermes`, API `hermes-export.ts`): one named agent per download, direct chat opt-in, jobs paused. Keep profile and session imports separate. See `docs/hermes.md`.
 - **A bot's screen in its conversation** (`hq/box-desktop.tsx`:
   `DesktopView`, `DesktopToolbar`, `DesktopFrame`; `hq/desktop-screen.tsx`;
   `screen-panel.tsx`; `computer-panel.tsx`). The store's `desktop` is

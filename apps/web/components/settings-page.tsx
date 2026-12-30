@@ -35,6 +35,7 @@ import { cn } from "@/lib/utils";
 
 const ArtifactsSection = dynamic(() => import("@/components/artifacts/artifacts-section").then((m) => m.ArtifactsSection));
 const ExportCard = dynamic(() => import("@/components/export-card").then((m) => m.ExportCard));
+const HermesExportCard = dynamic(() => import("@/components/hermes-export-card").then((m) => m.HermesExportCard));
 const AppsCard = dynamic(() => import("@/components/apps-card").then((m) => m.AppsCard));
 const ComposioCard = dynamic(() => import("@/components/composio-card").then((m) => m.ComposioCard));
 const ComputerCard = dynamic(() => import("@/components/computer-card").then((m) => m.ComputerCard));
@@ -198,6 +199,7 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
         <>
           <AccountSection user={user} />
           <ExportCard />
+          <HermesExportCard key={me.profile.id} />
         </>
       );
       break;

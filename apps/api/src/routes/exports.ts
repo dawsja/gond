@@ -1,15 +1,47 @@
 import { isExportRange } from "@gond/shared";
 import { Hono } from "hono";
-import { ownsThread, userId } from "../access.ts";
+import { ownBot, ownsThread, userId } from "../access.ts";
 import type { Env } from "../app.ts";
 import { exportChats, exportFileName, exportLabel, exportSince, runExport } from "../chat-export.ts";
 import { createExport, deleteExport, exportFile, getExport, listExports, preparingExport } from "../data/exports.ts";
+import { HermesExportError, hermesExport } from "../hermes-export.ts";
 import { readBody } from "./body.ts";
 
 export function exportsRoutes() {
   const app = new Hono<Env>();
+  const preparingHermes = new Set<string>();
 
   app.get("/exports", (c) => c.json({ exports: listExports(userId(c)) }));
+
+  app.post("/exports/hermes", async (c) => {
+    const { botId, includeChat = false, format = "profile" } = await readBody(c);
+    const bot = typeof botId === "string" ? ownBot(c, botId) : null;
+    if (!bot || !ownsThread(c, bot.threadId)) return c.json({ error: "Couldn't find that bot." }, 404);
+    if (typeof includeChat !== "boolean") return c.json({ error: "Choose whether to include chat history." }, 400);
+    if (format !== "profile" && format !== "sessions") return c.json({ error: "Choose an agent or a chat." }, 400);
+    if (preparingHermes.has(bot.userId)) return c.json({ error: "Wait for the current Hermes export to finish." }, 409);
+    preparingHermes.add(bot.userId);
+    try {
+      const file = await hermesExport(bot, { includeChat, format });
+      return new Response(file.data, {
+        headers: {
+          "Content-Type": format === "sessions" ? "application/json" : "application/gzip",
+          "Content-Disposition": `attachment; filename="${file.filename}"`,
+          "Content-Length": String(file.data.byteLength),
+          "Content-Security-Policy": "sandbox",
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+          "X-Gond-Review": String(file.review),
+          "X-Gond-Chat": String(file.chat),
+        },
+      });
+    } catch (error) {
+      if (error instanceof HermesExportError) return c.json({ error: error.message }, 400);
+      return c.json({ error: "Couldn't prepare the Hermes agent. Try again." }, 500);
+    } finally {
+      preparingHermes.delete(bot.userId);
+    }
+  });
 
   app.post("/exports", async (c) => {
     const body = await readBody(c);

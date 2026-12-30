@@ -24,6 +24,7 @@ node_modules/
 .DS_Store
 .idea
 .vscode
+/.codex-attachments/
 *.swp
 soft
 

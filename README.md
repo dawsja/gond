@@ -61,6 +61,9 @@ affiliated with xAI, Meta or Anthropic.
   scrubbed of stored values.
 - **Memory.** Each bot has its own, plus a team memory shared by all your
   bots. Handoffs that stall get chased.
+- **[Move a bot to Hermes Agent](docs/hermes.md).** In **Settings → Account**,
+  choose **Download for Hermes**. In Hermes Desktop, choose **Import agent**
+  and open the downloaded file. Your bot keeps working in Gond.
 - **Shopping.** Bots show sourced product cards with photos, prices, stores,
   stock and variants. Buy now prepares a checkout whose final total you
   approve; confirmed orders keep their receipt and shipment updates in chat.

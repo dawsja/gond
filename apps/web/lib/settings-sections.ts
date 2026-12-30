@@ -11,7 +11,7 @@ type SettingsGroup = (typeof SETTINGS_GROUPS)[number]["id"];
 
 /** `symbol` is the SF Symbol the Mac app's sidebar shows for it. */
 export const SETTINGS_SECTIONS = [
-  { id: "account", group: "you", label: "Account", blurb: "Change your picture and password, or export your chats.", icon: UserRound, symbol: "person.crop.circle", admin: false },
+  { id: "account", group: "you", label: "Account", blurb: "Manage your picture, password and exports.", icon: UserRound, symbol: "person.crop.circle", admin: false },
   { id: "profiles", group: "you", label: "Profiles", blurb: "Keep work and home apart. Each profile has its own bots, chats, keys and computer.", icon: Layers, symbol: "square.3.layers.3d", admin: false },
   { id: "artifacts", group: "you", label: "Artifacts", blurb: "Find and manage artifacts across this profile’s chats.", icon: Files, symbol: "doc.on.doc", admin: false },
   { id: "notifications", group: "you", label: "Notifications", blurb: "Choose whether this browser or app tells you when a bot finishes or needs you.", icon: Bell, symbol: "bell", admin: false },

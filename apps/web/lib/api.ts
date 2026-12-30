@@ -22,7 +22,7 @@ function statusMessage(status: number): string {
   return "That didn't work. Try again.";
 }
 
-export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+export async function apiResponse(path: string, init: RequestInit = {}): Promise<Response> {
   const res = await fetch(path, {
     ...init,
     headers: {
@@ -33,10 +33,17 @@ export async function api<T = unknown>(path: string, init: RequestInit = {}): Pr
     if (init.signal?.aborted) throw failure;
     throw new ApiError("Can't reach Gond. Check your connection and try again.", 0);
   });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new ApiError(data.error ?? statusMessage(res.status), res.status);
+  }
+  return res;
+}
+
+export async function api<T = unknown>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await apiResponse(path, init);
   if (res.status === 204) return undefined as T;
-  const data = (await res.json().catch(() => ({}))) as { error?: string } & T;
-  if (!res.ok) throw new ApiError(data.error ?? statusMessage(res.status), res.status);
-  return data;
+  return (await res.json().catch(() => ({}))) as T;
 }
 
 export const post = <T = unknown>(path: string, body?: unknown) => api<T>(path, { method: "POST", body: body === undefined ? undefined : JSON.stringify(body) });

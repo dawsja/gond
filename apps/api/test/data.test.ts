@@ -5228,6 +5228,114 @@ describe("rooms and a bot's files", () => {
   });
 });
 
+describe("Hermes Agent exports", () => {
+  test("one native agent contains only the chosen bot and its profile's portable data", async () => {
+    const { Hono } = await import("hono");
+    const { botInputSchema } = await import("@gond/shared");
+    const { createBot } = await import("../src/data/bots.ts");
+    const { writeMemory } = await import("../src/data/memories.ts");
+    const { setSecret } = await import("../src/data/secrets.ts");
+    const { saveProvider } = await import("../src/data/providers.ts");
+    const { createSkill } = await import("../src/data/skills.ts");
+    const { createRoutine, getRoutine } = await import("../src/data/routines.ts");
+    const { postMessage } = await import("../src/data/threads.ts");
+    const { exportsRoutes } = await import("../src/routes/exports.ts");
+    const owner = "u-hermes";
+    const secret = "private-value-abc";
+    const key = "provider-value-123";
+    setSecret(owner, "WORK", secret);
+    saveProvider(owner, "openai", { baseUrl: "https://api.openai.com/v1", apiKey: key });
+    const bot = createBot(botInputSchema.parse({ name: "../Ada", title: "Travel", description: `Plan trips. ${key}` }), owner);
+    const other = createBot(botInputSchema.parse({ name: "Other" }), owner);
+    writeMemory({ bot: bot.id }, "", `Prefers trains. ${secret}`);
+    writeMemory({ bot: bot.id }, "../trips", "Night train");
+    writeMemory({ team: owner }, "", "Vegetarian");
+    writeMemory({ team: "other" }, "", "foreign memory");
+    writeMemory({ bot: other.id }, "", "other bot");
+    createSkill("other", { name: "Other", description: "private", instructions: "foreign skill" });
+    const skill = createSkill(owner, { name: "Archive", description: "Check luggage", instructions: `Check bags. ${key} !\`date\`` }, "imported", {
+      meta: "deps: [never-install]",
+      files: [
+        { path: "references/bags.md", executable: false, data: Buffer.from(`Carry on. ${secret}`) },
+        { path: "scripts/run.sh", executable: true, data: Buffer.from("executable") },
+        { path: "SKILL.MD", executable: false, data: Buffer.from("overwrite") },
+      ],
+    });
+    const base = { name: "Morning", cron: "30 8 * * 1-5", timezone: "Europe/Paris", enabled: true, prompt: `Pack bags. ${secret}`, skillId: skill.id };
+    const routine = createRoutine(bot.id, base);
+    createRoutine(bot.id, { ...base, name: "New flight", trigger: { name: "Flight changed", slug: "change", toolkit: "mail", config: { token: "foreign token" } } });
+    postMessage({ threadId: bot.threadId, author: "you", body: "book a train", answered: true });
+    const app = asPerson(new Hono(), owner).route("/api", exportsRoutes());
+    const res = await app.request("/api/exports/hermes", { method: "POST", body: JSON.stringify({ botId: bot.id }) });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Content-Disposition")).toMatch(/^attachment; filename="gond-ada-[a-f0-9]{8}\.tar\.gz"$/);
+    expect(res.headers.get("Content-Type")).toBe("application/gzip");
+    expect(res.headers.get("Cache-Control")).toContain("no-store");
+    expect(res.headers.get("X-Gond-Review")).toBe("true");
+    const bytes = await res.bytes();
+    expect([...bytes.slice(0, 2)]).toEqual([31, 139]);
+    const files = await new Bun.Archive(bytes).files();
+    const read = (file: string) => files.get(`gond-ada/${file}`)!.text();
+    for (const [path, file] of files) {
+      expect(path).toMatch(/^gond-ada\//);
+      expect(path).not.toMatch(/\.\.|\\|\.env|auth\.json|chat\.json|scripts/);
+      expect(path + (await file.text())).not.toMatch(/private-value|provider-value|foreign|other bot|never-install|executable|overwrite|book a train|!`/);
+    }
+    expect(await read("SOUL.md")).toContain("Plan trips. ***");
+    expect(await read("memories/MEMORY.md")).toContain("Prefers trains. ***");
+    expect(await read("memories/USER.md")).toContain("Vegetarian");
+    expect(await read("skills/gond-archive/references/note-1.md")).toBe("Night train");
+    expect(await read("skills/gond-archive/references/review.md")).toContain("Flight changed");
+    expect(await read("skills/gond-archive-2/SKILL.md")).toContain("name: gond-archive-2");
+    expect(await read("skills/gond-archive-2/references/bags.md")).toBe("Carry on. ***");
+    const { jobs } = JSON.parse(await read("cron/jobs.json"));
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ state: "paused", enabled: false, next_run_at: null, timezone: base.timezone, schedule: { kind: "cron", expr: base.cron }, skills: ["gond-archive-2"] });
+    expect(getRoutine(routine.id)?.enabled).toBe(true);
+  });
+
+  test("direct chat is opt-in, paged and importable as Hermes sessions, with the same profile checks", async () => {
+    const { Hono } = await import("hono");
+    const { botInputSchema } = await import("@gond/shared");
+    const { createBot } = await import("../src/data/bots.ts");
+    const { insertMessage } = await import("../src/data/threads.ts");
+    const { transaction } = await import("../src/db/init.ts");
+    const { exportsRoutes } = await import("../src/routes/exports.ts");
+    const bot = createBot(botInputSchema.parse({ name: "Default" }), "p-hermes");
+    const chat = { threadId: bot.threadId, answered: true };
+    transaction((db) => {
+      insertMessage(db, { ...chat, author: "system", kind: "prompt", body: "hidden" });
+      insertMessage(db, { ...chat, author: bot.id, kind: "approval", body: "approval" });
+      insertMessage(db, { ...chat, author: "you", body: "Hi sk-0123456789abcdef" });
+      for (let i = 0; i < 500; i++) insertMessage(db, { ...chat, author: bot.id, body: `Reply ${i}` });
+    });
+    const app = new Hono<TestEnv>();
+    app.use("*", async (c, next) => {
+      c.set("session", { user: { id: "u-hermes" } });
+      if (c.req.header("profile")) c.set("profile", "p-hermes");
+      await next();
+    });
+    app.route("/api", exportsRoutes());
+    const request = (options: object, current = true) => app.request("/api/exports/hermes", { method: "POST", headers: current ? { profile: "selected" } : {}, body: JSON.stringify({ botId: bot.id, ...options }) });
+    expect((await request({}, false)).status).toBe(404);
+    expect((await request({ format: "sessions" }, false)).status).toBe(404);
+    expect((await request({ includeChat: "false" })).status).toBe(400);
+    expect((await request({ botId: "../other" })).status).toBe(404);
+    const profile = await request({ includeChat: true });
+    expect(profile.headers.get("X-Gond-Chat")).toBe("true");
+    const files = await new Bun.Archive(await profile.bytes()).files();
+    const archived = await files.get("gond-default/skills/gond-archive/references/chat.json")!.text();
+    const json = await request({ format: "sessions" });
+    expect(json.headers.get("Content-Type")).toContain("application/json");
+    expect(await json.text()).toBe(archived);
+    const [session] = JSON.parse(archived);
+    expect(session.messages).toHaveLength(501);
+    expect(session.messages[0]).toMatchObject({ role: "user", content: "Hi ***" });
+    expect(session.messages[500]).toMatchObject({ role: "assistant", content: "Reply 499" });
+    expect(session.started_at).toBeLessThanOrEqual(session.ended_at);
+  });
+});
+
 describe("chat exports", () => {
   const waitFor = async (check: () => boolean) => {
     for (let i = 0; i < 200 && !check(); i += 1) await new Promise((resolve) => setTimeout(resolve, 10));
