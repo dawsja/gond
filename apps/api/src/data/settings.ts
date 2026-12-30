@@ -1,5 +1,5 @@
 import { DEFAULT_ENGINES, ENGINE_ACCESS, ENGINES, MODEL_ID_PATTERN, PROVIDER_KINDS, isRetentionDays, type Connection, type Engine, type EngineSettings, type Onboarding, type RetentionDays, type ServerRetention, type Settings } from "@gond/shared";
-import { ensureDatabase } from "../db/init.ts";
+import { ensureDatabase, transaction } from "../db/init.ts";
 import { serverSettingsChanged, settingsChanged } from "../events.ts";
 import { now } from "../ids.ts";
 
@@ -54,24 +54,35 @@ export function updateSettings(patch: Partial<Settings>): Settings {
 }
 
 /** While on, the epoch the relay knows this count by and when it began; a new one each time it's turned on. */
-export type UsageSharingState = { epoch: string; since: string } | null;
+export type UsageSharingState = { epoch: string; since: string; afterId: number } | null;
 
 export function usageSharing(): UsageSharingState {
   const row = ensureDatabase().query("SELECT usage_sharing FROM gond_settings WHERE id = 1").get() as { usage_sharing: string | null } | null;
   try {
-    const stored = JSON.parse(row?.usage_sharing ?? "null") as { epoch?: unknown; since?: unknown } | null;
-    return stored && typeof stored.epoch === "string" && typeof stored.since === "string" ? { epoch: stored.epoch, since: stored.since } : null;
+    const stored = JSON.parse(row?.usage_sharing ?? "null") as { epoch?: unknown; since?: unknown; afterId?: unknown } | null;
+    if (!stored || typeof stored.epoch !== "string" || typeof stored.since !== "string") return null;
+    const { epoch, since, afterId = 0 } = stored;
+    return typeof afterId === "number" && Number.isSafeInteger(afterId) && afterId >= 0 ? { epoch, since, afterId } : null;
   } catch {
     return null;
   }
 }
 
 export function setUsageSharing(on: boolean): UsageSharingState {
-  if (on === (usageSharing() !== null)) return usageSharing();
-  const next = on ? { epoch: `ep_${crypto.randomUUID().replaceAll("-", "")}`, since: now() } : null;
-  ensureDatabase().query("UPDATE gond_settings SET usage_sharing = ?, updated_at = ? WHERE id = 1").run(next ? JSON.stringify(next) : null, now());
-  serverSettingsChanged();
-  return next;
+  const { state, changed } = transaction((db) => {
+    const current = usageSharing();
+    if (on === (current !== null)) return { state: current, changed: false };
+    const at = now();
+    let state: UsageSharingState = null;
+    if (on) {
+      const { afterId } = db.query("SELECT COALESCE(MAX(id), 0) AS afterId FROM gond_usage").get() as { afterId: number };
+      state = { epoch: `ep_${crypto.randomUUID().replaceAll("-", "")}`, since: at, afterId };
+    }
+    db.query("UPDATE gond_settings SET usage_sharing = ?, updated_at = ? WHERE id = 1").run(state ? JSON.stringify(state) : null, at);
+    return { state, changed: true };
+  });
+  if (changed) serverSettingsChanged();
+  return state;
 }
 
 function asRetention(value: unknown): RetentionDays {

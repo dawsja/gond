@@ -35,8 +35,8 @@ export function sourceTotals(userId: string, source: UsageSource, since: Date): 
 }
 
 /** Every token this server's bots used since then, everyone's: the one number usage sharing sends. */
-export function serverTokens(since: string): number {
-  return (ensureDatabase().query(`SELECT ${TOKENS_SQL} AS tokens FROM gond_usage WHERE created_at >= ?`).get(since) as { tokens: number }).tokens;
+export function serverTokens({ since, afterId }: { since: string; afterId: number }): number {
+  return (ensureDatabase().query(`SELECT ${TOKENS_SQL} AS tokens FROM gond_usage WHERE (created_at, id) > (?, ?)`).get(since, afterId) as { tokens: number }).tokens;
 }
 
 export function botTotals(userId: string, since: Date): { botId: string | null; tokens: number; cost: number | null }[] {

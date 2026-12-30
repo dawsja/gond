@@ -1,5 +1,5 @@
 import type { ProviderKind } from "@gond/shared";
-import { afterAll, beforeAll, describe, expect, jest, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, jest, setSystemTime, test } from "bun:test";
 import type { Hono, MiddlewareHandler } from "hono";
 import { unzipSync, zipSync } from "fflate";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -5666,17 +5666,19 @@ describe("usage", () => {
     });
     const url = `http://127.0.0.1:${server.port}`;
     try {
+      setSystemTime(new Date());
       recordUsage({ userId: "u-share-user", botId: null, threadId: null, source: "claude", model: "m", tokens: { input: 900, output: 0, cacheRead: 0, cacheWrite: 0 }, cost: null });
       expect(sharingState()).toEqual({ on: false, since: null, tokens: 0 });
       expect(await reportUsage(url)).toBe(false);
       expect((await put("u-share-user", { on: true })).status).toBe(403);
       expect((await put("u-share-admin", { on: "yes" })).status).toBe(400);
 
-      const on = (await (await put("u-share-admin", { on: true })).json()) as { on: boolean; since: string };
-      expect(on.on).toBe(true);
+      const on = await (await put("u-share-admin", { on: true })).json();
+      expect(on).toEqual({ on: true, since: new Date().toISOString(), tokens: 0 });
       recordUsage({ userId: "u-share-user", botId: null, threadId: null, source: "claude", model: "m", tokens: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0 }, cost: null });
       recordUsage({ userId: "u-share-admin", botId: null, threadId: null, source: "openai", model: "m", tokens: { input: 50, output: 0, cacheRead: 0, cacheWrite: 0 }, cost: null });
       expect(sharingState().tokens).toBe(175);
+      expect(await (await put("u-share-admin", { on: true })).json()).toMatchObject({ tokens: 175 });
       expect(await reportUsage(url)).toBe(true);
       expect(reports).toHaveLength(1);
       expect(reports[0]).toMatchObject({ v: 1, tokens: 175 });
@@ -5684,7 +5686,10 @@ describe("usage", () => {
       expect((await (await put("u-share-admin", { on: false })).json()) as unknown).toEqual({ on: false, since: null, tokens: 0 });
       expect(await reportUsage(url)).toBe(false);
       expect((await routes("u-share-user").request("/api/usage/sharing")).status).toBe(403);
+      expect(await (await put("u-share-admin", { on: true })).json()).toMatchObject({ tokens: 0 });
     } finally {
+      setSystemTime();
+      await put("u-share-admin", { on: false });
       server.stop(true);
     }
   });

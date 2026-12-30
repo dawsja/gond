@@ -10,7 +10,7 @@ const FIRST_MS = 60 * 1000;
 
 export function sharingState(): UsageSharing {
   const state = usageSharing();
-  return { on: state !== null, since: state?.since ?? null, tokens: state ? serverTokens(state.since) : 0 };
+  return { on: state !== null, since: state?.since ?? null, tokens: state ? serverTokens(state) : 0 };
 }
 
 /**
@@ -20,7 +20,7 @@ export function sharingState(): UsageSharing {
 export async function reportUsage(relayUrl = PUSH_RELAY_URL): Promise<boolean> {
   const state = usageSharing();
   if (!state) return false;
-  const report = await signUsage({ epoch: state.epoch, tokens: serverTokens(state.since) });
+  const report = await signUsage({ epoch: state.epoch, tokens: serverTokens(state) });
   const res = await fetch(`${relayUrl}/v1/usage`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(report), signal: AbortSignal.timeout(15_000) }).catch(() => null);
   await res?.body?.cancel().catch(() => undefined);
   return Boolean(res?.ok);
