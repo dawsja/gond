@@ -1225,7 +1225,7 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
                   onReply={onReply}
                   onJump={onJump}
                 />
-                <LiveTail threadId={threadId} isRoom={isRoom} catchUp={catchUp} onLanded={onLanded} />
+                <LiveTail threadId={threadId} isRoom={isRoom} add={add} catchUp={catchUp} onLanded={onLanded} />
               </MessageScrollerContent>
             </MessageScrollerViewport>
             <MessageScrollerEdges top="calc(var(--header-top) + 1.5rem)" bottom="calc(var(--composer-h) + 1.5rem)" />

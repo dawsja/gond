@@ -7,7 +7,8 @@ import { createBot, updateBot } from "../src/data/bots.ts";
 import { createMcpServer } from "../src/data/mcp.ts";
 import { nativeMcpTools } from "../src/mcp-client.ts";
 import { readMemory, writeMemory } from "../src/data/memories.ts";
-import { getThread, listMessages, postMessage } from "../src/data/threads.ts";
+import { getThread, listMessages, postMessage, recentMessages } from "../src/data/threads.ts";
+import { subscribe } from "../src/events.ts";
 import { getSummary, setSummary, unsummarized } from "../src/data/summaries.ts";
 import { updateAi } from "../src/data/ai.ts";
 import { agentSession } from "../src/data/sessions.ts";
@@ -148,7 +149,78 @@ test("providers receive only one search definition and the internal permission c
   }
 });
 
+function streamTurn(events: unknown[]) {
+  const fake = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch(request) {
+      if (!new URL(request.url).pathname.endsWith("/turn")) return Response.json({ ok: true });
+      return new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } });
+    },
+  });
+  process.env.GOND_BOX_URL = fake.url.origin;
+  process.env.GOND_BOX_TOKEN = "test";
+  return fake;
+}
+
+test("a turn that ends on a tool can reuse its progress as the answer without a duplicate", async () => {
+  createBot(botInputSchema.parse({ name: "Lead", notify: false }), owner);
+  const { bot, thread, ask } = chat();
+  updateAi(owner, { engine: "claude", enabled: ["claude"] });
+  const fake = streamTurn([
+    { type: "text_delta", text: "The report is attached." },
+    { type: "text_end" },
+    { type: "result", ok: true, text: "The report is attached." },
+  ]);
+  try {
+    const message = ask("Send the report.");
+    await botTurn(bot, thread, message);
+    expect(listMessages(thread.id).filter((m) => m.author === bot.id).map((m) => [m.kind, m.body, m.answering]))
+      .toEqual([["message", "The report is attached.", message.id]]);
+  } finally {
+    fake.stop(true);
+  }
+});
+
 for (const engine of ["claude", "codex"] as const) {
+  test(`${engine} keeps the acknowledgment in history before clearing the live bubble, without answering early`, async () => {
+    createBot(botInputSchema.parse({ name: "Lead", notify: false }), owner);
+    const { bot, thread, ask } = chat();
+    updateAi(owner, { engine, enabled: [engine] });
+    const fake = streamTurn([
+      { type: "text_delta", text: "I'll check " },
+      { type: "text_delta", text: engine === "codex" ? "sk-123" : "sk-1234567890abcdef now." },
+      engine === "codex" ? { type: "text_end", text: "I'll check sk-1234567890abcdef now." } : { type: "text_end" },
+      { type: "text_end" },
+      { type: "step", step: { id: "search", tool: "WebSearch", status: "running" } },
+      { type: "text_delta", text: "NOTHING_NEW" },
+      { type: "text_end" },
+      { type: "text_delta", text: "They open at" },
+      { type: "result", ok: true, text: "They open at 9." },
+    ]);
+    const history = () => listMessages(thread.id).filter((m) => m.author === bot.id).map((m) => [m.kind, m.body]);
+    const posted: string[] = [];
+    let firstClear: string[][] | undefined;
+    const unsubscribe = subscribe((event) => {
+      if (event.topic !== "writing" || event.threadId !== thread.id || event.text !== null) return;
+      firstClear ??= history();
+      if (event.posted) posted.push(event.posted.body);
+    });
+    try {
+      const message = ask("When do they open?");
+      expect(await botTurn(bot, thread, message)).toBe("They open at 9.");
+      const progress = ["activity", "I'll check *** now."];
+      expect(firstClear).toEqual([progress]);
+      expect(posted).toEqual(["I'll check *** now.", "They open at 9."]);
+      closeDb();
+      resetDbReady();
+      expect(history()).toEqual([progress, ["message", "They open at 9."]]);
+      expect(recentMessages(thread.id, 10).map((m) => m.body)).toEqual([message.body, "They open at 9."]);
+    } finally {
+      unsubscribe();
+      fake.stop(true);
+    }
+  });
+
   test(`${engine} replaces saved instructions on the next message and keeps the conversation`, async () => {
     const { bot, thread, ask } = chat();
     const agent = `${bot.id}--${thread.id}`;

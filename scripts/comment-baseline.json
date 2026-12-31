@@ -1427,10 +1427,6 @@
     ],
     "apps/api/src/driver.ts": [
       {
-        "hash": "31af750bdcd47ff7",
-        "preview": "The reply's words so far as the model writes them, or null when a tool call e..."
-      },
-      {
         "hash": "8c44111fcc336b49",
         "preview": "Claude Code's own cost is an estimate at Anthropic's list prices, not what an..."
       },
@@ -1789,10 +1785,6 @@
       {
         "hash": "16d01165d81de7cd",
         "preview": "A server that doesn't stream answers the whole thing at once, as it did befor..."
-      },
-      {
-        "hash": "31af750bdcd47ff7",
-        "preview": "The reply's words so far as the model writes them, or null when a tool call e..."
       },
       {
         "hash": "685cd827b645906d",

@@ -1,6 +1,6 @@
 import type { ImageAspect } from "./ai.ts";
 import type { ChatExport } from "./exports.ts";
-import type { Reaction } from "./messages.ts";
+import type { Message, Reaction } from "./messages.ts";
 import type { DesktopState } from "./screen.ts";
 import type { Teaching } from "./teach.ts";
 import type { WorkStep } from "./work.ts";
@@ -15,7 +15,7 @@ export type LiveEvent =
    * The reply a bot is writing for the person, as far as it has got (already redacted), or null when
    * it stopped: posted, or it was narration before a tool call.
    */
-  | { topic: "writing"; threadId: string; botId: string; text: string | null }
+  | { topic: "writing"; threadId: string; botId: string; text: string | null; posted?: Message }
   | { topic: "work"; threadId: string; botId: string; step: WorkStep }
   /** Approvals changed: the owning profile's, or with no `userId` everyone's. */
   | { topic: "approvals"; userId?: string }

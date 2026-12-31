@@ -30,7 +30,7 @@ import { summarizeThread } from "./summaries.ts";
 import { lookTurnEnded, stopTeachingsIn, teachingIn } from "./teach.ts";
 import { activity, emit, threadChanged } from "./events.ts";
 import { canRoute, routeLine } from "./router.ts";
-import { createWriting } from "./writing.ts";
+import { createWriting, type TextSink } from "./writing.ts";
 import { boxMcpServers, mcpServersFor } from "./mcp.ts";
 import { nativeMcpTools } from "./mcp-client.ts";
 import { nativeTurn, readsPdf, SteerQueue } from "./native.ts";
@@ -74,9 +74,11 @@ const TURN_TIMEOUT_MS = 45 * 60 * 1000;
 type Active = {
   botId: string;
   description?: string;
+  activity?: string;
   threadId: string;
   userId: string;
   messageId: string;
+  steeredBy?: string;
   route: AnswerRoute;
   controller: AbortController;
   startedAt: number;
@@ -323,10 +325,11 @@ function steerableTurns(thread: Thread, message: Pick<Message, "author" | "body"
  * line replying to a message (a tap on its choices, or a quote) answers that message, not the card:
  * the card stays for its own answer, and the turn reads the line after it.
  */
-export async function steer(turns: Active[], body: string, { keepCards = false } = {}): Promise<boolean[]> {
+export async function steer(turns: Active[], body: string, { keepCards = false, messageId }: { keepCards?: boolean; messageId?: string } = {}): Promise<boolean[]> {
   return Promise.all(
     turns.map(async (turn) => {
       const taken = await turn.steer(turn.route === "person" ? steerText(body) : asideText(body, teammateOf(turn))).catch(() => false);
+      if (taken && messageId) turn.steeredBy = messageId;
       if (taken && !keepCards) setAside(turn.botId, turn.threadId);
       return taken;
     }),
@@ -350,7 +353,7 @@ export async function postFromPerson(thread: Thread, input: PersonLine): Promise
   if (routing) return postForRouter(thread, message, input.after);
   // Taken by every bot it is for, the line needs no turn of its own; else the idle ones answer it as usual, while those mid-answer already have it.
   if (turns.length) {
-    const taken = await steer(turns, `${replyLine(message.replyTo, (author) => (author === "you" ? "you" : (getBot(author)?.name ?? author)))}${input.body}`, { keepCards: Boolean(message.replyTo) });
+    const taken = await steer(turns, `${replyLine(message.replyTo, (author) => (author === "you" ? "you" : (getBot(author)?.name ?? author)))}${input.body}`, { keepCards: Boolean(message.replyTo), messageId: message.id });
     if (all && !taken.some(Boolean)) unsteer(message.id);
   }
   return getMessage(message.id) ?? message;
@@ -384,7 +387,7 @@ async function routeAndDeliver(thread: Thread, message: Message, after: boolean)
   if (!stillRouting(message.id)) return;
   if (routed) setSentTo(message.id, targets.map((b) => b.id));
   const { turns, all } = !after && !message.attachments.length ? steerableTurns(thread, message, targets) : { turns: [], all: false };
-  const taken = turns.length ? await steer(turns, `${replyLine(message.replyTo, (author) => (author === "you" ? "you" : (getBot(author)?.name ?? author)))}${message.body}`, { keepCards: Boolean(message.replyTo) }) : [];
+  const taken = turns.length ? await steer(turns, `${replyLine(message.replyTo, (author) => (author === "you" ? "you" : (getBot(author)?.name ?? author)))}${message.body}`, { keepCards: Boolean(message.replyTo), messageId: message.id }) : [];
   if (all && taken.some(Boolean)) markSteered(message.id);
   else releaseClaim(message.id);
   threadChanged(thread.id);
@@ -574,7 +577,11 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   if (active.route === "person") endTurnOnExpiry(toolSignal, () => controller.abort("expired" satisfies StopCause));
   const steers = new SteerQueue();
   clearWork(thread.id, bot.id);
-  activity(thread.id, bot.id, "Thinking…");
+  const showActivity = (line: string) => {
+    active.activity = line;
+    activity(thread.id, bot.id, line);
+  };
+  showActivity("Thinking…");
   const bots = listBots({ includeHidden: true, userId: thread.userId });
   const askBot = async (target: Bot, prompt: string, depth: number): Promise<string> => {
     if (depth > MAX_CHAIN) return "(too many bot-to-bot hops)";
@@ -650,13 +657,22 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
 
   const ownerHome = boxHome(thread.userId);
   const labels: ToolLabelContext = { home: ownerHome ? `${ownerHome}/${botHome(bot.id)}` : null, servers: mcpServersFor(bot).map((server) => ({ name: server.name })) };
+  const onLog = (line: string) => showActivity(hide(withoutPaths(line, labels.home)));
 
   const clock = createTurnClock(Date.now, Date.parse(message.createdAt));
   clock.routed(routeTimeOf(message.id));
-  const writing = active.route === "person" ? createWriting((text) => emit({ topic: "writing", threadId: thread.id, botId: bot.id, text }), scrub) : null;
-  const onText = (text: string | null) => {
+  const writing = active.route === "person" ? createWriting((text, posted) => emit({ topic: "writing", threadId: thread.id, botId: bot.id, text, posted }), scrub) : null;
+  const updates: Message[] = [];
+  const onText: TextSink = (text, progress) => {
     if (text) clock.firstText();
-    writing?.text(text);
+    if (!writing) return;
+    if (text !== null) return writing.text(text);
+    const request = active.steeredBy ?? answering;
+    const body = progress && request && !toolSignal.aborted ? writing.progress(progress) : "";
+    if (!body) return writing.close();
+    const posted = postMessage({ threadId: thread.id, author: bot.id, kind: "activity", body, answered: true, answering: request });
+    updates.push(posted);
+    writing.close(posted);
   };
   // What this turn finished, in words, for the turn that answers again if this one is cut off.
   const done: string[] = [];
@@ -772,7 +788,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
           attachments: delivered.inline,
           tools,
           signal: controller.signal,
-          onLog: (line) => activity(thread.id, bot.id, hide(withoutPaths(line, labels.home))),
+          onLog,
           onStep: step,
           steers,
           onText,
@@ -797,7 +813,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       timeoutMs: TURN_TIMEOUT_MS,
       signal: toolSignal,
       onDisconnect: () => connection.abort(),
-      onLog: (line) => activity(thread.id, bot.id, hide(withoutPaths(line, labels.home))),
+      onLog,
       onStep: step,
       onText,
       onUsage,
@@ -820,7 +836,11 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       // Nothing for the person (in a room, often a line meant for another bot): nothing is posted.
     } else if (said) {
       reply = scrub(said);
-      deliverReply(bot, thread, message, reply, weather);
+      const posted = deliverReply(bot, thread, message, reply, weather);
+      writing?.close(posted);
+      if (updates.length && updates.map((update) => update.body).join("\n\n") === reply) {
+        for (const update of updates) dropMessage(update.id);
+      }
 
       if (bot.notify && (message.author === "you" || message.author === "routine")) {
         void sendPush({ title: bot.name, body: plainMarkdown(reply).slice(0, 140), url: `/app/t/${thread.id}`, tag: thread.id, threadId: thread.id, botId: bot.id }, thread.userId);
@@ -941,7 +961,7 @@ export function deliverReply(bot: Bot, thread: Thread, message: Message, reply: 
     postMessage({ threadId: sender.id, author: bot.id, body: reply, depth: message.depth + 1, fromThreadId: thread.id, answered: true, note: "info" });
     return;
   }
-  postReply(bot, thread, message, reply, weather);
+  return postReply(bot, thread, message, reply, weather);
 }
 
 /**
@@ -966,13 +986,12 @@ function roomLineText(name: string, line: string, same = true): string {
 
 function postReply(bot: Bot, thread: Thread, message: Message, reply: string, weather?: Message["weather"]) {
   if (thread.kind !== "room") {
-    postMessage({ threadId: thread.id, author: bot.id, body: reply, weather, depth: message.depth + 1, answered: true, answering: message.id });
-    return;
+    return postMessage({ threadId: thread.id, author: bot.id, body: reply, weather, depth: message.depth + 1, answered: true, answering: message.id });
   }
   const bots = listBots({ includeHidden: true, userId: thread.userId });
   const woken = wokenBy({ author: bot.id, body: reply }, thread, message, bots);
   const room = woken.length > 0 && botLinesSincePerson(thread.id) < MAX_ROOM_LINES;
-  postMessage({ threadId: thread.id, author: bot.id, body: reply, weather, depth: woken.length ? message.depth : message.depth + 1, answered: !room, wake: room, answering: message.id });
+  const posted = postMessage({ threadId: thread.id, author: bot.id, body: reply, weather, depth: woken.length ? message.depth : message.depth + 1, answered: !room, wake: room, answering: message.id });
   if (woken.length && !room) postMessage({ threadId: thread.id, author: "system", kind: "event", body: `The bots have said ${MAX_ROOM_LINES} things since you last wrote here, so the room waits for you. Write to carry on.`, answered: true });
   // Every other bot still answering the person here sees this line arrive, as in a group chat, whichever
   // of their messages it answers: so none asks for what was just said, and one it names covers it in the
@@ -980,6 +999,7 @@ function postReply(bot: Bot, thread: Thread, message: Message, reply: string, we
   for (const turn of turnsIn(thread.id)) {
     if (turn.botId !== bot.id && turn.route === "person") void turn.steer(roomLineText(bot.name, reply, turn.messageId === message.id)).catch(() => false);
   }
+  return posted;
 }
 
 export async function reportBack(bot: Bot, message: Message, reply: string, stopped: boolean, broke: string | null = null) {

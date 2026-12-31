@@ -5,6 +5,7 @@ import type { Env } from "../app.ts";
 import { personOf } from "../data/profiles.ts";
 import { threadOwner } from "../data/threads.ts";
 import { subscribe } from "../events.ts";
+import { activeTurns } from "../responder.ts";
 
 const KEEPALIVE_MS = 25_000;
 const RETRY_MS = 3_000;
@@ -55,6 +56,9 @@ export function eventsRoutes() {
           }
         };
         send(opening);
+        for (const { userId, threadId, botId, activity } of activeTurns().values()) {
+          if (userId === me && activity) send(frame({ topic: "activity", threadId, botId, line: activity }));
+        }
         let nudging: ReturnType<typeof setTimeout> | null = null;
         const nudge = () => {
           nudging ??= setTimeout(() => {

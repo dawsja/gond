@@ -5850,7 +5850,7 @@ describe("profiles", () => {
     return profile;
   }
 
-  test("a card or a setting reaches only its profile's pages, and a server setting reaches everyone", async () => {
+  test("activity on reconnect, cards and settings reach only their profile's pages, and a server setting reaches everyone", async () => {
     await seedUsers(["u-pf-events", "user"], ["u-pf-stranger", "user"]);
     const { createBot } = await import("../src/data/bots.ts");
     const { createApproval } = await import("../src/data/approvals.ts");
@@ -5876,15 +5876,17 @@ describe("profiles", () => {
       return { text: () => text, close: () => (controller.abort(), pump) };
     };
     const sharing = usageSharing() !== null;
+    const { activeTurns } = await import("../src/responder.ts");
+    const bot = createBot(botInputSchema.parse({ name: "Scoped" }), work.id);
+    activeTurns().set("scoped", { botId: bot.id, threadId: bot.threadId, userId: work.id, messageId: "ask", route: "person", activity: "Checking the hours", controller: new AbortController(), startedAt: Date.now(), steer: async () => false });
     const owner = await reader("u-pf-events", work.id);
     const samePerson = await reader("u-pf-events", "u-pf-events");
     const stranger = await reader("u-pf-stranger", "u-pf-stranger");
     try {
-      const bot = createBot(botInputSchema.parse({ name: "Scoped" }), work.id);
       createApproval({ botId: bot.id, threadId: bot.threadId, tool: "Bash", summary: "Run: ls", input: { command: "ls" } });
       setSecret(work.id, "SCOPED_TOKEN", "value");
       await Bun.sleep(30);
-      for (const topic of ['"topic":"approvals"', '"topic":"settings"']) {
+      for (const topic of ['"topic":"approvals"', '"topic":"settings"', '"line":"Checking the hours"']) {
         expect(owner.text()).toContain(topic);
         expect(samePerson.text()).not.toContain(topic);
         expect(stranger.text()).not.toContain(topic);
@@ -5894,6 +5896,7 @@ describe("profiles", () => {
       expect(stranger.text()).toContain('"topic":"settings"');
       expect(samePerson.text()).toContain('"topic":"settings"');
     } finally {
+      activeTurns().delete("scoped");
       setUsageSharing(sharing);
       await owner.close();
       await samePerson.close();

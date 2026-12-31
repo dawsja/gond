@@ -449,7 +449,12 @@ describe("calling an API directly", () => {
     const { anthropicAssembler, openAiAssembler, responsesText, readAnthropic, readOpenAi } = await import("../src/native.ts");
     const { sseStream } = await import("../src/sse.ts");
     const said: (string | null)[] = [];
-    const anthropic = anthropicAssembler((text) => said.push(text));
+    const updates: string[] = [];
+    const onText = (text: string | null, progress?: string) => {
+      said.push(text);
+      if (progress) updates.push(progress);
+    };
+    const anthropic = anthropicAssembler(onText);
     for (const event of [
       { type: "message_start", message: { id: "m", role: "assistant", content: [], stop_reason: null } },
       { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
@@ -471,7 +476,7 @@ describe("calling an API directly", () => {
     expect(failing.result().failure).toBeTruthy();
 
     said.length = 0;
-    const openai = openAiAssembler((text) => said.push(text));
+    const openai = openAiAssembler(onText);
     for (const chunk of [
       { choices: [{ delta: { role: "assistant", content: "Look" } }] },
       { choices: [{ delta: { content: "ing now.", reasoning_content: "hm" } }] },
@@ -486,9 +491,10 @@ describe("calling an API directly", () => {
     expect(said).toEqual(["Look", "Looking now.", null]);
 
     said.length = 0;
-    const words = responsesText((text) => said.push(text));
+    const words = responsesText(onText);
     for (const event of [{ type: "response.output_text.delta", delta: "Hi" }, { type: "response.output_text.delta", delta: " there" }, { type: "response.output_item.added", item: { type: "function_call" } }]) words(event);
     expect(said).toEqual(["Hi", "Hi there", null]);
+    expect(updates).toEqual(["Looking now.", "Looking now.", "Hi there"]);
 
     const torn = new Response(
       new ReadableStream({

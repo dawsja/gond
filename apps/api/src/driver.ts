@@ -3,6 +3,7 @@ import { answerAgentTool, runAgentTurn, type AgentTool, type BoxAccess, type Box
 import type { ModelUsage } from "./data/usage.ts";
 import { ALWAYS_LOAD_TOOLS } from "./coordination.ts";
 import { clipOutput, labelStep, type StepUpdate } from "./work.ts";
+import type { TextSink } from "./writing.ts";
 
 export type ToolPart = { type: "text"; text: string } | { type: "image"; data: string; mimeType: "image/png" | "image/jpeg" };
 export type ToolResult = string | ToolPart[];
@@ -93,8 +94,7 @@ type CliTurn = {
   onLog?: (line: string) => void;
 
   onStep?: (step: StepUpdate) => void;
-  // The reply's words so far as the model writes them, or null when a tool call ends them.
-  onText?: (text: string | null) => void;
+  onText?: TextSink;
   onUsage?: (usage: ModelUsage) => void;
   onPicture?: (event: PictureEvent) => Promise<void>;
   onLimits?: (limits: Record<string, { used: number; resetsAt: string }>) => void;
@@ -244,7 +244,7 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
           // A handoff sends a paragraph break, which on its own is nothing to show.
           if (segment.trim()) turn.onText?.(segment.trimStart());
         } else if (event.type === "text_end") {
-          if (segment) turn.onText?.(null);
+          if (segment || event.text) turn.onText?.(null, event.text ?? segment);
           segment = "";
         } else if (event.type === "line") {
           if (!turn.onLog && !turn.onStep) return;

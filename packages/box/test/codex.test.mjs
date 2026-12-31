@@ -131,6 +131,23 @@ test("a native permission arriving after the Codex turn ended never grants the o
   assert.equal((await result).ok, true);
 });
 
+test("Codex finishes each acknowledgment separately even when no tool separates it from the answer", async (t) => {
+  const { events, notify, complete, result } = fixture(t);
+  notify("item/agentMessage/delta", { delta: "I'll check" });
+  notify("item/completed", { item: { type: "agentMessage", phase: "commentary", text: "I'll check now." } });
+  notify("item/completed", { item: { type: "agentMessage", phase: "commentary", text: "I found the hours." } });
+  notify("item/agentMessage/delta", { delta: "They open at 9." });
+  notify("item/completed", { item: { type: "agentMessage", phase: "final_answer", text: "They open at 9." } });
+  complete();
+  assert.equal((await result).text, "They open at 9.");
+  assert.deepEqual(events.slice(1), [
+    { type: "text_delta", text: "I'll check" },
+    { type: "text_end", text: "I'll check now." },
+    { type: "text_end", text: "I found the hours." },
+    { type: "text_delta", text: "They open at 9." },
+  ]);
+});
+
 test("a Codex turn streams, steers, accounts once, and delivers each finished image once", async (t) => {
   const { session, notify, requests, events, result } = fixture(t);
   assert.equal(requests[0].params.input[1].url, "data:image/png;base64,YQ==");

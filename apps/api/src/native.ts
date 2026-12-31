@@ -2,6 +2,7 @@ import { isOpenAiShaped, isPlanProvider, toolLabel, toolLine, type ProviderKind 
 import type { ModelUsage, StepUsage } from "./data/usage.ts";
 import { clipParts, clipToolResult, isToolParts, resultAsText, type DriverTool, type ToolPart } from "./driver.ts";
 import { sseStream } from "./sse.ts";
+import type { TextSink } from "./writing.ts";
 import { labelStep, type StepUpdate } from "./work.ts";
 import { ANTHROPIC_VERSION, CODER_ONLY_TEXT, authHeaders, coderOnlyRefusal, isAnthropicHost, isMiniMaxHost, isOpenAiHost, upstreamUrl } from "./providers.ts";
 
@@ -49,7 +50,6 @@ type NativeTurn = {
   onStep?: (step: StepUpdate) => void;
 
   steers?: SteerQueue;
-  // The reply's words so far as the model writes them, or null when a tool call ends them.
   onText?: TextSink;
   onUsage?: (usage: ModelUsage) => void;
 };
@@ -213,8 +213,6 @@ export function grokError(status: number, body: unknown): string {
   return providerError(status, body);
 }
 
-type TextSink = (text: string | null) => void;
-
 const HANDOFFS = ["message_bot", "delegate_bot"];
 
 /**
@@ -245,7 +243,7 @@ export function anthropicAssembler(onText?: TextSink) {
         if (type.endsWith("tool_use") && isHandoff(event.content_block.name)) {
           if (text) text += "\n\n";
         } else if (type.endsWith("tool_use") || type === "web_search_tool_result") {
-          if (text) onText?.(null);
+          if (text) onText?.(null, text);
           text = "";
         }
       } else if (event.type === "content_block_delta" && event.delta && blocks[index]) {
@@ -306,7 +304,7 @@ export function openAiAssembler(onText?: TextSink) {
           // The words so far narrated the call, unless it hands work to a teammate; a name still streaming in may yet be one.
           if (!narrated && typeof message.content === "string" && message.content && calls.some((call) => call?.function.name && !couldBeHandoff(call.function.name))) {
             narrated = true;
-            onText?.(null);
+            onText?.(null, message.content);
           }
         } else if (key === "role") message.role = value;
         // Every other field a provider streams (the content, a model's reasoning) is text to join, as it arrives whole when not streamed.
@@ -335,7 +333,7 @@ export function responsesText(onText?: TextSink) {
         if (text) text += "\n\n";
         return;
       }
-      if (text) onText?.(null);
+      if (text) onText?.(null, text);
       text = "";
     }
   };
@@ -577,7 +575,7 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
     let answer: Step;
     try {
       const before = said.filter(Boolean);
-      answer = await send(turn, messages, tools, turn.onText && ((text) => turn.onText!(text === null ? null : [...before, text].join("\n\n"))));
+      answer = await send(turn, messages, tools, turn.onText && ((text, progress) => turn.onText!(text === null ? null : [...before, text].join("\n\n"), progress)));
     } catch (error) {
       if (turn.signal?.aborted) return { ok: false, text: "", stopReason: "aborted", error: null };
       throw error;

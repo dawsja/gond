@@ -219,12 +219,16 @@ commit, things that stay true) hold here too.
 - **Streaming** (`createWriting` in `src/writing.ts`): the whole redacted
   text so far, at most every `WRITING_INTERVAL_MS`, only for a turn whose
   answer goes to the person, never while it could still be `NOTHING_NEW`
-  (`couldBeQuiet`), null when a tool call starts or the turn ends. A
+  (`couldBeQuiet`), null when a segment or the turn ends. When answering
+  a person's message, save completed commentary as `activity` before
+  clearing the live bubble. It stays in chat without counting as an
+  answer on a retry or waking teammates. A
   handoff (`message_bot`, `delegate_bot`; `isHandoff` in the box's
   `agents.mjs` and in `native.ts`, which `test/handoff.test.ts` keeps in
   agreement) ends nothing: what the bot wrote before
-  it stays on screen and in the reply, since it was meant for the person;
-  before any other tool it was narration and is dropped (`ReplyText`). Claude
+  it stays on screen and in the reply. Codex sends the complete words
+  with `text_end` for commentary, an empty string to discard a premature
+  final, and no text to finish the streamed words before a tool. Claude
   Code streams with `--include-partial-messages` (the box's `streamText`);
   `native.ts` streams all three API shapes (`anthropicAssembler`,
   `openAiAssembler`, `responsesText` over `sseStream` in `src/sse.ts`).

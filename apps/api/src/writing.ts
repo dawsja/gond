@@ -1,4 +1,4 @@
-import { QUIET_REPLY, withoutQuietReply } from "@gond/shared";
+import { QUIET_REPLY, withoutQuietReply, type Message } from "@gond/shared";
 
 /** True while the text so far could still turn out to be `NOTHING_NEW` (see `isQuietReply`). */
 export function couldBeQuiet(text: string): boolean {
@@ -7,6 +7,17 @@ export function couldBeQuiet(text: string): boolean {
 }
 
 export const WRITING_INTERVAL_MS = 80;
+
+export type TextSink = (draft: string | null, completedProgress?: string) => void;
+
+function visibleText(draft: string): string {
+  const text = draft.trim();
+  if (couldBeQuiet(text)) return "";
+  // A last line on its way to being the marker never shows, nor does the marker itself (see `withoutQuietReply`).
+  const end = text.lastIndexOf("\n");
+  const visible = end >= 0 && couldBeQuiet(text.slice(end + 1)) ? text.slice(0, end) : text;
+  return withoutQuietReply(visible);
+}
 
 type Timers = { now: () => number; later: (run: () => void, ms: number) => () => void };
 
@@ -18,7 +29,7 @@ const realTimers: Timers = {
   },
 };
 
-export function createWriting(send: (text: string | null) => void, redact: (text: string) => string, timers: Timers = realTimers) {
+export function createWriting(send: (text: string | null, posted?: Message) => void, redact: (text: string) => string, timers: Timers = realTimers) {
   let latest: string | null = null;
   let shown = false;
   let sentAt = -Infinity;
@@ -27,27 +38,26 @@ export function createWriting(send: (text: string | null) => void, redact: (text
   const flush = () => {
     cancel = null;
     if (latest === null) return;
-    const text = latest.trim();
-    if (couldBeQuiet(text)) return;
-    // A last line on its way to being the marker never shows, nor does the marker itself (see `withoutQuietReply`).
-    const end = text.lastIndexOf("\n");
-    const visible = end >= 0 && couldBeQuiet(text.slice(end + 1)) ? text.slice(0, end) : text;
+    const visible = visibleText(latest);
+    if (!visible) return;
     sentAt = timers.now();
     shown = true;
-    send(redact(withoutQuietReply(visible)));
+    send(redact(visible));
   };
 
-  const stop = () => {
+  const stop = (posted?: Message) => {
     cancel?.();
     cancel = null;
+    if (shown || (posted && latest !== null)) send(null, posted);
     latest = null;
-    if (shown) send(null);
     shown = false;
   };
 
   return {
-    text(text: string | null) {
-      if (text === null) return stop();
+    progress(text: string) {
+      return redact(visibleText(text));
+    },
+    text(text: string) {
       latest = text;
       if (cancel) return;
       const wait = sentAt + WRITING_INTERVAL_MS - timers.now();

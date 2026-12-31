@@ -219,9 +219,9 @@ export class CodexSession extends BridgedSession {
         const item = params.item;
         const done = method === "item/completed";
         if (item.type === "agentMessage" && done) {
-          if (item.text && item.phase !== "commentary") turn.text = item.text;
+          if (item.phase === "commentary") emit({ type: "text_end", text: item.text || turn.partial });
+          else if (item.text) turn.text = item.text;
           turn.partial = "";
-          if (item.phase === "commentary" && item.text) emit({ type: "activity", line: item.text.slice(0, 200) });
         }
         if (item.type === "fileChange") turn.files.set(item.id, item.changes);
         const step = toolStep(item);
@@ -268,7 +268,7 @@ export class CodexSession extends BridgedSession {
 
   async complete(turn, result) {
     const pending = [...turn.ready, ...this.pendingCalls.values()];
-    if (pending.length) turn.onEvent({ type: "text_end" });
+    if (pending.length) turn.onEvent({ type: "text_end", text: "" });
     await Promise.all(turn.deliveries);
     if (turn !== this.turn) return;
     const error = result.error?.message ?? turn.error ?? turn.imageError;

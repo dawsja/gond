@@ -414,7 +414,7 @@ type AgentEvent =
   | { type: "step"; step: StepUpdate }
   | { type: "tool_call"; callId: string; name: string; input: Record<string, unknown> }
   | { type: "text_delta"; text: string }
-  | { type: "text_end" }
+  | { type: "text_end"; text?: string }
   | ({ type: "picture" } & PictureEvent)
   /** Tokens per model since the last report, from Claude Code's results. */
   | { type: "usage"; models: Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }> }

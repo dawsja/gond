@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { WorkLine } from "@/components/work-log";
 import { api, post } from "@/lib/api";
 import { HELLO, helloOutcome } from "@/lib/hello";
+import { mergeMessages } from "@/lib/history";
 import { pollWhileShown } from "@/lib/poll";
 import { messageSender } from "@/lib/send-message";
 
@@ -69,6 +70,7 @@ export function SayHi({ bot, sent, onSent, onBack, onDone }: { bot: Bot; sent: M
   );
 
   const outcome = sent ? helloOutcome(messages, sent, bot.id) : { replies: [], failure: null };
+  const updates = sent ? messages.filter((m) => m.kind === "activity" && m.author === bot.id && m.answering === sent.id) : [];
 
   const started = useRef(false);
   useEffect(() => {
@@ -86,7 +88,11 @@ export function SayHi({ bot, sent, onSent, onBack, onDone }: { bot: Bot; sent: M
   useLiveEvents((event) => {
     if (event.topic === "open") void load();
     else if (event.topic === "writing" && event.threadId === threadId && event.botId === bot.id) {
-      if (event.text !== null) setWriting(event.text);
+      const { posted } = event;
+      if (posted) {
+        setMessages((current) => mergeMessages(current, [posted]));
+        setWriting(null);
+      } else if (event.text !== null) setWriting(event.text);
       else void load().finally(() => setWriting(null));
     } else if (event.topic === "activity" && event.threadId === threadId && event.botId === bot.id) setLine(event.line);
     else if (event.topic === "thread" && event.threadId === threadId) void load();
@@ -108,6 +114,7 @@ export function SayHi({ bot, sent, onSent, onBack, onDone }: { bot: Bot; sent: M
         <Bubble align="end" className="max-w-[86%]">
           <BubbleContent className="rounded-2xl px-3.5 py-2 text-[14px] leading-6">{HELLO}</BubbleContent>
         </Bubble>
+        {updates.map((update) => <Reply key={update.id} bot={bot} text={update.body} />)}
         {answered ? (
           outcome.replies.map((reply) => <Reply key={reply.id} bot={bot} text={reply.body} />)
         ) : writing ? (

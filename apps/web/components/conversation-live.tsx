@@ -1,6 +1,6 @@
 "use client";
 
-import { joinNames, type ImageAspect, type LiveEvent } from "@gond/shared";
+import { joinNames, type ImageAspect, type LiveEvent, type Message } from "@gond/shared";
 import { useMemo, useRef, useState } from "react";
 import { useLiveEvents } from "@/components/hq/live-events";
 import { Markdown } from "@/components/markdown";
@@ -32,24 +32,27 @@ function Writing({ name, text }: { name: string | null; text: string }) {
  * Below the lines: replies being written, pictures being made and what each bot is doing. These change
  * many times a second, so they live here and never redraw the history above.
  */
-export function LiveTail({ threadId, isRoom, catchUp, onLanded }: { threadId: string; isRoom: boolean; catchUp: () => Promise<void>; onLanded: (reveal: PictureReveal) => void }) {
+export function LiveTail({ threadId, isRoom, add, catchUp, onLanded }: { threadId: string; isRoom: boolean; add: (messages: Message[]) => void; catchUp: () => Promise<void>; onLanded: (reveal: PictureReveal) => void }) {
   const { bots, approvals } = useStore();
   const activity = useActivity();
 
   // What each bot is writing right now. One that stopped stays until the messages it ended in are loaded, so the bubble never blinks.
   const [writing, setWriting] = useState<Record<string, string>>({});
   const writingRound = useRef(new Map<string, number>());
-  const onWriting = (botId: string, text: string | null) => {
+  const onWriting = ({ botId, text, posted }: Extract<LiveEvent, { topic: "writing" }>) => {
     const round = (writingRound.current.get(botId) ?? 0) + 1;
     writingRound.current.set(botId, round);
     if (text !== null) {
       setWriting((current) => ({ ...current, [botId]: text }));
       return;
     }
-    void catchUp().finally(() => {
+    const clear = () => {
       if (writingRound.current.get(botId) !== round) return;
       setWriting((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== botId)));
-    });
+    };
+    if (!posted) return void catchUp().finally(clear);
+    add([posted]);
+    clear();
   };
 
   const [making, setMaking] = useState<Record<string, { botId: string; aspect: ImageAspect; preview: string | null }>>({});
@@ -68,7 +71,7 @@ export function LiveTail({ threadId, isRoom, catchUp, onLanded }: { threadId: st
     if (event.topic === "open") {
       setWriting({});
       setMaking({});
-    } else if (event.topic === "writing" && event.threadId === threadId) onWriting(event.botId, event.text);
+    } else if (event.topic === "writing" && event.threadId === threadId) onWriting(event);
     else if (event.topic === "picture" && event.threadId === threadId) onPicture(event);
   });
 
