@@ -12,6 +12,7 @@ export const EXIT_GRACE_MS = 5_000;
 export const MAX_STDERR = 4_000;
 
 const MAX_LOG_BYTES = 5 * 1024 * 1024;
+const MAX_QUEUED_EVENTS = 128;
 
 export function systemReminder(text) {
   return `<system-reminder>\nThis part of your instructions changed since this session started. It replaces the earlier copy:\n\n${text}\n</system-reminder>\n\n`;
@@ -60,28 +61,29 @@ export function killTree(child, signal) {
   }
 }
 
-function protocolLogger(dir, id) {
-  if (!dir) return () => undefined;
-  const file = path.join(dir, `${id}.ndjson`);
-  return (direction, payload) => {
-    try {
-      fs.mkdirSync(dir, { recursive: true });
-
-      if (fs.realpathSync(dir) !== path.resolve(dir)) return;
-      try {
-        if (fs.lstatSync(file).size > MAX_LOG_BYTES) fs.renameSync(file, `${file}.1`);
-      } catch {
-      }
-      const { O_WRONLY, O_APPEND, O_CREAT, O_NOFOLLOW } = fs.constants;
-      const fd = fs.openSync(file, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, 0o600);
-      try {
-        fs.writeSync(fd, `${JSON.stringify({ at: new Date().toISOString(), direction, payload })}\n`);
-      } finally {
-        fs.closeSync(fd);
-      }
-    } catch {
-      /* logging never breaks a turn */
-    }
+export function createProtocolLogger(file, maxBytes = MAX_LOG_BYTES) {
+  let queued = 0;
+  let tail = Promise.resolve();
+  let warned = false;
+  const append = async (line) => {
+    const stat = await fs.promises.stat(file).catch((error) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+    if (stat && stat.size + Buffer.byteLength(line) > maxBytes) await fs.promises.rename(file, `${file}.1`);
+    const { O_WRONLY, O_APPEND, O_CREAT, O_NOFOLLOW } = fs.constants;
+    await fs.promises.appendFile(file, line, { flag: O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW, mode: 0o600 });
+  };
+  return (id, direction, type) => {
+    if (queued >= MAX_QUEUED_EVENTS) return;
+    if (typeof type !== "string" || type.length > 64) return;
+    const line = JSON.stringify({ at: new Date().toISOString(), id, direction, type }) + "\n";
+    if (Buffer.byteLength(line) > maxBytes) return;
+    queued++;
+    tail = tail.then(() => append(line)).catch((error) => {
+      if (!warned) console.warn(`[box] couldn't write protocol trace: ${error.message}`);
+      warned = true;
+    }).finally(() => { queued--; });
+    return tail;
   };
 }
 
@@ -157,7 +159,8 @@ export class BridgedSession {
     this.gid = options.gid;
     this.socketDir = options.socketDir;
     this.mcpScript = options.mcpScript;
-    this.log = protocolLogger(options.logDir, options.id);
+    this.log = options.log;
+    this.onIdle = options.onIdle;
     this.onWarning = options.onWarning ?? (() => undefined);
     this.child = null;
     this.sessionId = null;
@@ -216,7 +219,7 @@ export class BridgedSession {
     } catch {
       return;
     }
-    this.log("mcp", message);
+    this.log?.(this.id, "mcp", ["tools/list", "tools/call"].includes(message.method) ? message.method : "unknown");
     const answer = (result, error) => {
       if (!socket.destroyed) socket.write(`${JSON.stringify(error ? { id: message.id, error } : { id: message.id, result })}\n`);
     };
@@ -269,7 +272,7 @@ export class BridgedSession {
   armIdle() {
     this.clearIdle();
     this.idleTimer = setTimeout(() => {
-      if (!this.turn) void this.close().catch((error) => this.onWarning(error.message));
+      if (!this.turn) void this.close().then(() => this.onIdle?.(this)).catch((error) => this.onWarning(error.message));
     }, IDLE_MS);
     this.idleTimer.unref?.();
   }

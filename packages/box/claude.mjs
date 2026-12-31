@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { PassThrough } from "node:stream";
 import { query } from "@anthropic-ai/claude-agent-sdk";
 import path from "node:path";
+import { killTree } from "./bridge.mjs";
 
 const sdkRequire = createRequire(import.meta.resolve("@anthropic-ai/claude-agent-sdk"));
 const cliPackage = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
@@ -49,13 +50,32 @@ function classifyCheck({ spawnError, exitCode, output }) {
   return "error";
 }
 
+function probe(options, timeoutMs) {
+  let child;
+  const abortController = new AbortController();
+  const stop = () => {
+    if (child?.pid && child.exitCode === null && !child.signalCode) killTree(child, "SIGTERM");
+  };
+  const timer = setTimeout(() => {
+    stop();
+    abortController.abort();
+  }, timeoutMs);
+  return {
+    options: { ...sdkOptions(options, (process) => { child = process; }), persistSession: false, abortController },
+    close(stream) {
+      clearTimeout(timer);
+      stop();
+      stream?.close();
+    },
+  };
+}
+
 export async function checkClaude(options) {
   let stream;
   let output = "";
-  const abortController = new AbortController();
-  const timer = setTimeout(() => abortController.abort(), CLAUDE_CHECK_TIMEOUT_MS);
+  const check = probe(options, CLAUDE_CHECK_TIMEOUT_MS);
   try {
-    stream = query({ prompt: "reply ok", options: { ...sdkOptions(options), model: CLAUDE_CHECK_MODEL, tools: [], persistSession: false, abortController } });
+    stream = query({ prompt: "reply ok", options: { ...check.options, model: CLAUDE_CHECK_MODEL, tools: [] } });
     for await (const event of stream) {
       if (event.type !== "result") continue;
       output = event.result ?? event.errors?.join(" ") ?? "";
@@ -65,24 +85,21 @@ export async function checkClaude(options) {
   } catch (error) {
     return { status: NOT_SIGNED_IN.test(error.message) ? "unauthenticated" : classifyCheck({ spawnError: error }), detail: error.message.slice(0, 300) };
   } finally {
-    clearTimeout(timer);
-    stream?.close();
+    check.close(stream);
   }
 }
 
 export async function claudeModelInfo({ timeoutMs = 15_000, ...options }) {
   const prompt = new PassThrough({ objectMode: true });
-  const abortController = new AbortController();
-  const timer = setTimeout(() => abortController.abort(), timeoutMs);
+  const check = probe(options, timeoutMs);
   let stream;
   try {
-    stream = query({ prompt, options: { ...sdkOptions(options), persistSession: false, settingSources: ["user", "project", "local"], settings: { disableAllHooks: true }, abortController } });
+    stream = query({ prompt, options: { ...check.options, settingSources: ["user", "project", "local"], settings: { disableAllHooks: true } } });
     return await stream.supportedModels();
   } catch {
     return null;
   } finally {
-    clearTimeout(timer);
     prompt.end();
-    stream?.close();
+    check.close(stream);
   }
 }

@@ -34,7 +34,7 @@ import { clipToolResult as clip, type DriverTool, type PictureEvent } from "./dr
 import { boundSite, forgetHeldLogin, holdLogin, loginFields, loginPrefix, pageHost, savedLoginFor, siteOnPage } from "./logins.ts";
 import { checkMcpHeaders, secretNamesIn } from "./mcp.ts";
 import { probeMcpServer } from "./mcp-oauth.ts";
-import { botHome, isMemoryFile, kb, MAX_MEMORY_BYTES, MAX_TEAM_MEMORY_BYTES, MAX_TOPIC_BYTES, MEMORY_FILES_TEXT, NEARLY_FULL, topicName, UNREADABLE, type LoadedMemory } from "./memory.ts";
+import { botHome, isMemoryFile, kb, MAX_MEMORY_BYTES, MAX_TEAM_MEMORY_BYTES, MAX_TOPIC_BYTES, MEMORY_FILES_TEXT, NEARLY_FULL, sharePath, topicName, UNREADABLE, type LoadedMemory } from "./memory.ts";
 import { requestSecret } from "./secret-requests.ts";
 import { looksExecutable, nameFromFolder, parseSkillMd, type BundleFile } from "./skill-bundle.ts";
 import { readSkillFromBox, skillBrief, skillsReady, syncSkills } from "./skills.ts";
@@ -336,19 +336,7 @@ async function botModelPatch(userId: string, asked: string): Promise<{ model: st
 
 const NAMED_COLORS: Record<string, string> = { orange: "#E04E0A", blue: "#2F6FD6", red: "#D03A3A", yellow: "#D98A08", amber: "#D98A08", purple: "#7650D8", violet: "#7650D8", pink: "#CF3D85", teal: "#11998A", green: "#189C47" };
 
-export function sharePath(given: string, botId: string, home: string | null = null): string | null {
-  const prefix = home ? `${home.replace(/\/+$/, "")}/` : null;
-  const raw = given.startsWith("~/") ? given.slice(2) : prefix && given.startsWith(prefix) ? given.slice(prefix.length) : given.startsWith("/") ? null : `${botHome(botId)}/${given}`;
-  if (raw === null) return null;
-  const parts: string[] = [];
-  for (const part of raw.split("/")) {
-    if (!part || part === ".") continue;
-    if (part === "..") {
-      if (!parts.pop()) return null;
-    } else parts.push(part);
-  }
-  return parts.length ? parts.join("/") : null;
-}
+export { sharePath };
 
 function signInHow(server: McpServer): string {
   return server.oauthRedirect === "localhost"

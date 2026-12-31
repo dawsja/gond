@@ -181,11 +181,18 @@ export function botsRoutes() {
     const bot = ownBot(c, c.req.param("id"));
     if (!bot) return c.json({ error: "Couldn't find that bot" }, 404);
     await stopBot(bot);
+    const box = boxConfig(userId(c));
+    if (box) {
+      try {
+        await deleteBotHome(box, bot.id, c.req.query("keepFiles") === "1");
+      } catch (error) {
+        console.warn("[gond] couldn't clean up a bot on the computer", error instanceof Error ? error.message : error);
+        return c.json({ error: "Couldn't finish removing that bot from the computer. Try deleting it again." }, 503);
+      }
+    }
     await forgetBotTeachings(bot.id, bot.userId);
     for (const routine of listRoutines(bot.id)) await disarmRoutine(bot.userId, routine.id);
     deleteBot(bot.id);
-    const box = boxConfig(userId(c));
-    if (box && c.req.query("keepFiles") !== "1") await deleteBotHome(box, bot.id).catch(() => undefined);
     return c.body(null, 204);
   });
 

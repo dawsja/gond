@@ -1,16 +1,17 @@
 import { BROWSER_ONLY_STEPS, fromNativeAction, isCardField, LOOK_STEPS, MAX_SCREEN_STEPS, SCREEN_STEP_TYPES, type Bot, type DesktopDriver, type Message, type ScreenStepType, type ScreenTarget, type Thread } from "@gond/shared";
 import { askApproval, expiredText, requestApproval, setAsideText, type Decision } from "./approvals.ts";
-import { BoxError, desktopControl, personHasControl, readBoxFileBytes, screenBatch, type BoxConfig, type ScreenBatch, type ScreenResult, type ScreenStep, type ScreenView } from "./box.ts";
+import { createHash } from "node:crypto";
+import { boxHome, BoxError, desktopControl, personHasControl, readBoxFileBytes, screenBatch, type BoxConfig, type ScreenBatch, type ScreenResult, type ScreenStep, type ScreenView } from "./box.ts";
 import { getBot } from "./data/bots.ts";
 import { storeAttachment, postMessage } from "./data/threads.ts";
-import { cardNumberForms, hideSecrets, readLogin, readSecret } from "./data/secrets.ts";
+import { cardNumberForms, containsSecret, hideSecrets, readLogin, readSecret } from "./data/secrets.ts";
 import { emitDesktop, markDriving, tookControl, untilHandedBack, waitForScreen } from "./desktop.ts";
 import type { DriverTool, ToolPart } from "./driver.ts";
 import { heldIn, heldLogin, heldLoginFor, holdLogin, notePage, type HeldLogin } from "./logins.ts";
 import { createRedactor } from "./redact.ts";
-import { botHome } from "./memory.ts";
+import { botHome, sharePath } from "./memory.ts";
 import { sendPush } from "./push.ts";
-import { cardFieldValue, quoteSchema, shoppingPrice } from "@gond/shared";
+import { cardFieldValue, mediaTypeFor, quoteSchema, shoppingPrice } from "@gond/shared";
 import { activeCheckout, approvedCard, checkoutRecord, claimSubmission, liveItemsMatch, liveTotalMatches, prepareCheckout, shoppingCardValues, unknownSubmission } from "./data/shopping.ts";
 import { shoppingPreviewOnly } from "./config.ts";
 
@@ -35,7 +36,7 @@ function screenBusyText(holder: DesktopDriver, bot: Pick<Bot, "id">): string {
 }
 
 export const SCREENS_FULL_TEXT =
-  "Nothing in this batch ran: the person's other bots are using every screen the computer keeps running for them at once. End your turn: say in a line what you were about to do and that you'll carry on in a few minutes, when one frees up.";
+  "All available screens are in use. Nothing in this batch ran. End your turn and say what you were about to do and that you'll carry on when a screen frees up.";
 
 class ScreensFull extends Error {}
 
@@ -45,24 +46,21 @@ export const PERSON_HAS_CONTROL_TEXT = `The person has taken control of the mous
 export const HANDED_BACK_TEXT =
   "Nothing in this batch ran: the person took control of the screen while you were working and has now given it back. They may have changed things (moved on a step, closed or opened something, filled something in), so this is the screen as they left it. Carry on from here, not from where you were, and don't redo what they did.";
 
-const STEP_HELP =
-  "Each action is a JSON object with a type: screenshot; click {x, y, button?: left|right|middle, count?: 1-3, hold?: ms} — hold keeps the button down that many ms before letting go (a press-and-hold check), and a click with no x/y clicks where the pointer already is; click {points: [[x,y], …], delay?: ms} clicks several places in order in one action (select every matching tile, then Verify); hold {x, y, ms} presses and keeps the button down without letting go (the clearest way to pass a press-and-hold check: 1500-4000 ms); mouse_down {x?, y?} and mouse_up {x?, y?} press or release and leave it that way, for holding across two batches; hover {x, y}; drag {x, y, to_x, to_y, hold?} presses, moves there the way a hand does and waits over the spot before letting go (hold: how long, in ms, default 80, up to 15000; hold near a list's edge and it scrolls, so a far move is a drag to the edge with a long hold, a look, then a second drag); type {text}; type_login {name, submit?} types a sign-in detail from request_login, or any stored secret by name (a server's root password; the person is asked first), without you seeing it; key {key: Enter, Tab, ctrl+l, ctrl+shift+t, several separated by spaces}; scroll {direction: up|down|left|right, amount?: 1-20, x?, y?}; wait {ms}; copy (the selection; its text comes back); paste {text?} (puts text on the clipboard and pastes it, far faster than typing a long text); clipboard (its text comes back).";
+const COMPUTER_DESCRIPTION =
+  "Use the file manager, terminal and other desktop apps. A batch returns one fresh screenshot of the whole desktop. Use coordinates from that screenshot and look again before an action that depends on what appeared. Use browser for websites.";
 
-const CHALLENGE_HELP =
-  "Anti-bot checks you can do yourself: press-and-hold (hold {x, y, ms: 3000}, or click with hold, and do not let go early); pick every picture with something such as a train (click each tile by x,y, or one click {points: [...]}, then Verify); pick the one icon that matches (zoom into the grid, then click it, then Verify); click icons in the order shown (one click {points: [...]}); a plain not-a-robot checkbox (click it and wait). A simple slider whose gap you can see: drag from the handle to the gap, then check it. For anything else — audio, a 3D rotation, an unfamiliar puzzle, a slider you can't place, or two failed attempts — call hand_over and end your turn: do not keep guessing. The person takes the mouse and keyboard, and you are woken when they hand it back. After a successful action wait_for the success text or look again; if it says try again, take a fresh screenshot and use the new picture.";
-
-const BROWSER_HELP =
-  "An answer lists the page's controls and headings on screen, one per line: `e12 button \"Add to cart\" @640,410`. Name one by its ref instead of x and y and it is found exactly, even if the page moved (a page that shifts after one click sends the next x and y somewhere else, so use x and y only for what the list doesn't name): click {ref}; hover {ref}; zoom {x, y, width, height} on the call (with view both or image) answers with just that part of the page, larger, for a small picture grid or a challenge's words; type {ref, text}; drag {ref, to_ref}; scroll {ref} brings it into view, or with direction scrolls inside it. On a page you haven't seen yet (one this batch opens), name an element by label instead: its visible text or name, with role (button, link, textbox, checkbox, …) when the text alone is ambiguous; the step waits up to 8 seconds for it to appear. So one batch can carry an errand across pages: navigate to the store, click {label: \"#1 Whataburger\"}, select {label: \"Drink\", option: \"Dr Pepper\"}, click {label: \"Add to order\", role: \"button\"}, wait_for {text: \"Total\"}, read {label: \"Total\"}. If a label isn't found the batch stops there and says so. Browser-only actions (each takes ref or label): fill {ref, text} replaces a field's text at once (use it rather than type for forms); select {ref, option} picks a dropdown option by its label or value; check {ref, checked?: false to untick} sets a checkbox, radio or switch and leaves it that way whatever it was, so use it rather than click for a form's options (a site that draws its own boxes is listed by the row you would click); type_login {ref, name} fills a sign-in detail, or a card's after use_card (CARD_NUMBER, CARD_EXPIRY, CARD_CVC…; add select: true for a dropdown); read {ref?} gives the text of the page or of one element, without a picture (prices, totals, a list); images lists the page's photos as https addresses, the page's own first and then the largest (a product's photos for present_products); wait_for {text, gone?} or {url} waits until text appears or goes, or the address changes, instead of a guessed wait; upload {ref, path} sends a file from your home to a file field; dialog {accept, text?} answers an alert, confirm or prompt; navigate {url}; back; forward; reload; tab {index}; new_tab {url?}; close_tab {index?}. After the first answer a list says only what changed since the last one you saw: the lines that are new or read differently, and the refs no longer on screen; the rest are as they were, and a ref works for as long as its element stays on the page. Set full_list to true to have the whole list again. In the screenshot each listed element is outlined, its ref in a small tag at its corner, so match what you see to its ref rather than guessing x and y. Downloads go to ~/Downloads.";
-
-const COMPUTER_DESCRIPTION = `Your whole desktop on the computer, for apps that aren't a web page (a file manager, a terminal window, a desktop program): send the actions to run, in order, and get back one fresh screenshot. Coordinates are pixels of the last screenshot. ${STEP_HELP} Batch what you're sure of (click a field, type, press Enter) and look before anything that depends on what appears. For a website use the browser tool instead. ${CHALLENGE_HELP} The person can take control of the mouse and keyboard; your actions are refused until they give it back.`;
-
-const BROWSER_DESCRIPTION = `Your browser on the computer: one Chrome window on the desktop the person watches, kept open between calls and replies, with its tabs and sign-ins. Send the actions to run, in order; the answer has the page's address, title and tabs, the list of what is on screen, what any read or copy returned, and a screenshot. ${BROWSER_HELP} ${STEP_HELP} ${CHALLENGE_HELP} Every answer costs a model turn, so do as much as you can per batch: plan several actions from one answer, and carry on into pages you expect by label. Open a search or a store by its address when you know it (a site's search URL with the query in it) rather than typing into its search box. Set view to "text" when you only need the list or a read, which is faster than a picture. The person can take control of the mouse and keyboard; your actions are refused until they give it back.`;
+const BROWSER_DESCRIPTION =
+  "Work in Chrome on your desktop. Tabs and sign-ins persist between batches. Each batch returns the address, title, tabs and any text you read or copied, plus a screenshot and a list of visible controls and headings by default. " +
+  "Use a listed ref such as e12 even if the control moves. Screenshots tag the controls. Later lists show changes only. Ask for full_list to refresh all refs. On a new page, target by label and add a role if ambiguous. " +
+  'Navigate directly to known addresses. For example, send [{"type":"click","label":"Cart","role":"button"},{"type":"wait_for","text":"Total"},{"type":"read","label":"Total"}] in actions. Use view "text" for prices and lists. A failed step stops the batch. ' +
+  "Use fill to replace text, check to set a checkbox, radio or switch, select for dropdowns and upload for file inputs. Use type_login with a ref or label for held details. " +
+  "Scroll to a ref to reveal it, or supply a direction to scroll within it. Drag from ref to to_ref. Use pixels only for unlisted targets. Use images for HTTPS product photo addresses. Downloads go to ~/Downloads.";
 
 const SEND_SCREENSHOT_DESCRIPTION =
   "Show the person the screen: takes a fresh screenshot of your browser's page (or the whole desktop) and posts it in this conversation as a picture, with your caption. This is how you send a screenshot; never save one to a file. Use it when they ask to see the screen, and to end a task on something they should check with their own eyes: a cart before anything is bought, an order or booking confirmation, a finished form. Not for the steps on the way.";
 
 const HAND_OVER_DESCRIPTION =
-  "Send the person a Take Control card and stop. Use it instead of guessing at a check you are not sure of — audio, a 3D rotation, an unfamiliar puzzle, a slider you can't place — or after two failed attempts. It gives them the mouse and keyboard and posts one card whose button opens the computer so they can see the challenge and finish it. The card is the message: don't explain the check in chat. Do not call it for a press-and-hold, a click-every-train grid, a matching icon, a click-in-order grid or a plain checkbox: those you do yourself. After they give the screen back you are woken to look and carry on; never keep clicking while they hold it.";
+  "Give the person the mouse and keyboard with a Take Control card. Use this for an unfamiliar check, audio, 3D rotation, an unclear slider or after two failed attempts. For a clear checkbox, press-and-hold, matching or ordered picture grid, or slider with a visible gap, use the screen actions yourself. Check the result and get a fresh picture before retrying. Once you hand over, end your turn without explaining the card in chat. You will be told when the person gives control back.";
 
 const SHARE_HELP =
   "Optional: post this batch's last screenshot in the conversation for the person, with this line as its caption, so they can check it with their own eyes. Only on the screen your answer is about: a cart before anything is bought, an order or booking confirmation, a finished form. Never on the steps on the way; nothing is saved on the computer.";
@@ -108,7 +106,7 @@ function stepSchema(target: ScreenTarget) {
             option: { anyOf: [{ type: "string" }, { type: "array", items: { type: "string" } }], description: "select: the option's label or value, or several for a multi-select." },
             checked: { type: "boolean", description: "check: false to untick." },
             gone: { type: "boolean", description: "wait_for: wait for the text to go instead." },
-            path: { type: "string", description: "upload: the file, in your home." },
+            path: { type: "string", description: "Upload a file relative to your folder, like inbox/report.pdf. Use ~/ for the person's home." },
             accept: { type: "boolean", description: "dialog: true to accept (OK), false to dismiss (Cancel)." },
           }
         : {}),
@@ -551,6 +549,21 @@ export function computerTool(context: Context): { computer: DriverTool; browser:
       if (usesInput(steps)) {
         const refused = await mayUseInput(target);
         if (refused) return refused;
+      }
+      for (const step of steps) {
+        if (step.type !== "upload") continue;
+        const given = typeof step.path === "string" ? step.path.trim() : "";
+        const path = given && sharePath(given, bot.id, boxHome(bot.userId));
+        if (!path) return "Choose a file inside the person's home. Nothing in this batch ran.";
+        try {
+          const data = await readBoxFileBytes(box, path, { signal: context.signal, maxBytes: 30 * 1024 * 1024 });
+          if (containsSecret(data)) return "The file contains a stored secret. Take it out first. Nothing in this batch ran.";
+          step.path = path;
+          step.mimeType = mediaTypeFor(path);
+          step.sha256 = createHash("sha256").update(data).digest("hex");
+        } catch (error) {
+          return `The upload failed. ${error instanceof Error ? error.message : "The file couldn't be read."} Nothing in this batch ran.`;
+        }
       }
       const caption = typeof raw.share === "string" ? raw.share.trim() : "";
       const asked = target === "browser" && (raw.view === "text" || raw.view === "image" || raw.view === "both") ? raw.view : undefined;

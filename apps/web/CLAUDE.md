@@ -390,8 +390,11 @@ One line each: where to start, and what must not change.
   `DesktopState` (`screenOf`, drivers) from `/api/box/desktop`, replaced
   by every `desktop` event; a 503 while the computer updates leaves it.
   Routes name the bot: `/api/box/desktop/:bot/…` (`screenUrl`). A
-  `DesktopView` connects only while it has a size, so there is one
-  connection per visible view. Nothing resizes the session: every view
+  `DesktopView` connects only while it has a size. A thumbnail also
+  disconnects when offscreen or in a hidden tab. It sets `preview` so
+  it can watch a bot without opening Chrome. `SseChannel` receives
+  frames over SSE and sends ordered RFB bytes as `application/octet-stream`.
+  Every view
   fits the bots' 1280 by 800 (Xtigervnc `-AcceptSetDesktopSize=0`), so
   the bots' coordinates hold. Zoom is the view's (`fittedSize`), not
   noVNC's. View-only while a bot drives. Going back gives control back.

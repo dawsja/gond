@@ -53,7 +53,12 @@ commit, things that stay true) hold here too.
   a streaming query per agent. Its spawn callback drops to the owner.
   Codex speaks app-server over stdio per agent, with a persistent thread.
   Both use the Gond MCP bridge, the bot's working directory and the
-  person's account. Codex handles ChatGPT device sign-in and credentials
+  person's account. Idle shutdown evicts the worker after the bridge closes
+  unless another turn has claimed it. Session ids survive in `/state/sessions.json`.
+  Optional `GOND_PROTOCOL_LOG=1` traces event types only, with one rotated file.
+  `DELETE /bots/<bot>` drains that bot's jobs, workers and screen, forgets
+  saved sessions and clears its files. `DELETE /bots/<bot>/runtime` keeps
+  the bot's working folder. Codex handles ChatGPT device sign-in and credentials
   itself. The API receives only the link, code and status. Usage per result
   (`model_usage_since_last_result`, or the change in `modelUsage` on an
   older CLI) is a `usage` event; `rate_limit_event` is a `limits` event
@@ -88,21 +93,26 @@ commit, things that stay true) hold here too.
   true }`. `parseSteps` checks every step (pure, tested; navigate is http
   and https only); the batch stops at the first failure and answers one
   screenshot with `done` and `error`, plus page data for the browser.
-  After input the browser waits for the DOM to go quiet (150 ms, at most
-  1.5 s); a dialog blocks everything but `dialog`. Clipboard through
-  `xclip`. Desktop steps are xdotool argv (`xdotoolArgv`; text on stdin,
-  never in an argument). Drags move in small steps (`dragPath`, `hold`),
-  since drag-and-drop lists ignore a jumping pointer.
+  After input the browser waits for the DOM to go quiet before a read or
+  the final snapshot (150 ms, at most 1.5 s). Uploads require a path
+  checked by `realInsideHome`. The browser host checks the API's SHA-256
+  digest and gives those same bytes to Playwright (`browser-upload.mjs`).
+  A dialog blocks everything but `dialog`. Clipboard through `xclip`.
+  Desktop steps use `xdotoolArgv` with text on stdin and the last pointer
+  position in the batch. ImageMagick streams one PNG on stdout at the
+  preview size or at full resolution for `saveTo` (`desktopShot`).
 - **A screen per bot** (`screens` in `server.mjs`): its own display
   (`freeDisplay`), runtime dir `~/.run/screens/<bot>`, lock and Chrome
   profile `~/.config/gond-browser-bots/<bot>` (never opened by the files
   API, kept by a home reset); the old `~/.config/gond-browser` moves to
   the primary bot's (`primary`). Folders are made as the person
   (`prepareScreen`), never as root, since the paths are theirs to point
-  anywhere. Starts on first batch or viewer, stops after 30 idle minutes;
-  at most `GOND_SCREENS_PER_PERSON` (3), a fourth replacing the
-  least-recent unwatched, undriven one (`screenToStop`) or refused with
-  429 `screens_full`. `GET /desktop`, `POST /desktop/<bot>/control`
+  anywhere. Starts on first batch or viewer and stops after 30 idle minutes.
+  `GOND_SCREENS_PER_PERSON` (3) limits each account and `GOND_SCREENS_TOTAL`
+  (4) limits the box. At either limit, `screenForSpace` replaces the oldest
+  idle screen or returns 429 `screens_full`. A starting screen, a viewer,
+  a driver, a recording or work in progress keeps a screen in use.
+  `GET /desktop`, `POST /desktop/<bot>/control`
   (`from: "bots"` only frees what bots held), `/desktop/<bot>`,
   `/desktop/<bot>/connections`. Input while the person holds control is
   409 `person_has_control`. Every holder change goes through
@@ -114,28 +124,30 @@ commit, things that stay true) hold here too.
   `ToolPart[]`. `PUT /files/raw` writes up to 30 MB as the person; `GET
   /files/preview` answers a 1568 px JPEG by ImageMagick as the person
   (`preview.mjs`). `GET /stats` (`stats.mjs`, even while updating) is
-  disk, memory and per account its bots, screens, browsers, memory (by
-  uid from `/proc`, root only) and home size (a background `du`, kept an
-  hour, never awaited); the API names the accounts (`healthOf`) for the
+  disk, memory, host load, available CPUs and per account its bots,
+  screens, browsers, memory (PSS by uid from `/proc` with RSS fallback,
+  root only) and home size (an hourly background `du` including separate
+  home volumes). The API names the accounts (`healthOf`) for the
   admin's `BoxStatus.health`.
 - **The browser host** (`browser-host.mjs`, started by `browser.mjs` as
   the person): a Playwright persistent context, Chrome headed and
   maximized, JSON lines on stdio so no port is open. It stays up between
   batches, closes after 30 idle minutes only while nobody watches
-  (`watched`), and a host that stops answering is killed. Before every
-  browser batch the window is maximized (`fill`, `maximizeWindow` over
-  CDP), so whatever the person did to it never changes what the bot sees;
-  a person's own window holding the profile is closed first
-  (`freeProfile`). Stale profile locks from another hostname are removed
-  (`clearForeignLock`, and the wrapper). Every Chrome starts through
-  `google-chrome.sh`, which opens the screen's bot's profile
-  (`GOND_BROWSER_PROFILE`). Every new tab opens the bot's homepage
-  (`home/index.html` at `/usr/share/gond/home/`, `homeUrl`, `lookOf`); a
-  fresh screen shows it at 70% centred (`windowArgs`, `browsers.open`),
-  and a bot's first desktop batch waits for it (`browserShown`).
+  (`watched`), and a host that stops answering is killed. A browser
+  batch starts Chrome maximized or restores its window (`maximizeWindow`).
+  A person opening a fresh screen sees the homepage at 70% centred
+  (`windowArgs`, `browsers.open`). Desktop actions alone leave Chrome
+  closed. While a person holds control, `passive` reads use an existing
+  page without changing windows, tabs or adding marks. Never launch
+  Chrome for a passive read, since `freeProfile` closes the person's own
+  window if it holds the profile. Every Chrome starts through
+  `google-chrome.sh` with the bot's profile (`GOND_BROWSER_PROFILE`).
+  Browser coordinates use the live viewport. `frameControls` translates
+  iframe boxes to page coordinates and `findByLabel` searches frames by
+  match quality. Site-bound details require both page and field to match.
 - **The desktop** (`desktop.sh`): Xfce (xfwm4, xfdesktop, xfsettingsd, no
   session manager or panel) with a Plank dock that reserves its strip and
-  is restarted if it crashes or the screen size changes. Settings via
+  is restarted if it crashes. Xtigervnc keeps the screen size fixed. Settings via
   `dconf` (no `gsettings` in the image) wherever the person hasn't set
   their own; the look is system defaults in `xfce/` copied to `/etc/xdg`,
   so a person's changes stay in their `~/.config`.

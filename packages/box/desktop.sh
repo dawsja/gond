@@ -101,17 +101,6 @@ session() {
   xfsettingsd --sm-client-disable --daemon
   xfdesktop --sm-client-disable &
   (while xset q >/dev/null 2>&1; do plank; sleep 1; done) &
-  # Plank stays where the bottom was when a viewer resizes the screen, so
-  # it is started again at the new size.
-  (
-    size=""
-    while xset q >/dev/null 2>&1; do
-      now="$(xrandr --current 2>/dev/null | sed -n 's/.*current \([0-9]* x [0-9]*\).*/\1/p')"
-      [ -n "$size" ] && [ -n "$now" ] && [ "$now" != "$size" ] && pkill -u "$(id -u)" -x plank
-      size="$now"
-      sleep 2
-    done
-  ) &
   # The window manager is the session: when it ends, so does the desktop.
   exec xfwm4 --sm-client-disable --compositor=on
 }

@@ -2072,6 +2072,42 @@ describe("data", () => {
     }
   });
 
+  test("keeping a bot's files still retires its runtime, and a failed cleanup can be retried", async () => {
+    const { Hono } = await import("hono");
+    const { botsRoutes } = await import("../src/routes/bots.ts");
+    const { createBot, getBot } = await import("../src/data/bots.ts");
+    const { botInputSchema } = await import("@gond/shared");
+    const user = "u-remove";
+    const app = asPerson(new Hono(), user).route("/api", botsRoutes());
+    const bot = createBot(botInputSchema.parse({ name: "Archive" }), user);
+    const remove = () => app.request(`/api/bots/${bot.id}?keepFiles=1`, { method: "DELETE" });
+    const calls: string[] = [];
+    const fake = Bun.serve({
+      port: 0,
+      fetch(request) {
+        calls.push(`${request.headers.get("X-Gond-User")} ${request.method} ${new URL(request.url).pathname}`);
+        return calls.length === 1 ? Response.json({ error: "Updating" }, { status: 503 }) : Response.json({ ok: true });
+      },
+    });
+    const boxUrl = process.env.GOND_BOX_URL;
+    const boxToken = process.env.GOND_BOX_TOKEN;
+    process.env.GOND_BOX_URL = `http://127.0.0.1:${fake.port}`;
+    process.env.GOND_BOX_TOKEN = "box-token";
+    try {
+      expect((await remove()).status).toBe(503);
+      expect(getBot(bot.id)).not.toBeNull();
+      expect((await remove()).status).toBe(204);
+      expect(getBot(bot.id)).toBeNull();
+      expect(calls).toEqual(Array(2).fill(`${user} DELETE /bots/${bot.id}/runtime`));
+    } finally {
+      fake.stop(true);
+      if (boxUrl === undefined) delete process.env.GOND_BOX_URL;
+      else process.env.GOND_BOX_URL = boxUrl;
+      if (boxToken === undefined) delete process.env.GOND_BOX_TOKEN;
+      else process.env.GOND_BOX_TOKEN = boxToken;
+    }
+  });
+
   test("a bot's picture is its owner's to set, see and remove", async () => {
     const { Hono } = await import("hono");
     const { botsRoutes } = await import("../src/routes/bots.ts");
@@ -3917,6 +3953,7 @@ describe("the rename", () => {
 
 describe("the computer", () => {
   function fakeBox() {
+    const inputs: { type: string | null; data: Uint8Array }[] = [];
     const png = Buffer.alloc(33);
     png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13], 0);
     png.write("IHDR", 12, "latin1");
@@ -3929,6 +3966,10 @@ describe("the computer", () => {
         const url = new URL(request.url);
         const status = (bot = state.bot) => ({ bot, running: true, ready: true, width: 2048, height: 1280, viewers: 0, control: state.control });
         if (url.pathname === "/desktop" && request.method === "GET") return Response.json({ screens: [status()] });
+        if (url.pathname.endsWith("/input")) {
+          inputs.push({ type: request.headers.get("content-type"), data: new Uint8Array(await request.arrayBuffer()) });
+          return Response.json({ ok: true });
+        }
         const control = /^\/desktop\/([\w-]+)\/control$/.exec(url.pathname);
         if (control) {
           const body = (await request.json()) as { holder: "person" | "free"; from?: "bots" };
@@ -3942,6 +3983,10 @@ describe("the computer", () => {
           if (path.includes("broken")) return Response.json({ error: "disk full" }, { status: 500 });
           state.uploads.set(path, new Uint8Array(await request.arrayBuffer()));
           return Response.json({ ok: true, size: state.uploads.get(path)!.byteLength });
+        }
+        if (url.pathname === "/files/raw" && request.method === "GET") {
+          const data = state.uploads.get(url.searchParams.get("path")!);
+          return data ? new Response(Buffer.from(data)) : Response.json({ error: "No such file" }, { status: 404 });
         }
         if (url.pathname === "/files/preview") {
           const path = url.searchParams.get("path")!;
@@ -3972,7 +4017,7 @@ describe("the computer", () => {
         return Response.json({ error: "no" }, { status: 404 });
       },
     });
-    return { server, state };
+    return { server, state, inputs };
   }
 
   async function until(check: () => unknown, ms = 3000): Promise<void> {
@@ -4012,6 +4057,54 @@ describe("the computer", () => {
       else process.env.GOND_BOX_TOKEN = boxToken;
     }
   }
+
+  test("screen input forwards binary packets intact and still accepts older clients", async () => {
+    await withBox(async ({ inputs }) => {
+      const { boxRoutes } = await import("../src/routes/box.ts");
+      const { createBot, deleteBot } = await import("../src/data/bots.ts");
+      const { botInputSchema } = await import("@gond/shared");
+      const { Hono } = await import("hono");
+      const bot = createBot(botInputSchema.parse({ name: "Pointer" }), "u-admin");
+      const app = asPerson(new Hono(), "u-admin").route("/api", boxRoutes());
+      const path = `/api/box/desktop/${bot.id}/connections/0123456789abcdef/input`;
+      const send = (type: string, body: Uint8Array<ArrayBuffer> | string) => app.request(path, { method: "POST", headers: { "content-type": type }, body });
+      const packet = new Uint8Array([5, 1, 0, 254, 0, 255, 5, 0, 0, 254, 0, 255]);
+      expect((await send("application/octet-stream", packet)).status).toBe(200);
+      expect(inputs[0]).toEqual({ type: "application/octet-stream", data: packet });
+      const legacy = JSON.stringify({ data: Buffer.from(packet).toString("base64") });
+      expect((await send("application/json", legacy)).status).toBe(200);
+      expect(new TextDecoder().decode(inputs[1]?.data)).toBe(legacy);
+      expect((await send("application/octet-stream", new Uint8Array(4 * 1024 * 1024 + 1))).status).toBe(413);
+      expect(inputs).toHaveLength(2);
+      deleteBot(bot.id);
+    });
+  });
+
+  test("browser uploads check the bot's inbox file and reject secrets before any action", async () => {
+    await withBox(async ({ state }) => {
+      const { createBot, deleteBot } = await import("../src/data/bots.ts");
+      const { getThread } = await import("../src/data/threads.ts");
+      const { setSecret, deleteSecret } = await import("../src/data/secrets.ts");
+      const { boxConfig } = await import("../src/box.ts");
+      const { computerTool } = await import("../src/computer-tool.ts");
+      const { botInputSchema } = await import("@gond/shared");
+      const { createHash } = await import("node:crypto");
+      const bot = createBot(botInputSchema.parse({ name: "Courier", approval: "auto" }), "u-admin");
+      const { browser } = computerTool({ box: boxConfig("u-admin")!, bot, thread: getThread(bot.threadId)! });
+      const path = `.bots/${bot.id}/inbox/report.pdf`;
+      const upload = { type: "upload", path: "inbox/report.pdf", ref: "e1", sha256: "forged" };
+      state.uploads.set(path, Buffer.from("safe file"));
+      await browser.execute({ actions: [upload] }, "a1");
+      expect(state.actions[0]).toMatchObject({ path, mimeType: "application/pdf", sha256: createHash("sha256").update("safe file").digest("hex") });
+      setSecret("u-admin", "UPLOAD_TEST", "stored-value-1234");
+      state.uploads.set(path, Buffer.from("file containing stored-value-1234"));
+      expect(await browser.execute({ actions: [{ type: "click", ref: "e2" }, upload] }, "a2")).toContain("stored secret");
+      expect(await browser.execute({ actions: [{ ...upload, path: "../../../private.pdf" }] }, "a3")).toContain("inside the person's home");
+      expect(state.batches).toHaveLength(1);
+      deleteSecret("u-admin", "UPLOAD_TEST");
+      deleteBot(bot.id);
+    });
+  });
 
   test("a check the bot won't guess at hands the screen to the person and ends its part", async () => {
     await withBox(async ({ state }) => {
@@ -6470,10 +6563,12 @@ describe("failed turns, Try again, and taking lines back", () => {
     expect(healthOf(stats, at)).toEqual({
       disk: { total: 100, free: 40 },
       memory: { total: 64, used: 16 },
+      load: [0.5, 0.4, 0.3],
+      cpus: 4,
       people: [
-        { id: "u-health", name: "u-health", bots: 2, screens: 1, memory: 1024, disk: 2048 },
-        { id: work.id, name: "u-health · Work", bots: 0, screens: 0, memory: null, disk: null },
-        { id: "u-gone", name: "Someone no longer on this Gond", bots: 0, screens: 0, memory: 0, disk: 10 },
+        { id: "u-health", name: "u-health", bots: 2, screens: 1, browsers: 1, memory: 1024, disk: 2048 },
+        { id: work.id, name: "u-health · Work", bots: 0, screens: 0, browsers: 0, memory: null, disk: null },
+        { id: "u-gone", name: "Someone no longer on this Gond", bots: 0, screens: 0, browsers: 0, memory: 0, disk: 10 },
       ],
       diskAt: "2026-10-26T09:00:00.000Z",
       at: "2026-10-26T10:00:00.000Z",

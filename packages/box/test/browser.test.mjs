@@ -343,3 +343,48 @@ test("a fresh browser is 70% of the screen and centred above the dock, and every
   assert.deepEqual(filled, ["file:///usr/share/gond/home/index.html", "https://example.com/"]);
   assert.ok(calls.some(([name, url]) => name === "goto" && url === "https://example.com/"));
 });
+
+test("a passive look never launches Chrome, opens a tab, maximizes, switches tabs or adds overlays", async () => {
+  const { context, calls, pages } = fakeContext();
+  const launches = [];
+  const browser = createBrowser({ launch: async (options) => (launches.push(options), context), fill: async () => (calls.push(["maximize"]), false) });
+  const look = () => browser.run(steps({ type: "screenshot" }), { owner: "ada", passive: true });
+  await assert.rejects(look, /control/);
+  assert.deepEqual(launches, []);
+  await browser.run(steps({ type: "navigate", url: "example.com" }), { owner: "ada" });
+  assert.deepEqual(launches, [{ maximized: true }]);
+  assert.deepEqual(windowArgs(1280, 800, true), ["--start-maximized"]);
+  await browser.run(steps({ type: "navigate", url: "other.com" }), { owner: "bo" });
+  pages[0].ariaSnapshot = async () => '- button "Button" [ref=e1] [box=40,40,100,50]';
+  pages[0].evaluate = async (fn) => {
+    if (fn.name) calls.push([fn.name]);
+    return fn.name === "clippedOf" ? [] : { width: 800, height: 600 };
+  };
+  calls.length = 0;
+  const result = await look();
+  assert.equal(result.url, "https://example.com/");
+  assert.match(result.elements.text, /e1 button/);
+  assert.deepEqual(calls, [["clippedOf"]]);
+  await assert.rejects(browser.run(steps({ type: "click", x: 1, y: 2 }), { passive: true }), /control/);
+  pages[0].closed = true;
+  await assert.rejects(look, /No browser page/);
+  assert.equal(pages.length, 2);
+});
+
+test("pixel steps and the final zoom use the page's live viewport", async () => {
+  const { context, calls } = fakeContext();
+  const page = await context.newPage();
+  page.evaluate = async () => ({ width: 1440, height: 650 });
+  page.screenshot = async ({ clip }) => (calls.push(["clip", clip]), Buffer.alloc(0));
+  const browser = createBrowser({ launch: async () => context });
+  const list = parseSteps([
+    { type: "click", x: 1400, y: 700 },
+    { type: "click", points: [[9999, 700], [22, 33]] },
+    { type: "drag", x: 2000, y: 20, to_x: 30, to_y: 800 },
+  ], "browser", { width: 9999, height: 9999 });
+  const result = await browser.run(list, { view: "image", zoom: { x: 1400, y: 740, width: 90, height: 90 } });
+  assert.deepEqual(calls.filter(([type]) => type === "click").map(([, x, y]) => [x, y]), [[1400, 649], [1439, 649], [22, 33]]);
+  assert.equal(result.done.at(-1), "dragged 1439,20 to 30,649");
+  assert.deepEqual(result.zoom, { x: 1400, y: 618, width: 40, height: 32 });
+  assert.deepEqual(calls.at(-1), ["clip", result.zoom]);
+});

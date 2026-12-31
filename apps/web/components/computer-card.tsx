@@ -252,17 +252,24 @@ function Health({ health }: { health: BoxHealth }) {
       <div className="flex flex-col gap-4 text-[14px]">
         <Meter meter={meter({ value: diskUsed, max: disk.total, text: `${percentOf(diskUsed, disk.total)}% used`, left: `${formatBytes(diskUsed)} used`, right: `${formatBytes(disk.free)} free of ${formatBytes(disk.total)}`, tone: diskLow(disk.free, disk.total) ? "warn" : "info" })}>Disk</Meter>
         <Meter meter={meter({ value: memory.used, max: memory.total, text: `${formatBytes(memory.used)} of ${formatBytes(memory.total)}`, left: "Bots and screens", right: `${formatBytes(memoryFree)} free`, tone: memory.total > 0 && memoryFree / memory.total < 0.1 ? "warn" : "info" })}>Memory</Meter>
+        {health.load?.length ? (
+          <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-[12px] text-muted-foreground tabular-nums">
+            <span>Host load (1, 5, 15 min) · {health.load.map((value) => value.toFixed(2)).join(" / ")}</span>
+            <span>{health.cpus} {health.cpus === 1 ? "CPU" : "CPUs"} visible to Gond</span>
+          </div>
+        ) : null}
       </div>
       {health.people.length ? (
-        <div className="flex flex-col gap-1">
+        <div className="@container flex flex-col gap-1">
           <h3 className="text-[13px] font-medium">Who&apos;s using it</h3>
-          {/* Words wrap here, so all five columns fit a phone without scrolling sideways. */}
           <Table className="[&_td]:whitespace-normal [&_th]:whitespace-normal">
             <TableHeader>
               <TableRow>
                 <TableHead>Person</TableHead>
-                <TableHead>Bots running</TableHead>
-                <TableHead>Screens</TableHead>
+                <TableHead className="@lg:hidden">Running</TableHead>
+                <TableHead className="hidden @lg:table-cell">Bots running</TableHead>
+                <TableHead className="hidden @lg:table-cell">Screens</TableHead>
+                <TableHead className="hidden @lg:table-cell">Browsers</TableHead>
                 <TableHead>Memory</TableHead>
                 <TableHead>Disk</TableHead>
               </TableRow>
@@ -271,8 +278,14 @@ function Health({ health }: { health: BoxHealth }) {
               {health.people.map((person) => (
                 <TableRow key={person.id}>
                   <TableCell className="max-w-48 [overflow-wrap:anywhere]">{person.name}</TableCell>
-                  <TableCell>{person.bots}</TableCell>
-                  <TableCell>{person.screens}</TableCell>
+                  <TableCell className="@lg:hidden">
+                    <div>{person.bots} {person.bots === 1 ? "bot" : "bots"}</div>
+                    <div>{person.screens} {person.screens === 1 ? "screen" : "screens"}</div>
+                    <div>{person.browsers} {person.browsers === 1 ? "browser" : "browsers"}</div>
+                  </TableCell>
+                  <TableCell className="hidden @lg:table-cell">{person.bots}</TableCell>
+                  <TableCell className="hidden @lg:table-cell">{person.screens}</TableCell>
+                  <TableCell className="hidden @lg:table-cell">{person.browsers}</TableCell>
                   <TableCell>{person.memory === null ? <NotCounted /> : formatBytes(person.memory)}</TableCell>
                   <TableCell>{person.disk === null ? <NotCounted /> : formatBytes(person.disk)}</TableCell>
                 </TableRow>

@@ -7,6 +7,8 @@ import { labelStep, type StepUpdate } from "./work.ts";
 import { ANTHROPIC_VERSION, CODER_ONLY_TEXT, authHeaders, coderOnlyRefusal, isAnthropicHost, isMiniMaxHost, isOpenAiHost, upstreamUrl } from "./providers.ts";
 
 const MAX_STEPS = 80;
+const MAX_SCREENSHOTS = 4;
+const KEEP_SCREENSHOTS = 2;
 
 // Thinking counts toward it on the models that think (MiniMax M3.1 thinks at its deepest unless told otherwise).
 const MAX_OUTPUT_TOKENS = 16_000;
@@ -565,7 +567,8 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
   const tools = toolList(turn.access, turn.tools, turn.model);
   const media = mediaBlocks(kind, turn.attachments);
   const first = media.length ? [...media, isPlanProvider(kind) ? { type: "input_text", text: turn.prompt } : { type: "text", text: turn.prompt }] : turn.prompt;
-  const messages: unknown[] = [{ role: "user", content: first }];
+  const history: unknown[][] = [[{ role: "user", content: first }]];
+  const screenshots: (() => void)[] = [];
   const maxSteps = turn.maxSteps ?? MAX_STEPS;
 
   const said: string[] = [];
@@ -575,7 +578,7 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
     let answer: Step;
     try {
       const before = said.filter(Boolean);
-      answer = await send(turn, messages, tools, turn.onText && ((text, progress) => turn.onText!(text === null ? null : [...before, text].join("\n\n"), progress)));
+      answer = await send(turn, history.flat(), tools, turn.onText && ((text, progress) => turn.onText!(text === null ? null : [...before, text].join("\n\n"), progress)));
     } catch (error) {
       if (turn.signal?.aborted) return { ok: false, text: "", stopReason: "aborted", error: null };
       throw error;
@@ -591,14 +594,14 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
     if (!answer.calls.length && answer.stopReason === "pause_turn") {
       // The provider's search loop paused; sending its turn back as it is resumes it.
       if (answer.text) said.push(answer.text);
-      messages.push(...answer.raw);
+      history.push(answer.raw);
       continue;
     }
     if (!answer.calls.length) {
       const late = turn.steers?.last() ?? [];
       if (late.length) {
         if (answer.text) said.push(answer.text);
-        messages.push(...answer.raw, { role: "user", content: late.join("\n\n") });
+        history.push(answer.raw, [{ role: "user", content: late.join("\n\n") }]);
         continue;
       }
       const text = [...said, answer.text].filter(Boolean).join("\n\n");
@@ -607,7 +610,7 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
     }
     if (!handsOff) turn.onText?.(null);
     else if (answer.text.trim()) said.push(answer.text.trim());
-    messages.push(...answer.raw);
+    history.push(answer.raw);
     const answers = await Promise.all(
       answer.calls.map(async (call) => {
         const line = toolActivity(call.name, call.input);
@@ -626,7 +629,22 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
         }
       }),
     );
-    messages.push(...stepMessages(kind, answers, turn.steers?.take() ?? []));
+    const steers = turn.steers?.take() ?? [];
+    const batch = history.length;
+    history.push(stepMessages(kind, answers, steers));
+    for (const { call, parts } of answers) {
+      if (call.name !== "browser" && call.name !== "computer") continue;
+      for (const [index, part] of parts.entries()) {
+        if (part.type !== "image") continue;
+        screenshots.push(() => {
+          parts[index] = { type: "text", text: "[Earlier screenshot omitted]" };
+          history[batch] = stepMessages(kind, answers, steers);
+        });
+      }
+    }
+    if (screenshots.length > MAX_SCREENSHOTS) {
+      for (const omit of screenshots.splice(0, screenshots.length - KEEP_SCREENSHOTS)) omit();
+    }
   }
   return { ok: false, text: "", stopReason: "max_steps", error: `The model was still working after ${maxSteps} steps, so the turn was stopped.` };
 }

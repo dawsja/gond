@@ -1,4 +1,5 @@
 import { batchTimeoutMs } from "./computer.mjs";
+import { killTree } from "./bridge.mjs";
 import { takeLines } from "./gond-mcp.mjs";
 
 const BROWSER_IDLE_MS = 30 * 60_000;
@@ -21,7 +22,7 @@ export class BrowserError extends Error {
  * that exits or stops answering is dropped, and the next batch starts another
  * on the same profile.
  */
-export function createBrowsers({ start, idleMs = BROWSER_IDLE_MS, launchMs = LAUNCH_MS, batchMs = batchTimeoutMs, watched = () => false, onEvent = () => undefined, log = () => undefined }) {
+export function createBrowsers({ start, stopChild = (child) => killTree(child, "SIGTERM"), idleMs = BROWSER_IDLE_MS, launchMs = LAUNCH_MS, batchMs = batchTimeoutMs, watched = () => false, onEvent = () => undefined, log = () => undefined }) {
   const hosts = new Map();
 
   const stop = (host) => {
@@ -30,11 +31,7 @@ export function createBrowsers({ start, idleMs = BROWSER_IDLE_MS, launchMs = LAU
     if (hosts.get(host.key) === host) hosts.delete(host.key);
     if (host.dead) return;
     host.dead = true;
-    try {
-      process.kill(-host.child.pid, "SIGTERM");
-    } catch {
-      host.child.kill?.("SIGTERM");
-    }
+    if (host.child.pid && host.child.exitCode === null && !host.child.signalCode) stopChild(host.child, host.user, host.bot);
   };
 
   const fail = (host, reason) => {

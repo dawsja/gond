@@ -159,10 +159,12 @@ export function healthOf(stats: BoxStats, at = new Date()): NonNullable<BoxStatu
   return {
     disk: stats.disk,
     memory: stats.memory,
-    people: stats.people.map(({ id, bots, screens, memory, disk }) => {
+    load: stats.load,
+    cpus: stats.cpus,
+    people: stats.people.map(({ id, bots, screens, browsers, memory, disk }) => {
       const user = getUser(id);
       const name = !user ? "Someone no longer on this Gond" : user.profile.isDefault ? user.name : `${user.name} · ${user.profile.label}`;
-      return { id, name, bots, screens, memory, disk };
+      return { id, name, bots, screens, browsers, memory, disk };
     }),
     diskAt: stats.diskAt,
     at: at.toISOString(),

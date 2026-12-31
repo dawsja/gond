@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { loggable } from "../agents.mjs";
-import { toolResultContent } from "../bridge.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { AgentSession } from "../agents.mjs";
+import { createProtocolLogger, toolResultContent } from "../bridge.mjs";
 import { handleRpc, mcpContent, takeLines } from "../gond-mcp.mjs";
 
 test("line framing scans new chunks, preserves split CRLF and limits each complete or pending frame", () => {
@@ -97,21 +100,25 @@ test("the box takes a string or checked parts as a tool result", () => {
   bad([{ type: "audio", data: PNG }], /Unknown part type/);
 });
 
-test("the protocol log keeps no image bytes, in a prompt or in an echoed tool result", () => {
-  const prompt = { type: "user", message: { role: "user", content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }, { type: "text", text: "look" }] } };
-  assert.deepEqual(loggable(prompt).message.content[0].source.data, "[4 base64 characters]");
-  const echoed = {
-    type: "user",
-    message: {
-      role: "user",
-      content: [{ type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "after" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "BBBBBBBB" } }] }],
-    },
-  };
-  const logged = loggable(echoed);
-  assert.deepEqual(logged.message.content[0].content, [{ type: "text", text: "after" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "[8 base64 characters]" } }]);
-  assert.equal(echoed.message.content[0].content[1].source.data, "BBBBBBBB");
-  const plain = { type: "user", message: { role: "user", content: "hello" } };
-  assert.equal(loggable(plain), plain);
-  const noMessage = { type: "system", subtype: "init" };
-  assert.equal(loggable(noMessage), noMessage);
+test("protocol tracing rotates across agents and keeps no prompts, tool arguments or image bytes", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "gond-log-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "protocol.ndjson");
+  const log = createProtocolLogger(file, 210);
+  const session = new AgentSession({ id: "a", log });
+  session.onMessage({ type: "user", message: { content: [{ type: "text", text: "private" }, { type: "image", source: { data: "AAAA" } }] } });
+  session.onMessage({ type: "user", message: { content: [{ type: "tool_result", content: [{ type: "image", source: { data: "BBBB" } }] }] } });
+  await session.onBridgeMessage({ destroyed: true }, JSON.stringify({ method: "tools/call", params: { arguments: { text: "private" } } }));
+  await log("b", "out", "system");
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["protocol.ndjson", "protocol.ndjson.1"]);
+  const events = [file + ".1", file].flatMap((name) => {
+    assert.ok(fs.statSync(name).size <= 210);
+    return fs.readFileSync(name, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  });
+  assert.deepEqual(events.map(({ at, ...event }) => event), [
+    { id: "a", direction: "out", type: "user" },
+    { id: "a", direction: "out", type: "user" },
+    { id: "a", direction: "mcp", type: "tools/call" },
+    { id: "b", direction: "out", type: "system" },
+  ]);
 });

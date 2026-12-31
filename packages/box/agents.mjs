@@ -276,19 +276,6 @@ export function userMessage(prompt, images = []) {
   return { type: "user", message: { role: "user", content: [...blocks, { type: "text", text: prompt }] } };
 }
 
-export function loggable(message) {
-  const content = message?.message?.content;
-  if (!Array.isArray(content)) return message;
-  return { ...message, message: { ...message.message, content: content.map(withoutData) } };
-}
-
-function withoutData(block) {
-  if (!block || typeof block !== "object") return block;
-  if (block.source?.data) return { ...block, source: { ...block.source, data: `[${block.source.data.length} base64 characters]` } };
-  if (block.type === "tool_result" && Array.isArray(block.content)) return { ...block, content: block.content.map(withoutData) };
-  return block;
-}
-
 export class AgentSession extends BridgedSession {
   constructor(options) {
     super(options);
@@ -381,7 +368,7 @@ export class AgentSession extends BridgedSession {
       if (text) this.turn.onEvent(text);
       return;
     }
-    this.log("out", event.type === "user" ? loggable(event) : event);
+    this.log?.(this.id, "out", event.type);
     if (event.type === "system" && event.subtype === "init") {
       this.sawInit = true;
 
@@ -487,7 +474,7 @@ export class AgentSession extends BridgedSession {
         this.unreported = {};
       }
       const message = userMessage(text, images);
-      this.log("in", loggable(message));
+      this.log?.(this.id, "in", message.type);
       this.input.write({ ...message, session_id: this.sessionId, parent_tool_use_id: null });
     });
   }

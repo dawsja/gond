@@ -104,12 +104,6 @@ const PASTED_MS = 1_200;
 
 const NOTICE_MS = 2_500;
 
-function toBase64(bytes: Uint8Array) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
-}
-
 function fromBase64(data: string) {
   const binary = atob(data);
   const bytes = new Uint8Array(binary.length);
@@ -172,8 +166,8 @@ class SseChannel implements RawChannel {
     try {
       const res = await fetch(`${this.base}/connections/${this.id}/input`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: toBase64(merged) }),
+        headers: { "Content-Type": "application/octet-stream" },
+        body: merged,
       });
       if (!res.ok) throw new Error(`input rejected (${res.status})`);
     } catch (error) {
@@ -389,13 +383,26 @@ export function DesktopView({
   useEffect(() => {
     const node = stage.current;
     if (!node) return;
+    const preview = quality === "thumb";
+    let onScreen = !preview || typeof IntersectionObserver === "undefined";
+    const update = () => setVisible(onScreen && (!preview || !document.hidden) && node.clientWidth > 0 && node.clientHeight > 0);
+    const intersection = onScreen ? null : new IntersectionObserver(([entry]) => {
+      onScreen = Boolean(entry?.isIntersecting);
+      update();
+    });
+    intersection?.observe(node);
+    if (preview) document.addEventListener("visibilitychange", update);
     const observer = new ResizeObserver(() => {
-      setVisible(node.clientWidth > 0 && node.clientHeight > 0);
+      update();
       layout();
     });
     observer.observe(node);
-    return () => observer.disconnect();
-  }, [layout]);
+    return () => {
+      observer.disconnect();
+      intersection?.disconnect();
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, [layout, quality]);
 
   const tellCopied = useCallback(() => {
     const { botId, name } = who.current;
@@ -434,23 +441,24 @@ export function DesktopView({
       const res = await fetch(`${screenUrl(botId)}/connections`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(DEFAULT_SIZE),
+        body: JSON.stringify({ ...DEFAULT_SIZE, preview: quality === "thumb" }),
       });
       const data = (await res.json().catch(() => ({}))) as {
         connection?: { id: string };
         error?: string;
       };
-      if (disposed) return;
       if (!res.ok || !data.connection) {
+        if (disposed) return;
         setStatus("error");
         setMessage(data.error ?? "Couldn't open the screen.");
         return;
       }
+      channel = new SseChannel(screenUrl(botId), data.connection.id);
+      if (disposed) return channel.close();
       setStatus("connecting");
 
       const { default: RFBClient } = await import("@novnc/novnc");
       if (disposed) return;
-      channel = new SseChannel(screenUrl(botId), data.connection.id);
       client = new RFBClient(node, channel, { shared: true });
       client.scaleViewport = true;
       client.resizeSession = false;
@@ -487,6 +495,7 @@ export function DesktopView({
       channel.start();
     };
     open().catch(() => {
+      channel?.close();
       if (disposed) return;
       setStatus("error");
       setMessage("Couldn't reach the screen. Check your connection and try again.");

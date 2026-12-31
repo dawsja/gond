@@ -30,6 +30,17 @@ export function createSessionStore(file, { fs = nodeFs } = {}) {
     }
   };
 
+  const forgetMatching = (user, bot) => {
+    let changed = false;
+    for (const [id, entry] of saved) {
+      if (entry.user !== user) continue;
+      if (bot && (entry.bot ? entry.bot !== bot : !agentOfBot(id, bot))) continue;
+      saved.delete(id);
+      changed = true;
+    }
+    if (changed) write();
+  };
+
   return {
     get(id, user, engine) {
       const entry = saved.get(id);
@@ -37,8 +48,12 @@ export function createSessionStore(file, { fs = nodeFs } = {}) {
     },
     remember(id, entry) {
       const before = JSON.stringify(saved.get(id) ?? null);
-      if (entry && valid(entry)) saved.set(id, { user: entry.user, engine: entry.engine, sessionId: entry.sessionId, ...(typeof entry.backend === "string" && entry.backend.length <= 100 ? { backend: entry.backend } : {}) });
-      else saved.delete(id);
+      if (entry && valid(entry)) {
+        const session = { user: entry.user, engine: entry.engine, sessionId: entry.sessionId };
+        if (entry.bot && !agentOfBot(id, entry.bot)) session.bot = entry.bot;
+        if (typeof entry.backend === "string" && entry.backend.length <= 100) session.backend = entry.backend;
+        saved.set(id, session);
+      } else saved.delete(id);
       if (JSON.stringify(saved.get(id) ?? null) !== before) write();
     },
     /** The model service the agent's session was made on; every session from before this was kept was on the plan. */
@@ -51,15 +66,8 @@ export function createSessionStore(file, { fs = nodeFs } = {}) {
       saved.delete(id);
       write();
     },
-    forgetUser(user) {
-      let changed = false;
-      for (const [id, entry] of saved) {
-        if (entry.user !== user) continue;
-        saved.delete(id);
-        changed = true;
-      }
-      if (changed) write();
-    },
+    forgetBot: (user, bot) => forgetMatching(user, bot),
+    forgetUser: (user) => forgetMatching(user),
     clear() {
       if (!saved.size) return;
       saved.clear();
@@ -67,6 +75,10 @@ export function createSessionStore(file, { fs = nodeFs } = {}) {
     },
     size: () => saved.size,
   };
+}
+
+export function agentOfBot(id, bot) {
+  return id === bot || id.startsWith(`${bot}--`);
 }
 
 const SESSION_ID = /^[A-Za-z0-9-]{1,200}$/;

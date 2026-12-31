@@ -12,16 +12,16 @@ import { CodexSession } from "./codex.mjs";
 import { CODEX_CLI, CodexSignIn, codexStatus, probeCodex } from "./codex-client.mjs";
 import { CLAUDE_BIN, checkClaude } from "./claude.mjs";
 import { AgentSession, PERMISSION_MODES, authStatus, backendOf, forgetClaudeVersion, parseAccess } from "./agents.mjs";
-import { MAX_AGENT_TURN_MS, toolResultContent } from "./bridge.mjs";
+import { EXIT_GRACE_MS, MAX_AGENT_TURN_MS, createProtocolLogger, killTree, toolResultContent } from "./bridge.mjs";
 import { BrowserError, createBrowsers } from "./browser.mjs";
 import { homeUrl, lookOf } from "./home.mjs";
 import { createInputTracker, createRfbReader } from "./recorder.mjs";
 import { createRecordings, RECORDING_ID } from "./recordings.mjs";
-import { clipText, readXclip, VIEWPORT, writeXclip } from "./browser-host.mjs";
-import { PERSON_HAS_CONTROL, ComputerActionError, buttonLeftDown, controlTransition, describeStep, parseRegion, parseSteps, pngSize, settleMs, STEP_TIMEOUT_MS, stepTimeoutMs, thumbSize, usesInput, xdotoolArgv, xdotoolStdin } from "./computer.mjs";
-import { runFileJob } from "./file-job.mjs";
+import { clipText, readXclip, writeXclip } from "./browser-host.mjs";
+import { PERSON_HAS_CONTROL, ComputerActionError, buttonLeftDown, controlTransition, describeStep, desktopShot, parseRegion, parseSteps, pngSize, settleMs, STEP_TIMEOUT_MS, stepTimeoutMs, usesInput, xdotoolArgv, xdotoolStdin } from "./computer.mjs";
+import { fixedFolder, runFileJob } from "./file-job.mjs";
 import { MAX_UPLOAD_BYTES, previewArgv } from "./preview.mjs";
-import { createSessionStore, sessionToStart, turnPrompt, validSessionId } from "./sessions.mjs";
+import { agentOfBot, createSessionStore, sessionToStart, turnPrompt, validSessionId } from "./sessions.mjs";
 import { createHomeSizes, diskOf, memoryByUid, memoryNow } from "./stats.mjs";
 import { createModelLists } from "./models.mjs";
 import { SIGN_IN_COLS, SIGN_IN_KEEP_MS, SIGN_IN_ROWS, SignInJob, needsCode, signInArgv } from "./sign-in.mjs";
@@ -67,12 +67,13 @@ const BROWSER_HOST = path.join(path.dirname(fileURLToPath(import.meta.url)), "br
 const MAX_DESKTOP_CONNECTIONS = 6;
 
 const DESKTOP_START_MS = 30_000;
-// How long a desktop batch on a fresh screen waits for its browser to open before it goes on without it.
 const BROWSER_SHOWN_MS = 20_000;
 const MAX_FRAME_BYTES = 5 * 1024 * 1024;
 
 const DESKTOP_IDLE_MS = 30 * 60 * 1000;
-const SCREENS_PER_PERSON = Math.max(1, Number(process.env.GOND_SCREENS_PER_PERSON) || 3);
+const screenLimit = (value, fallback) => Number.isSafeInteger(Number(value)) && Number(value) > 0 ? Number(value) : fallback;
+const SCREENS_PER_PERSON = screenLimit(process.env.GOND_SCREENS_PER_PERSON, 3);
+const SCREENS_TOTAL = screenLimit(process.env.GOND_SCREENS_TOTAL, 4);
 // The bots' hold lapses when no batch has come for this long, so a turn the API lost can't keep the person out.
 const BOTS_HOLD_MS = 10 * 60 * 1000;
 const VNCCONFIG_MS = 5_000;
@@ -84,6 +85,7 @@ const CONNECTION_CLAIM_MS = 30_000;
 const SCREENSHOT_MS = 10_000;
 
 const SCREENSHOT_GAP_MS = 300;
+const BROWSER_AREA = { width: Number.MAX_SAFE_INTEGER, height: Number.MAX_SAFE_INTEGER };
 
 const SCREEN_TIMING = ["1", "true", "yes", "on"].includes((process.env.GOND_SCREEN_TIMING ?? "").trim().toLowerCase());
 
@@ -142,6 +144,7 @@ function asUser(account) {
 }
 
 const browsers = createBrowsers({
+  stopChild: (child, user, bot) => stopScreenProcess(screenKey({ id: user }, bot), child),
   start: (account, bot) => {
     const screen = screenOf(account, bot);
     if (!screen) throw new HttpError(502, "The screen isn't running");
@@ -374,6 +377,7 @@ export function boxCwd(given, home = AGENT_HOME, forbidden = AGENT_LOGIN_DIRS) {
 
 export function botDir(account, id) {
   if (!ID.test(id)) throw new HttpError(400, "Bad bot id");
+  if (deletingBots.has(screenKey(account, id))) throw new HttpError(409, "That bot is being removed");
   const dir = path.join(account.bots, id);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
@@ -438,7 +442,7 @@ export function capOutput(text, limit = MAX_OUTPUT) {
   };
 }
 
-export function runAsUser(account, argv, { cwd, timeoutMs, env, onChunk, input, signal }) {
+export function runAsUser(account, argv, { cwd, timeoutMs, env, onChunk, onStdout, input, signal }) {
   return new Promise((resolve, reject) => {
     const child = spawn(argv[0], argv.slice(1), {
       cwd,
@@ -458,7 +462,7 @@ export function runAsUser(account, argv, { cwd, timeoutMs, env, onChunk, input, 
       size += chunk.length;
       onChunk?.(chunk);
     };
-    child.stdout.on("data", collect);
+    child.stdout.on("data", onStdout ?? collect);
     child.stderr.on("data", collect);
 
     let timedOut = false;
@@ -801,6 +805,36 @@ const screens = new Map();
 const connections = new Map();
 
 const screenKey = (account, bot) => `${account.id ?? ""}\n${bot}`;
+const deletingBots = new Set();
+const botJobs = new Set();
+
+function screenBusy(screen) {
+  return [...botJobs].some((job) => job.key === screen.key && job.screen);
+}
+
+function trackJob(job) {
+  botJobs.add(job);
+  return job.done.finally(() => botJobs.delete(job));
+}
+
+function botWork(account, bot, run, { stop = new AbortController(), screen = true } = {}) {
+  const key = screenKey(account, bot);
+  if (deletingBots.has(key)) throw new HttpError(409, "That bot is being removed");
+  return trackJob({ key, stop, screen, done: run(stop) });
+}
+
+function stopScreenProcess(key, child, display) {
+  if (!child.pid || child.exitCode !== null || child.signalCode) return;
+  const done = new Promise((resolve) => {
+    const force = setTimeout(() => killTree(child, "SIGKILL"), EXIT_GRACE_MS);
+    child.once("exit", () => {
+      clearTimeout(force);
+      resolve();
+    });
+    killTree(child, "SIGTERM");
+  });
+  void trackJob({ key, done, stopping: true, display });
+}
 
 export function desktopSize(body) {
   const width = Math.min(Math.max(Math.floor(Number(body.width)) || 1280, 640), 4096);
@@ -814,9 +848,20 @@ export function freeDisplay(used, first = DESKTOP_DISPLAY) {
   return display;
 }
 
-export function screenToStop(running, cap, viewers) {
+export function screenToStop(running, cap, viewers, busy = () => false) {
   if (running.length < cap) return undefined;
-  return running.filter((screen) => viewers(screen) === 0 && screen.control.holder === "free").sort((a, b) => a.used - b.used)[0] ?? null;
+  return running.filter((screen) => screen.ready !== false && screen.control.holder === "free" && !busy(screen) && viewers(screen) === 0).sort((a, b) => a.used - b.used)[0] ?? null;
+}
+
+export function screenForSpace(running, user, perPerson, total, viewers, busy) {
+  const own = running.filter((screen) => screen.user === user);
+  if (own.length >= perPerson) return screenToStop(own, perPerson, viewers, busy);
+  return screenToStop(running, total, viewers, busy);
+}
+
+function usingScreen(screen) {
+  const recording = recordings.get(screen.key);
+  return screenBusy(screen) || Boolean(recording && !recording.ended);
 }
 
 function screensOf(account) {
@@ -843,6 +888,9 @@ const PREPARE_SCREEN = 'mkdir -p -m 700 "$1" && if [ -n "$4" ] && [ ! -e "$3" ] 
  * bot had its own becomes the primary bot's, sign-ins and all.
  */
 async function prepareScreen(account, bot, run, primary) {
+  const key = screenKey(account, bot);
+  const stopping = [...botJobs].filter((job) => job.key === key && job.stopping);
+  if (stopping.length) await Promise.all(stopping.map((job) => job.done));
   const profile = path.join(account.browsers, bot);
   const done = await runAsUser(account, ["sh", "-c", PREPARE_SCREEN, "sh", run, account.browser, profile, primary ? "1" : ""], { cwd: account.home, timeoutMs: 10_000 });
   if (done.exitCode !== 0) throw new HttpError(500, `The screen couldn't be set up: ${done.output.trim().slice(-300)}`);
@@ -959,7 +1007,7 @@ function ensureSystemBus() {
   systemBus = child;
 }
 
-async function ensureDesktop(account, bot, body = {}) {
+async function ensureDesktop(account, bot, body = {}, openHome = true) {
   const running = screenOf(account, bot);
   if (running) {
     await running.readyPromise;
@@ -968,18 +1016,21 @@ async function ensureDesktop(account, bot, body = {}) {
   const run = path.join(account.run, "screens", bot);
   fs.mkdirSync(account.run, { recursive: true, mode: 0o700 });
   own(account.run, account);
-  const profile = await prepareScreen(account, bot, run, body.primary === true);
+  const profile = await botWork(account, bot, () => prepareScreen(account, bot, run, body.primary === true));
+  if (deletingBots.has(screenKey(account, bot))) throw new HttpError(409, "That bot is being removed");
   // Another request may have started it while that ran; from here to `screens.set` nothing waits.
   const started = screenOf(account, bot);
   if (started) {
     await started.readyPromise;
     return screenStatus(account, bot);
   }
-  const stop = screenToStop(screensOf(account), SCREENS_PER_PERSON, (screen) => viewersOf(account, screen.bot));
-  if (stop === null) throw new HttpError(429, `${SCREENS_PER_PERSON} of your bots are using their screens; one frees up when a bot finishes.`, "screens_full");
-  if (stop) stopDesktop(account, stop.bot);
+  const stop = screenForSpace([...screens.values()], account.id, SCREENS_PER_PERSON, SCREENS_TOTAL, (screen) => viewersOf({ id: screen.user }, screen.bot), usingScreen);
+  if (stop === null) throw new HttpError(429, "All available screens are in use. Try again when a bot finishes.", "screens_full");
+  if (stop) stopDesktop({ id: stop.user }, stop.bot);
   const { width, height } = desktopSize(body);
-  const display = freeDisplay(new Set([...screens.values()].map((screen) => screen.display)));
+  const used = new Set([...screens.values()].map((screen) => screen.display));
+  for (const job of botJobs) if (job.display !== undefined) used.add(job.display);
+  const display = freeDisplay(used);
   ensureSystemBus();
   const child = spawn("bash", [DESKTOP_SCRIPT], {
     cwd: account.home,
@@ -1015,8 +1066,7 @@ async function ensureDesktop(account, bot, body = {}) {
     botsHold: null,
     viewerInput: 1,
     lastShot: 0,
-    browserReady: Promise.resolve(),
-    browserShown: false,
+    browserReady: null,
   };
   screens.set(screen.key, screen);
   let log = "";
@@ -1031,10 +1081,11 @@ async function ensureDesktop(account, bot, body = {}) {
       recordings.forget(screen.key);
       screens.delete(screen.key);
       browsers.close(account.id, bot);
+      for (const connection of connections.values()) if (connection.user === account.id && connection.bot === bot) closeConnection(connection.id);
+      console.warn(`[box] ${account.name}'s screen for ${bot} exited (${signal ?? code}): ${log.trim().slice(-500)}`);
     }
     if (screen.idle) clearTimeout(screen.idle);
-    for (const connection of connections.values()) if (connection.user === account.id && connection.bot === bot) closeConnection(connection.id);
-    if (unexpected) console.warn(`[box] ${account.name}'s screen for ${bot} exited (${signal ?? code}): ${log.trim().slice(-500)}`);
+    if (screen.botsHold) clearTimeout(screen.botsHold);
   });
   child.on("error", (error) => console.error(`[box] ${account.name}'s screen for ${bot} failed to start`, error));
 
@@ -1045,6 +1096,7 @@ async function ensureDesktop(account, bot, body = {}) {
       try {
         const probe = await connectVnc(vncSocketPath(screen));
         probe.destroy();
+        if (screens.get(screen.key) !== screen) continue;
         screen.ready = true;
         touchDesktop(account, bot);
         return;
@@ -1052,18 +1104,17 @@ async function ensureDesktop(account, bot, body = {}) {
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
     }
-    stopDesktop(account, bot);
+    if (screens.get(screen.key) === screen) stopDesktop(account, bot);
     throw new HttpError(504, "The screen didn't start in time");
   })();
   await screen.readyPromise;
-  // Every fresh screen shows its bot's browser on the homepage, for whoever looks first; a desktop batch waits for it (`browserShown`).
-  screen.browserReady = browsers.open(account, bot, homeUrl(lookOf(body))).catch((error) => console.warn(`[box] ${account.name}'s browser for ${bot} didn't open: ${error.message}`));
+  if (openHome) screen.browserReady = browsers.open(account, bot, homeUrl(lookOf(body))).catch((error) => console.warn(`[box] ${account.name}'s browser for ${bot} didn't open: ${error.message}`));
   return screenStatus(account, bot);
 }
 
 /** Waits for a fresh screen's browser to be up and drawn, so a desktop screenshot never comes before the window does. */
 async function browserShown(account, screen) {
-  if (screen.browserShown) return;
+  if (!screen.browserReady) return;
   const deadline = Date.now() + BROWSER_SHOWN_MS;
   let timer;
   await Promise.race([screen.browserReady, new Promise((resolve) => (timer = setTimeout(resolve, BROWSER_SHOWN_MS)))]);
@@ -1071,13 +1122,14 @@ async function browserShown(account, screen) {
   // Chrome answers before its window is mapped, and the window manager then maximizes it: wait for one size twice running.
   let last = null;
   while (Date.now() < deadline) {
+    if (screens.get(screen.key) !== screen) throw new HttpError(409, "The screen was turned off");
     const found = await runAsUser(account, ["xdotool", "search", "--onlyvisible", "--class", "google-chrome|chromium", "getwindowgeometry", "%@"], { cwd: account.home, timeoutMs: 2_000, env: displayEnv(screen) }).catch(() => ({ exitCode: 1, output: "" }));
     const now = found.exitCode === 0 ? found.output.trim() : null;
     if (now && now === last) break;
     last = now;
     await new Promise((resolve) => setTimeout(resolve, 250));
   }
-  screen.browserShown = true;
+  screen.browserReady = null;
 }
 
 function touchDesktop(account, bot) {
@@ -1086,7 +1138,10 @@ function touchDesktop(account, bot) {
   screen.used = Date.now();
   if (screen.idle) clearTimeout(screen.idle);
   screen.idle = null;
-  if (viewersOf(account, bot) === 0) screen.idle = setTimeout(() => stopDesktop(account, bot), DESKTOP_IDLE_MS);
+  if (viewersOf(account, bot) === 0) screen.idle = setTimeout(() => {
+    if (usingScreen(screen)) touchDesktop(account, bot);
+    else stopDesktop(account, bot);
+  }, DESKTOP_IDLE_MS);
 }
 
 /**
@@ -1108,17 +1163,7 @@ function stopDesktop(account, bot, { suspend = false } = {}) {
   if (!current) return { ok: true };
   if (current.idle) clearTimeout(current.idle);
   if (current.botsHold) clearTimeout(current.botsHold);
-  try {
-    process.kill(-current.child.pid, "SIGTERM");
-  } catch {
-  }
-  const force = setTimeout(() => {
-    try {
-      process.kill(-current.child.pid, "SIGKILL");
-    } catch {
-    }
-  }, 5000);
-  current.child.once("exit", () => clearTimeout(force));
+  stopScreenProcess(current.key, current.child, current.display);
   return { ok: true };
 }
 
@@ -1126,8 +1171,9 @@ async function createConnection(account, bot, body) {
   if (viewersOf(account) >= MAX_DESKTOP_CONNECTIONS) {
     throw new HttpError(429, `At most ${MAX_DESKTOP_CONNECTIONS} screen viewers at once`);
   }
-  await ensureDesktop(account, bot, body);
+  await ensureDesktop(account, bot, body, body.preview !== true);
   const screen = screenOf(account, bot);
+  if (!screen) throw new HttpError(409, "The screen was turned off");
   let socket;
   try {
     socket = await connectVnc(vncSocketPath(screen));
@@ -1135,6 +1181,10 @@ async function createConnection(account, bot, body) {
     throw new HttpError(502, `Could not reach the screen's VNC server: ${error.message}`);
   }
   const id = randomBytes(8).toString("hex");
+  if (screenOf(account, bot) !== screen) {
+    socket.destroy();
+    throw new HttpError(409, "The screen was turned off");
+  }
   // Every viewer's input is read from its first byte, so a recording started later still knows where each message begins.
   const connection = { id, user: account.id, bot, socket, response: null, claim: null, rfb: createRfbReader(), tracker: createInputTracker() };
   socket.pause();
@@ -1249,6 +1299,7 @@ async function recordingRoute(request, response, account, bot, rest) {
     const screen = screenOf(account, bot);
     if (!screen) throw new HttpError(502, "The screen isn't running");
     await browserShown(account, screen);
+    if (screens.get(key) !== screen) throw new HttpError(409, "The screen was turned off");
     try {
       return await recordings.start({ key, user: account.id, bot, id: body.id, replace: body.replace === true });
     } catch (error) {
@@ -1324,7 +1375,10 @@ async function desktopRoute(request, response, parts, account) {
   if (parts[2] !== "connections") throw new HttpError(404, "Not found");
   const id = parts[3];
   const action = parts[4];
-  if (request.method === "POST" && !id) return createConnection(account, bot, await readJson(request));
+  if (request.method === "POST" && !id) {
+    const body = await readJson(request);
+    return botWork(account, bot, () => createConnection(account, bot, body));
+  }
   if (!id) throw new HttpError(404, "Not found");
   const connection = existingConnection(account, bot, id);
   if (request.method === "DELETE" && !action) return closeConnection(id);
@@ -1333,9 +1387,14 @@ async function desktopRoute(request, response, parts, account) {
     return STREAMED;
   }
   if (request.method === "POST" && action === "input") {
-    const body = await readJson(request);
-    if (typeof body.data !== "string") throw new HttpError(400, "Missing data");
-    const bytes = Buffer.from(body.data, "base64");
+    let bytes;
+    if (request.headers["content-type"]?.split(";")[0].trim() === "application/octet-stream") {
+      bytes = await readBytes(request, MAX_BODY_BYTES);
+    } else {
+      const body = await readJson(request);
+      if (typeof body.data !== "string") throw new HttpError(400, "Missing data");
+      bytes = Buffer.from(body.data, "base64");
+    }
     connection.socket.write(bytes);
     teachInput(account, bot, connection, bytes);
     return { ok: true };
@@ -1372,43 +1431,29 @@ function readFrame(dir, name) {
   return data?.[0] === 0xff && data[1] === 0xd8 ? data : null;
 }
 
-function readShot(dir, name) {
-  const { misplaced, data } = readPlacedFile(dir, name);
-  if (misplaced) throw new HttpError(500, "The screenshot folder isn't where it should be");
-  return data && pngSize(data) ? data : null;
-}
-
-async function takeScreenshot(account, desktop, signal) {
+async function takeScreenshot(account, desktop, signal, full) {
   const gap = desktop.lastShot + SCREENSHOT_GAP_MS - Date.now();
   if (gap > 0) await new Promise((resolve) => setTimeout(resolve, gap));
+  if (signal.aborted) throw new HttpError(499, "The request was closed");
   desktop.lastShot = Date.now();
-  const dir = path.join(desktop.run, "computer");
-  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-  own(dir, account);
-  const shot = path.join(dir, "shot.png");
-  const thumb = path.join(dir, "shot-thumb.png");
-  const size = thumbSize(desktop);
-  const wantThumb = size.width !== desktop.width || size.height !== desktop.height;
-  const scrot = (args) => runAsUser(account, ["scrot", "-o", ...args, shot], { cwd: account.home, timeoutMs: SCREENSHOT_MS, env: displayEnv(desktop), signal });
-  let result = await scrot(wantThumb ? ["-t", `${size.width}x${size.height}`] : []);
-  try {
-    let full = readShot(dir, "shot.png");
-    if (!full && wantThumb && !signal?.aborted) {
-      result = await scrot([]);
-      full = readShot(dir, "shot.png");
-    }
-    if (!full) throw new HttpError(502, `The screenshot failed: ${result.output.trim().slice(-300) || `scrot exited ${result.exitCode}`}`);
-    const small = readShot(dir, "shot-thumb.png") ?? full;
-    const measured = pngSize(small);
-    return { image: small, width: measured.width, height: measured.height, full };
-  } finally {
-    for (const file of [shot, thumb]) {
-      try {
-        fs.rmSync(file, { force: true });
-      } catch {
-      }
-    }
+  const { width, height, argv } = desktopShot(desktop, full);
+  const limit = width * height * 4 + 65536;
+  const chunks = [];
+  let bytes = 0;
+  const result = await runAsUser(account, argv, {
+    cwd: account.home, timeoutMs: SCREENSHOT_MS, env: displayEnv(desktop), signal,
+    onStdout(chunk) {
+      bytes += chunk.length;
+      if (bytes <= limit) chunks.push(chunk);
+    },
+  });
+  if (signal.aborted) throw new HttpError(499, "The request was closed");
+  const image = bytes <= limit ? Buffer.concat(chunks) : null;
+  const measured = pngSize(image);
+  if (result.exitCode !== 0 || measured?.width !== width || measured.height !== height) {
+    throw new HttpError(502, `The screenshot failed: ${result.output.trim().slice(-300) || "invalid desktop image"}`);
   }
+  return { image, width, height };
 }
 
 /**
@@ -1422,25 +1467,32 @@ async function computerRoute(request, response, account) {
   if (typeof body.bot !== "string" || !ID.test(body.bot)) throw new HttpError(400, "Bad bot id");
   const timer = screenTimer(body.target ?? "desktop", body.bot);
   try {
-    return await runBatch(body, response, account, timer);
+    return await botWork(account, body.bot, (stop) => runBatch(body, response, account, timer, stop));
   } finally {
     timer.log(body.steps);
   }
 }
 
-async function runBatch(body, response, account, timer) {
+async function runBatch(body, response, account, timer, abort) {
+  response.on("close", () => {
+    if (!response.writableFinished) abort.abort();
+  });
   if (body.saveTo !== undefined && typeof body.saveTo !== "string") throw new HttpError(400, "saveTo must be a path");
   const target = body.target ?? "desktop";
   const saveTo = body.saveTo ? writableInsideHome(body.saveTo, account.home, forbiddenIn(account)) : null;
-  await ensureDesktop(account, body.bot, { primary: body.primary === true, name: body.name, color: body.color });
+  await ensureDesktop(account, body.bot, { primary: body.primary === true }, false);
   const desktop = screenOf(account, body.bot);
   if (!desktop) throw new HttpError(502, "The screen isn't running");
-  if (target !== "browser") await browserShown(account, desktop);
+  if (target === "desktop" && !desktop.lastShot && !browsers.running(account.id, body.bot)) {
+    await runAsUser(account, ["xdotool", "search", "--sync", "--onlyvisible", "--class", "^xfdesktop$"], { cwd: account.home, timeoutMs: 2_000, env: displayEnv(desktop), signal: abort.signal }).catch(() => undefined);
+  }
+  if (abort.signal.aborted) throw new HttpError(499, "The request was closed");
+  if (screenOf(account, body.bot) !== desktop) throw new HttpError(409, "The screen was turned off");
   timer.mark("screen ready");
   touchDesktop(account, body.bot);
   let steps;
   try {
-    steps = parseSteps(body.steps, target, target === "browser" ? VIEWPORT : desktop);
+    steps = parseSteps(body.steps, target, target === "browser" ? BROWSER_AREA : desktop);
   } catch (error) {
     if (error instanceof ComputerActionError) throw new HttpError(400, error.message);
     throw error;
@@ -1452,7 +1504,7 @@ async function runBatch(body, response, account, timer) {
     if (target !== "browser") throw new HttpError(400, "zoom is for the browser tool: the page's pixels, and one picture back");
     if (view === "text") throw new HttpError(400, "zoom needs a picture: use view both or image");
     try {
-      zoom = parseRegion(body.zoom, VIEWPORT);
+      zoom = parseRegion(body.zoom, BROWSER_AREA);
     } catch (error) {
       if (error instanceof ComputerActionError) throw new HttpError(400, error.message);
       throw error;
@@ -1460,12 +1512,8 @@ async function runBatch(body, response, account, timer) {
   }
   if (body.since !== undefined && body.since !== null && (typeof body.since !== "string" || body.since.length > 40)) throw new HttpError(400, "since must be the id of an element list");
   if (body.marks !== undefined && typeof body.marks !== "boolean") throw new HttpError(400, "marks must be true or false");
-  for (const step of steps) if (step.type === "upload") step.path = insideHome(step.path.replace(/^~\//, ""), account.home, forbiddenIn(account));
+  for (const step of steps) if (step.type === "upload") step.source = realInsideHome(step.path, account.home, forbiddenIn(account));
 
-  const abort = new AbortController();
-  response.on("close", () => {
-    if (!response.writableFinished) abort.abort();
-  });
   if (usesInput(steps)) {
     if (desktop.control.holder === "person") throw new HttpError(409, PERSON_HAS_CONTROL, "person_has_control");
     await changeControl(account, desktop, "bots", desktop.control.holder === "bots" ? desktop.control.by : body.bot);
@@ -1480,7 +1528,9 @@ async function runBatch(body, response, account, timer) {
   if (target === "browser") {
     let result;
     try {
-      result = await browsers.run(account, steps, abort.signal, { view, format: saveTo || zoom ? "png" : "jpeg", bot: body.bot, zoom, since: body.since ?? null, marks: body.marks !== false });
+      const passive = desktop.control.holder === "person";
+      if (passive && !browsers.running(account.id, body.bot)) throw new HttpError(409, PERSON_HAS_CONTROL, "person_has_control");
+      result = await browsers.run(account, steps, abort.signal, { view, format: saveTo || zoom ? "png" : "jpeg", bot: body.bot, zoom, since: body.since ?? null, marks: body.marks !== false, passive });
       timer.mark("browser");
     } catch (error) {
       if (error instanceof BrowserError) throw new HttpError(error.status, error.message);
@@ -1494,6 +1544,7 @@ async function runBatch(body, response, account, timer) {
   const done = [];
   const outputs = [];
   let failed = null;
+  let pointer = null;
   const xclip = { ...asUser(account), env: agentEnv(account, displayEnv(desktop)), cwd: account.home, detached: true };
   for (const [index, step] of steps.entries()) {
     if (abort.signal.aborted) throw new HttpError(499, "The request was closed");
@@ -1518,7 +1569,7 @@ async function runBatch(body, response, account, timer) {
       done.push(describeStep(step));
       continue;
     }
-    const argv = xdotoolArgv(step);
+    const argv = xdotoolArgv(step, pointer);
     if (argv) {
       const result = await runAsUser(account, argv, { cwd: account.home, timeoutMs: stepTimeoutMs(step), env: displayEnv(desktop), input: xdotoolStdin(step), signal: abort.signal });
       desktop.buttonDown = buttonLeftDown(argv, result.exitCode === 0, desktop.buttonDown);
@@ -1527,6 +1578,7 @@ async function runBatch(body, response, account, timer) {
         failed = { index, message: result.output.trim().slice(-300) || `xdotool exited ${result.exitCode}` };
         break;
       }
+      pointer = step.to ?? step.points?.at(-1) ?? step.at ?? pointer;
     }
     done.push(describeStep(step));
   }
@@ -1535,9 +1587,9 @@ async function runBatch(body, response, account, timer) {
   const delay = settleMs(steps);
   if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
   timer.mark("settle");
-  const shot = await takeScreenshot(account, desktop, abort.signal);
+  const shot = await takeScreenshot(account, desktop, abort.signal, Boolean(saveTo));
   timer.mark("screenshot");
-  if (saveTo) return saved(shot.full, { done, error: failed, outputs });
+  if (saveTo) return saved(shot.image, { done, error: failed, outputs });
   return answer({ image: shot.image.toString("base64"), mime: "image/png", width: shot.width, height: shot.height, done, error: failed, outputs });
 }
 
@@ -1589,12 +1641,52 @@ function refuseWhileUpdating() {
 }
 
 async function closeAgent(id, agent, { keepSession }) {
-  agents.delete(id);
+  if (agents.get(id) === agent) agents.delete(id);
   await agent.close({ keepSession });
 }
 
 async function closeAgentsOf(account, options) {
   for (const [id, agent] of [...agents]) if (agent.user === account.id) await closeAgent(id, agent, options);
+}
+
+async function removeOldProtocolLogs(account, bot) {
+  const folder = fixedFolder(path.join(account.bots, ".protocol"));
+  if (!folder) return;
+  try {
+    for await (const entry of await fs.promises.opendir(folder.path)) {
+      const id = /^([A-Za-z0-9_-]+)\.ndjson(?:\.1)?$/.exec(entry.name)?.[1];
+      if (!id || !agentOfBot(id, bot) || entry.isDirectory()) continue;
+      await fs.promises.unlink(path.join(folder.path, entry.name)).catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+      });
+    }
+  } finally {
+    folder.close();
+  }
+}
+
+async function removeBot(account, bot, keepFiles) {
+  const key = screenKey(account, bot);
+  if (deletingBots.has(key)) throw new HttpError(409, "That bot is being removed");
+  deletingBots.add(key);
+  try {
+    stopDesktop(account, bot);
+    const jobs = [...botJobs].filter((job) => job.key === key);
+    const mine = (agent) => agent.user === account.id && agent.bot === bot;
+    const close = (agent) => closeAgent(agent.id, agent, { keepSession: false });
+    const closing = [...agents.values()].filter((agent) => mine(agent) && agent.turn).map(close);
+    for (const job of jobs) job.stop?.abort();
+    await Promise.all([...closing, Promise.allSettled(jobs.map((job) => job.done))]);
+    await Promise.all([...agents.values()].filter(mine).map(close));
+    sessions.forgetBot(account.id, bot);
+    memoryFolded.delete(key);
+    await removeOldProtocolLogs(account, bot);
+    const folders = [account.browsers, path.join(account.cache, "gond-browser-bots"), path.join(account.run, "screens")];
+    if (!keepFiles) folders.push(account.bots);
+    return await fileJob(account, { op: "delete-bot", bot, folders });
+  } finally {
+    deletingBots.delete(key);
+  }
 }
 
 async function pauseEverything() {
@@ -1787,15 +1879,21 @@ export const MODEL_ID = /^(?:[A-Za-z0-9._:/-]{1,120}(?:\[1m\])?)?$/;
 const agents = new Map();
 const activeTurns = new Map();
 const sessions = createSessionStore(path.join(STATE_DIR, "sessions.json"));
+const protocolLog = process.env.GOND_PROTOCOL_LOG === "1" ? createProtocolLogger(path.join(STATE_DIR, "protocol.ndjson")) : null;
+
+function evictIdle(agent) {
+  if (agents.get(agent.id) === agent && !activeTurns.has(agent.id) && !agent.running && !agent.turn) agents.delete(agent.id);
+}
 
 function rememberSession(agent) {
-  sessions.remember(agent.id, agent.sessionId ? { user: agent.user, engine: agent.engine, sessionId: agent.sessionId, backend: agent.backend } : null);
+  if (agents.get(agent.id) !== agent) return;
+  sessions.remember(agent.id, agent.sessionId ? { user: agent.user, bot: agent.bot, engine: agent.engine, sessionId: agent.sessionId, backend: agent.backend } : null);
 }
 
 async function agentFor(account, id, bot, engine = "claude", start = {}) {
   if (!ID.test(id)) throw new HttpError(400, "Bad agent id");
   let agent = agents.get(id);
-  if (agent && agent.user !== account.id) throw new HttpError(404, "No such agent");
+  if (agent && (agent.user !== account.id || agent.bot !== bot)) throw new HttpError(404, "No such agent");
   if (agent && agent.engine !== engine) {
     await closeAgent(id, agent, { keepSession: false });
     sessions.forget(id);
@@ -1810,10 +1908,12 @@ async function agentFor(account, id, bot, engine = "claude", start = {}) {
       ...asUser(account),
       socketDir: AGENT_SOCKET_DIR,
       mcpScript: GOND_MCP_SCRIPT,
-      logDir: path.join(account.bots, ".protocol"),
+      log: protocolLog,
+      onIdle: evictIdle,
       onWarning: (text) => console.warn(`[box] ${id}: ${text}`),
     });
     agent.user = account.id;
+    agent.bot = bot;
     const resume = sessionToStart(start.session, sessions, { id, user: account.id, engine, backend: backendOf(start.access) });
     agent.sessionId = resume.sessionId;
     agent.backend = resume.backend;
@@ -1847,11 +1947,7 @@ function ownAgent(account, id) {
   return agent && agent.user === account.id ? agent : undefined;
 }
 
-async function agentTurnRoute(request, response, id, account, stop) {
-  // First, before any await: an API that hangs up while the session starts
-  // (a stop) must still stop the turn, which then refuses to begin.
-  response.on("close", () => stop.abort());
-  const body = await readJson(request, MAX_TURN_BODY_BYTES);
+async function agentTurnRoute(body, response, id, account, stop) {
   const engine = body.engine ?? "claude";
   if (!Object.hasOwn(ENGINES, engine)) throw new HttpError(400, "Unknown engine");
 
@@ -1859,7 +1955,6 @@ async function agentTurnRoute(request, response, id, account, stop) {
   if (typeof body.prompt !== "string" || !body.prompt.trim()) throw new HttpError(400, "Missing prompt");
   if (body.followUp !== undefined && typeof body.followUp !== "string") throw new HttpError(400, "Bad follow-up");
   if (!validSessionId(body.session)) throw new HttpError(400, "Bad session");
-  if (typeof body.bot !== "string" || !ID.test(body.bot)) throw new HttpError(400, "Bad bot id");
   const systemPrompt = typeof body.systemPrompt === "string" ? body.systemPrompt : "";
   const tools = Array.isArray(body.tools) ? body.tools.filter((tool) => tool && typeof tool.name === "string") : [];
   const maxTurns = Number.isInteger(body.maxTurns) && body.maxTurns > 0 ? Math.min(body.maxTurns, 500) : null;
@@ -1916,10 +2011,15 @@ async function agentRoute(request, response, parts, account) {
     if (activeTurns.has(id)) throw new HttpError(409, "This bot is already answering");
     const stop = new AbortController();
     activeTurns.set(id, stop);
+    response.on("close", () => stop.abort());
     try {
-      return await agentTurnRoute(request, response, id, account, stop);
+      const body = await readJson(request, MAX_TURN_BODY_BYTES);
+      if (typeof body.bot !== "string" || !ID.test(body.bot)) throw new HttpError(400, "Bad bot id");
+      return await botWork(account, body.bot, () => agentTurnRoute(body, response, id, account, stop), { stop, screen: false });
     } finally {
       activeTurns.delete(id);
+      const agent = ownAgent(account, id);
+      if (agent && !agent.running) await agent.close().then(() => evictIdle(agent)).catch((error) => agent.onWarning(error.message));
     }
   }
   if (request.method === "POST" && action === "tool-result") {
@@ -2045,19 +2145,10 @@ async function route(request, response, url) {
     return { models: await enginesModels(account, parts[1]) };
   }
 
-  if (parts.length === 2 && parts[0] === "bots") {
+  if (parts[0] === "bots" && (parts.length === 2 || (parts.length === 3 && parts[2] === "runtime"))) {
     if (!ID.test(parts[1])) throw new HttpError(400, "Bad bot id");
-    if (request.method === "POST") return { ok: true, dir: botDir(account, parts[1]) };
-    if (request.method === "DELETE") {
-      for (const [id, agent] of [...agents]) {
-        if (agent.user === account.id && (id === parts[1] || id.startsWith(`${parts[1]}--`))) {
-          await closeAgent(id, agent, { keepSession: false });
-          sessions.forget(id);
-        }
-      }
-
-      return fileJob(account, { op: "delete", path: path.join(account.bots, parts[1]) });
-    }
+    if (request.method === "POST" && parts.length === 2) return { ok: true, dir: botDir(account, parts[1]) };
+    if (request.method === "DELETE") return removeBot(account, parts[1], parts[2] === "runtime");
   }
 
   if (request.method === "POST" && parts.length === 1 && parts[0] === "exec") {

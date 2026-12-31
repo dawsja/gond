@@ -118,8 +118,8 @@ async function request(config: BoxConfig, route: string, init: { method: string;
 async function call<T>(config: BoxConfig, method: string, route: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal): Promise<T> {
   const res = await request(config, route, {
     method,
-    headers: { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    headers: { "Content-Type": body instanceof ArrayBuffer ? "application/octet-stream" : "application/json" },
+    body: body instanceof ArrayBuffer ? new Uint8Array(body) : body === undefined ? undefined : JSON.stringify(body),
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
   });
   const data = (await res.json().catch(() => ({}))) as { error?: string; code?: string } & T;
@@ -238,13 +238,21 @@ export function readBoxFile(config: BoxConfig, filePath: string): Promise<{ cont
   return call(config, "GET", `/files?path=${encodeURIComponent(filePath)}`);
 }
 
-export async function readBoxFileBytes(config: BoxConfig, filePath: string): Promise<Uint8Array> {
-  const res = await request(config, `/files/raw?path=${encodeURIComponent(filePath)}`, { method: "GET", signal: AbortSignal.timeout(120_000) });
+export async function readBoxFileBytes(config: BoxConfig, filePath: string, { signal, maxBytes = Infinity }: { signal?: AbortSignal; maxBytes?: number } = {}): Promise<Uint8Array> {
+  const deadline = AbortSignal.timeout(120_000);
+  const res = await request(config, `/files/raw?path=${encodeURIComponent(filePath)}`, { method: "GET", signal: signal ? AbortSignal.any([signal, deadline]) : deadline });
   if (!res.ok) {
     const data = (await res.json().catch(() => ({}))) as { error?: string };
     throw new BoxError(data.error ?? `Box request failed (${res.status})`, res.status);
   }
-  return new Uint8Array(await res.arrayBuffer());
+  const tooLarge = () => new BoxError(`Choose a file of ${maxBytes / 1024 / 1024} MB or less.`, 413);
+  if (Number(res.headers.get("content-length")) > maxBytes) {
+    await res.body?.cancel();
+    throw tooLarge();
+  }
+  const bytes = await res.arrayBuffer();
+  if (bytes.byteLength > maxBytes) throw tooLarge();
+  return new Uint8Array(bytes);
 }
 
 export function writeBoxFile(config: BoxConfig, filePath: string, content: string): Promise<{ ok: true }> {
@@ -300,8 +308,8 @@ export function ensureBotHome(config: BoxConfig, botId: string): Promise<{ ok: t
   return call(config, "POST", `/bots/${botId}`);
 }
 
-export async function deleteBotHome(config: BoxConfig, botId: string): Promise<void> {
-  await call(config, "DELETE", `/bots/${botId}`);
+export async function deleteBotHome(config: BoxConfig, botId: string, keepFiles = false): Promise<void> {
+  await call(config, "DELETE", `/bots/${botId}${keepFiles ? "/runtime" : ""}`, undefined, 120_000);
 }
 
 export async function openBoxStream(config: BoxConfig, route: string, signal?: AbortSignal, body?: unknown): Promise<Response> {
@@ -485,7 +493,7 @@ export function desktopScreens(config: BoxConfig): Promise<{ screens: DesktopSta
  * `primary` on the first start of the primary bot's screen hands it the browser profile from before each bot had its own;
  * `name` and `color` put the bot on its browser's homepage.
  */
-type ScreenStart = { width: number; height: number; primary?: boolean; name?: string; color?: string };
+type ScreenStart = { width: number; height: number; primary?: boolean; name?: string; color?: string; preview?: boolean };
 
 export function startDesktop(config: BoxConfig, bot: string, body: ScreenStart): Promise<DesktopStatus> {
   return call(config, "POST", screenPath(bot), body, 45_000);
@@ -499,8 +507,8 @@ export function connectDesktop(config: BoxConfig, bot: string, body: ScreenStart
   return call(config, "POST", `${screenPath(bot)}/connections`, body, 45_000);
 }
 
-export function desktopInput(config: BoxConfig, bot: string, id: string, data: string): Promise<{ ok: true }> {
-  return call(config, "POST", `${screenPath(bot)}/connections/${id}/input`, { data });
+export function desktopInput(config: BoxConfig, bot: string, id: string, data: string | ArrayBuffer): Promise<{ ok: true }> {
+  return call(config, "POST", `${screenPath(bot)}/connections/${id}/input`, typeof data === "string" ? { data } : data);
 }
 
 export async function disconnectDesktop(config: BoxConfig, bot: string, id: string): Promise<void> {

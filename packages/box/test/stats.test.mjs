@@ -3,7 +3,7 @@ import { test } from "node:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { cgroupMemory, createHomeSizes, memoryByUid, parseDu, parseProcStatus, rssByUid } from "../stats.mjs";
+import { cgroupMemory, createHomeSizes, homeRoots, memoryByUid, parseDu, parseProcStatus } from "../stats.mjs";
 
 const status = (uid, rss) => `Name:\tnode\nState:\tS (sleeping)\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nGid:\t${uid}\t${uid}\t${uid}\t${uid}\n${rss === null ? "" : `VmRSS:\t   ${rss} kB\n`}Threads:\t1\n`;
 
@@ -14,8 +14,21 @@ test("a process's status gives its real uid and resident bytes", () => {
   assert.equal(parseProcStatus("garbage"), null);
 });
 
-test("resident memory adds up per uid", () => {
-  const sums = rssByUid([status(2001, 100), status(2001, 50), status(2002, 10), "nonsense"]);
+test("memory adds up per uid, sharing pages by PSS and falling back to RSS per process", async (t) => {
+  const proc = fs.mkdtempSync(path.join(os.tmpdir(), "gond-proc-"));
+  t.after(() => fs.rmSync(proc, { recursive: true, force: true }));
+  const writeProc = (pid, text, rollup) => {
+    const dir = path.join(proc, String(pid));
+    fs.mkdirSync(dir);
+    fs.writeFileSync(path.join(dir, "status"), text);
+    if (rollup) fs.writeFileSync(path.join(dir, "smaps_rollup"), rollup);
+  };
+  writeProc(1, status(2001, 250), "Rss: 250 kB\nPss:   100 kB\nPss_Anon: 90 kB\n");
+  writeProc(2, status(2001, 50));
+  writeProc(3, status(2002, 10), "Pss_File: 8 kB\n");
+  writeProc(4, status(2002, 60), "Pss: 0 kB\n");
+  writeProc(5, "nonsense");
+  const sums = await memoryByUid(proc);
   assert.equal(sums.get(2001), 150 * 1024);
   assert.equal(sums.get(2002), 10 * 1024);
   assert.equal(sums.size, 2);
@@ -44,7 +57,14 @@ test("cgroup memory reads the limit, or the machine's total when there is none",
   assert.equal(cgroupMemory("lots", "1", 8), null);
 });
 
-test("du's total is the first number it prints", () => {
+test("du counts other filesystems under the home exactly once and skips links", async () => {
+  const home = path.resolve("/home/agent");
+  const roots = await homeRoots(home, async (dir) => ({
+    dev: dir === home || path.basename(dir) === ".cache" ? 1 : 2,
+    isDirectory: () => path.basename(dir) !== ".claude",
+  }));
+  assert.deepEqual(roots, [home, path.join(home, ".bots")]);
+  assert.equal(parseDu("123456\t/home/agent\n44\t/home/agent/.bots\n"), 123500);
   assert.equal(parseDu("123456\t/home/ada\n"), 123456);
   assert.equal(parseDu("du: cannot read directory\n"), null);
   assert.equal(parseDu(""), null);

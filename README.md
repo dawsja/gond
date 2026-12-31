@@ -228,7 +228,9 @@ need. These also work in `.env`, and nothing needs them:
 | `GOND_SHOPPING_PREVIEW` | Set to `1` for read-only shopping demos: block payment approval and submission, card injection, and browser form actions | off |
 | `GOND_SCREEN_TIMING` | Set to `1` on the computer to log where each screen batch's time went | off |
 | `BOT_IDLE_MS` | How long an idle bot session stays open | `600000` |
+| `GOND_PROTOCOL_LOG` | Set to `1` to trace Claude and MCP event types in `/state/protocol.ndjson` with one rotation at 5 MiB. No prompts, images or tool arguments are recorded. | off |
 | `GOND_BOX_MEMORY`, `GOND_BOX_CPUS`, `GOND_BOX_SHM` | The computer's limits | `4g`, `2`, `256m` |
+| `GOND_SCREENS_PER_PERSON`, `GOND_SCREENS_TOTAL` | Maximum running screens per profile and across the computer. A new screen can replace the least recently used idle, unwatched one. | `3`, `4` |
 
 ## Development
 

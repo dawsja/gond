@@ -1,6 +1,7 @@
 import { CLI_ENGINES, type Bot, type CliEngine } from "@gond/shared";
 import { forgetAgentSessions } from "../data/sessions.ts";
 import { Hono, type Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import type { Env } from "../app.ts";
 import {
   BoxError,
@@ -232,7 +233,7 @@ export function boxRoutes() {
     "/box/desktop/:bot/connections",
     withBot("bot", async (c, box, bot) => {
       const body = await readBody(c);
-      const connection = await connectDesktop(box, bot.id, { ...screenSize(body), primary: bot.primary, name: bot.name, color: bot.color });
+      const connection = await connectDesktop(box, bot.id, { ...screenSize(body), primary: bot.primary, name: bot.name, color: bot.color, preview: body.preview === true });
       void emitDesktop(userId(c));
       return c.json({ connection });
     }),
@@ -248,12 +249,14 @@ export function boxRoutes() {
 
   app.post(
     "/box/desktop/:bot/connections/:id/input",
+    bodyLimit({ maxSize: 4 * 1024 * 1024, onError: (c) => c.json({ error: "Too much input at once. Try pasting less text." }, 413) }),
     withBot("bot", async (c, box, bot) => {
       const id = connectionOf(c);
       if (id instanceof Response) return id;
-      const body = await readBody(c);
-      if (typeof body.data !== "string") return c.json({ error: "Nothing was sent" }, 400);
-      await desktopInput(box, bot.id, id, body.data);
+      const binary = c.req.header("content-type")?.split(";")[0]?.trim() === "application/octet-stream";
+      const data = binary ? await c.req.arrayBuffer() : (await readBody(c)).data;
+      if (!(data instanceof ArrayBuffer) && typeof data !== "string") return c.json({ error: "Nothing was sent" }, 400);
+      await desktopInput(box, bot.id, id, data);
       return c.json({ ok: true });
     }),
   );

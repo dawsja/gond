@@ -6,6 +6,7 @@
   "SyncDisabled": true,
   "PasswordManagerEnabled": false,
   "BackgroundModeEnabled": false,
+  "DiskCacheSize": 104857600,
   "CommandLineFlagSecurityWarningsEnabled": false,
   "HomepageLocation": "file:///usr/share/gond/home/index.html",
   "HomepageIsNewTabPage": false,

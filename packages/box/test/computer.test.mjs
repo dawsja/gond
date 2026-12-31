@@ -10,6 +10,7 @@ import {
   browserKey,
   controlTransition,
   describeStep,
+  desktopShot,
   dragPath,
   humanPath,
   normalizeUrl,
@@ -85,6 +86,12 @@ test("navigate opens http and https only, and a bare host gets https", () => {
 });
 
 const movesOf = (args) => args.flatMap((word, i) => (word === "mousemove" ? [[Number(args[i + 1]), Number(args[i + 2])]] : []));
+
+test("a later click in a desktop batch moves from the previous point", () => {
+  const moves = movesOf(xdotoolArgv(one({ type: "click", x: 800, y: 500 }), [10, 20]));
+  assert.ok(moves[0][0] < 150 && moves[0][1] < 150);
+  assert.deepEqual(moves.at(-1), [800, 500]);
+});
 
 test("clicks approach the point in small moves, with the button and count asked for", () => {
   const simple = argv({ type: "click", x: 10, y: 20 });
@@ -263,6 +270,18 @@ test("a batch gets the time its steps need, and settles before the screenshot on
   assert.equal(settleMs(desktop({ type: "key", key: "Return" })), 400);
 });
 
+test("desktop capture streams one PNG and resizes only for model previews", () => {
+  const preview = desktopShot(screen, false);
+  assert.equal(preview.argv.at(-1), "png24:-");
+  assert.equal(preview.argv[preview.argv.indexOf("-resize") + 1], "1024x640!");
+  const saved = desktopShot(screen, true);
+  assert.equal(saved.width, screen.width);
+  assert.equal(saved.height, screen.height);
+  assert.equal(saved.argv.at(-1), "png24:-");
+  assert.ok(!saved.argv.includes("-resize"));
+  assert.ok(!desktopShot({ width: 800, height: 600 }, false).argv.includes("-resize"));
+});
+
 test("a screenshot's long edge fits the model", () => {
   assert.deepEqual(thumbSize({ width: 1280, height: 800 }), { width: 1024, height: 640 });
   assert.deepEqual(thumbSize({ width: 800, height: 1280 }), { width: 640, height: 1024 });
@@ -320,7 +339,9 @@ test("a browser step can name an element by its ref, and the browser's own steps
   assert.equal(browser({ type: "new_tab", url: "example.com" })[0].url, "https://example.com/");
   assert.deepEqual(browser({ type: "close_tab" })[0], { type: "close_tab", index: null });
   assert.deepEqual(browser({ type: "dialog", accept: false })[0], { type: "dialog", accept: false, text: null });
-  assert.deepEqual(browser({ type: "upload", ref: "e10", path: "~/note.pdf" })[0], { type: "upload", ref: "e10", path: "~/note.pdf" });
+  const upload = { type: "upload", ref: "e10", path: ".bots/b1/note.pdf", sha256: "a".repeat(64), mimeType: "application/pdf" };
+  assert.deepEqual(browser(upload)[0], upload);
+  rejects([{ ...upload, sha256: undefined }], /checked by the API/, "browser");
   assert.deepEqual(browser({ type: "paste", text: "hello" })[0], { type: "paste", text: "hello" });
 
   rejects([{ type: "fill", text: "x" }], /needs ref/, "browser");
@@ -369,6 +390,20 @@ test("each bot's screen takes the lowest free display, and a full set gives up t
   assert.equal(screenToStop([screen("a", 5), screen("b", 2, "bots"), screen("c", 9)], 3, none)?.bot, "a");
   assert.equal(screenToStop([screen("a", 5), screen("b", 2), screen("c", 9, "person")], 3, (s) => (s.bot === "b" ? 1 : 0))?.bot, "a");
   assert.equal(screenToStop([screen("a", 5, "bots"), screen("b", 2, "person"), screen("c", 9, "bots")], 3, none), null);
+});
+
+test("screen limits protect active screens and enforce both the profile and box limits", async () => {
+  const { screenForSpace } = await import("../server.mjs");
+  const screens = ["ada", "bo", "bo", "ada"].map((user, used) => ({ user, used, control: { holder: "free" }, ready: true }));
+  const pick = (user, own = 3) => screenForSpace(screens, user, own, 4, (s) => Number(s === screens[0]), (s) => s === screens[1]);
+  assert.equal(pick("ada"), screens[2]);
+  assert.equal(pick("ada", 2), screens[3]);
+  screens[3].ready = false;
+  assert.equal(pick("ada", 2), null);
+  screens[2].control.holder = "person";
+  assert.equal(pick("cy"), null);
+  screens.pop();
+  assert.equal(pick("cy"), undefined);
 });
 
 test("a press with no release, or one cut off partway, leaves the button down; a release lets it go", () => {

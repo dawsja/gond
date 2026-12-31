@@ -3677,12 +3677,6 @@
         "preview": "In the iPhone app the header's buttons are the app's own, in Liquid Glass; th..."
       }
     ],
-    "apps/web/components/computer-card.tsx": [
-      {
-        "hash": "2f524d535e8e7793",
-        "preview": "Words wrap here, so all five columns fit a phone without scrolling sideways."
-      }
-    ],
     "apps/web/components/control-card.tsx": [
       {
         "hash": "4196408b03cddcb7",
@@ -5257,10 +5251,6 @@
     ],
     "packages/box/bridge.mjs": [
       {
-        "hash": "5320a7640854e4cb",
-        "preview": "logging never breaks a turn"
-      },
-      {
         "hash": "72b5ee46b50b1bd7",
         "preview": "* What a running session is told when its system prompt changed: only the sec..."
       },
@@ -5331,14 +5321,6 @@
         "preview": "A new tab opens in front."
       },
       {
-        "hash": "5703fe3b536e8bcc",
-        "preview": "A fresh screen's browser: 70% of the screen, centred above the dock, until a ..."
-      },
-      {
-        "hash": "771e1157a6f8b615",
-        "preview": "What a person would call it, best guess first: a control with that name, then..."
-      },
-      {
         "hash": "787296a3872629c5",
         "preview": "The X clipboard of the person's display, which their Chrome and desktop share."
       },
@@ -5387,10 +5369,6 @@
         "preview": "A Chrome the person opened from the dock shares this profile, so their sign-i..."
       },
       {
-        "hash": "bbc994a634200b2c",
-        "preview": "A ref inside a frame has its box in the frame's own page, which this document..."
-      },
-      {
         "hash": "c345f13e72f203e6",
         "preview": "Leaving a page with unsaved changes is the step's own intent."
       },
@@ -5411,16 +5389,8 @@
         "preview": "The person closed the window: this host ends, and the next batch opens a new ..."
       },
       {
-        "hash": "d94f8aa8667ba36d",
-        "preview": "The listed elements a screenshot labels: the page's own, as a frame's boxes a..."
-      },
-      {
         "hash": "f912871ce64d307b",
         "preview": "An open dialog pauses the page's scripts, and a screenshot or snapshot with i..."
-      },
-      {
-        "hash": "fe544c2b21d36ed4",
-        "preview": "A bot works in the whole window: one a person shrank, moved or minimized is m..."
       }
     ],
     "packages/box/browser.mjs": [
@@ -5527,10 +5497,6 @@
       {
         "hash": "78345a2e1938a93c",
         "preview": "One fresh cookie per start: the X server only takes clients that show it, and..."
-      },
-      {
-        "hash": "78bdf2e34983d4d2",
-        "preview": "Plank stays where the bottom was when a viewer resizes the screen, so it is s..."
       },
       {
         "hash": "793337c15d6ec028",
@@ -5707,10 +5673,6 @@
         "preview": "An API that hangs up (a stop) kills the command and everything it started, so..."
       },
       {
-        "hash": "371e7303edd28654",
-        "preview": "First, before any await: an API that hangs up while the session starts (a sto..."
-      },
-      {
         "hash": "3ef84ae1fb7052ff",
         "preview": "Another request may have started it while that ran; from here to `screens.set..."
       },
@@ -5725,10 +5687,6 @@
       {
         "hash": "4c5d1afc37873ce5",
         "preview": "A link is described as itself, never followed, so a listing can't reach outsi..."
-      },
-      {
-        "hash": "510d9530732635d6",
-        "preview": "Every fresh screen shows its bot's browser on the homepage, for whoever looks..."
       },
       {
         "hash": "59fd888916710791",
@@ -5831,10 +5789,6 @@
         "preview": "* \"Show me how\" on one bot's screen: start (POST), read (GET, by id, from * d..."
       },
       {
-        "hash": "fba11d0ac7a31fe3",
-        "preview": "How long a desktop batch on a fresh screen waits for its browser to open befo..."
-      },
-      {
         "hash": "fe7ab1562b28aa9f",
         "preview": "A button a bot pressed and never let go of would stay down on the person's sc..."
       }
@@ -5890,10 +5844,6 @@
       }
     ],
     "packages/box/stats.mjs": [
-      {
-        "hash": "18305c08eb010bb4",
-        "preview": "Resident memory per uid from `/proc`, which only root can read for everyone."
-      },
       {
         "hash": "6e84a61e59aee854",
         "preview": "* How much each home holds, measured by `du` in the background, one home at a..."

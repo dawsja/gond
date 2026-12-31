@@ -53,7 +53,10 @@ services:
     restart: unless-stopped
     environment:
       - BOT_IDLE_MS
+      - GOND_PROTOCOL_LOG
       - GOND_SCREEN_TIMING
+      - GOND_SCREENS_PER_PERSON
+      - GOND_SCREENS_TOTAL
     volumes:
       # The register of accounts, so a recreated box makes the same users
       # again with the same ids.

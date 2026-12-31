@@ -25,7 +25,9 @@ export type BoxStatus = {
   health?: {
     disk: { total: number; free: number };
     memory: { total: number; used: number };
-    people: { id: string; name: string; bots: number; screens: number; memory: number | null; disk: number | null }[];
+    load: number[];
+    cpus: number;
+    people: { id: string; name: string; bots: number; screens: number; browsers: number; memory: number | null; disk: number | null }[];
     diskAt: string | null;
     at: string;
   };

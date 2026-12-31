@@ -2,6 +2,23 @@ import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { openedPath } from "./accounts.mjs";
+
+export function fixedFolder(dir) {
+  let fd;
+  try {
+    fd = fs.openSync(dir, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW);
+    if (openedPath(fd, dir) !== path.resolve(dir)) {
+      fs.closeSync(fd);
+      return null;
+    }
+    return { path: process.platform === "linux" ? `/proc/self/fd/${fd}` : dir, close: () => fs.closeSync(fd) };
+  } catch (error) {
+    if (fd !== undefined) fs.closeSync(fd);
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return null;
+    throw error;
+  }
+}
 
 export function runFileJob(job) {
   if (job.op === "write") {
@@ -16,6 +33,18 @@ export function runFileJob(job) {
   }
   if (job.op === "delete") {
     fs.rmSync(job.path, { recursive: true, force: true });
+    return;
+  }
+  if (job.op === "delete-bot") {
+    for (const dir of job.folders) {
+      const folder = fixedFolder(dir);
+      if (!folder) continue;
+      try {
+        fs.rmSync(path.join(folder.path, job.bot), { recursive: true, force: true });
+      } finally {
+        folder.close();
+      }
+    }
     return;
   }
   if (job.op === "fold-memory") {

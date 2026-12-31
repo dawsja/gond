@@ -294,8 +294,8 @@ export function parseRegion(value, area) {
     if (!Number.isFinite(number)) throw new ComputerActionError(`zoom needs ${name}: pixels of the last screenshot`);
     return Math.round(number);
   };
-  const x = Math.min(Math.max(read("x"), 0), area.width - MIN_ZOOM_EDGE);
-  const y = Math.min(Math.max(read("y"), 0), area.height - MIN_ZOOM_EDGE);
+  const x = Math.min(Math.max(read("x"), 0), Math.max(0, area.width - MIN_ZOOM_EDGE));
+  const y = Math.min(Math.max(read("y"), 0), Math.max(0, area.height - MIN_ZOOM_EDGE));
   const width = Math.min(Math.max(value.width === undefined ? area.width - x : read("width"), MIN_ZOOM_EDGE), area.width - x);
   const height = Math.min(Math.max(value.height === undefined ? area.height - y : read("height"), MIN_ZOOM_EDGE), area.height - y);
   return { x, y, width, height };
@@ -455,7 +455,9 @@ function parseStep(step, target, area) {
     }
     case "upload": {
       if (typeof step.path !== "string" || !step.path.trim() || step.path.length > 1000) throw new ComputerActionError("upload needs path: a file in your home");
-      return { type, ...where, path: step.path.trim() };
+      if (typeof step.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(step.sha256)) throw new ComputerActionError("Upload needs a file checked by the API");
+      const mimeType = typeof step.mimeType === "string" && /^[\w.+-]+\/[\w.+-]+$/.test(step.mimeType) ? step.mimeType : "application/octet-stream";
+      return { type, ...where, path: step.path.trim(), sha256: step.sha256, mimeType };
     }
     case "dialog":
       return { type, accept: step.accept !== false, text: textOf(step, "text", { optional: true }) };
@@ -563,7 +565,7 @@ export function describeStep(step) {
 }
 
 const seconds = (ms) => String(ms / 1000);
-const approach = (at) => humanPath([Math.max(0, at[0] - 48), Math.max(0, at[1] - 32)], at, { minSteps: 4, maxSteps: 18, stepPx: 20, bend: 0.16, jitter: 1.4 });
+const approach = (at, from) => humanPath(from ?? [Math.max(0, at[0] - 48), Math.max(0, at[1] - 32)], at, { minSteps: 4, maxSteps: 18, stepPx: 20, bend: 0.16, jitter: 1.4 });
 const moveArgs = (points, ms = POINTER_STEP_MS) => points.flatMap(([x, y]) => ["mousemove", String(x), String(y), "sleep", seconds(ms)]);
 
 /** Tiny moves while the button is held, so a press-and-hold check sees a hand rather than a frozen pointer. */
@@ -593,16 +595,15 @@ export function buttonLeftDown(argv, ran, before) {
   return down > up;
 }
 
-export function xdotoolArgv(step) {
+export function xdotoolArgv(step, pointer = null) {
   switch (step.type) {
     case "click": {
       const button = String(XDO_BUTTONS[step.button]);
       if (step.points) {
         const parts = [];
-        let from = null;
+        let from = pointer;
         for (const [index, point] of step.points.entries()) {
-          const start = from ?? [Math.max(0, point[0] - 48), Math.max(0, point[1] - 32)];
-          parts.push(...moveArgs(humanPath(start, point, { minSteps: 4, maxSteps: 18, stepPx: 20, bend: 0.16, jitter: 1.4 })));
+          parts.push(...moveArgs(approach(point, from)));
           if (step.hold > 0) {
             parts.push("mousedown", button, ...holdArgs(point, step.hold), "mouseup", button);
           } else {
@@ -617,20 +618,20 @@ export function xdotoolArgv(step) {
         if (step.hold > 0) return ["xdotool", "mousedown", button, "sleep", seconds(step.hold), "mouseup", button];
         return step.count > 1 ? ["xdotool", "click", "--repeat", String(step.count), "--delay", "80", button] : ["xdotool", "click", button];
       }
-      const parts = [...moveArgs(approach(step.at))];
+      const parts = [...moveArgs(approach(step.at, pointer))];
       if (step.hold > 0) parts.push("mousedown", button, ...holdArgs(step.at, step.hold), "mouseup", button);
       else if (step.count > 1) parts.push("click", "--repeat", String(step.count), "--delay", "80", button);
       else parts.push("click", button);
       return ["xdotool", ...parts];
     }
     case "hold":
-      return ["xdotool", ...moveArgs(approach(step.at)), "mousedown", "1", ...holdArgs(step.at, step.ms), "mouseup", "1"];
+      return ["xdotool", ...moveArgs(approach(step.at, pointer)), "mousedown", "1", ...holdArgs(step.at, step.ms), "mouseup", "1"];
     case "mouse_down":
-      return ["xdotool", ...(step.at ? moveArgs(approach(step.at)) : []), "mousedown", "1"];
+      return ["xdotool", ...(step.at ? moveArgs(approach(step.at, pointer)) : []), "mousedown", "1"];
     case "mouse_up":
-      return ["xdotool", ...(step.at ? moveArgs(approach(step.at)) : []), "mouseup", "1"];
+      return ["xdotool", ...(step.at ? moveArgs(approach(step.at, pointer)) : []), "mouseup", "1"];
     case "move":
-      return ["xdotool", ...moveArgs(approach(step.at))];
+      return ["xdotool", ...moveArgs(approach(step.at, pointer))];
     case "drag": {
       const travel = dragPath(step.from, step.to).flatMap(([x, y]) => ["mousemove", String(x), String(y), "sleep", seconds(DRAG_STEP_MS)]);
       return ["xdotool", "mousemove", String(step.from[0]), String(step.from[1]), "mousedown", "1", "sleep", seconds(DRAG_PRESS_MS), ...travel, "sleep", seconds(step.hold), "mouseup", "1"];
@@ -640,7 +641,7 @@ export function xdotoolArgv(step) {
     case "key":
       return ["xdotool", "key", "--clearmodifiers", ...step.keys];
     case "scroll":
-      return ["xdotool", ...moveArgs(step.at ? approach(step.at) : []), "click", "--repeat", String(step.amount), "--delay", "30", String(XDO_SCROLL[step.direction])];
+      return ["xdotool", ...moveArgs(step.at ? approach(step.at, pointer) : []), "click", "--repeat", String(step.amount), "--delay", "30", String(XDO_SCROLL[step.direction])];
     default:
       return null;
   }
@@ -684,6 +685,14 @@ export function thumbSize(screen, max = THUMB_EDGE) {
   if (long <= max) return { width, height };
   const scale = max / long;
   return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
+}
+
+export function desktopShot(screen, full) {
+  const { width, height } = full ? screen : thumbSize(screen);
+  const argv = ["import", "-silent", "-window", "root", "-limit", "thread", "2"];
+  if (width !== screen.width || height !== screen.height) argv.push("-filter", "Triangle", "-resize", `${width}x${height}!`);
+  argv.push("-depth", "8", "-define", "png:compression-level=2", "png24:-");
+  return { width, height, argv };
 }
 
 export function controlTransition(current, request) {

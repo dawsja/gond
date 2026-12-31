@@ -107,6 +107,7 @@ test("the CLI is asked for its list, and stopped as soon as it answers", async (
   assert.ok(Date.now() - started < 10_000, "the look waited for the CLI instead of stopping it");
   assert.deepEqual(models, [{ id: "opus", name: "Opus 9", default: true }, { id: "claude-new-1", name: "New 1" }]);
   assert.ok(await gone(cli.launches()[0]));
+  if (process.platform === "linux") assert.ok(await gone(-Number(cli.launches()[0])), "the probe left its helper running");
   assert.match(JSON.stringify(cli.init()), /disableAllHooks/, "the look would run the person's hooks");
 });
 

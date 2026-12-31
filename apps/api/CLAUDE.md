@@ -484,7 +484,9 @@ commit, things that stay true) hold here too.
   result); usage is read by `anthropicUsage`, `openAiUsage` (a chat stream
   asks with `stream_options`) and `responsesUsage`; a PDF goes
   inline only to Anthropic (`readsPdf`). A new API shape is two functions
-  in `native.ts`.
+  in `native.ts`. After a fifth browser or desktop screenshot, the next
+  request keeps the two newest screenshots. Earlier results keep their
+  text and tool ids. Attachments, other images and steering stay intact.
 - **Codex** runs through the pinned Codex app-server in the box.
   Its managed device login is per Linux account. Never pass a ChatGPT
   access or refresh token through Gond. `codexPictures` takes completed
@@ -550,6 +552,10 @@ commit, things that stay true) hold here too.
   exact then starts-with then contains), and the prompt prefers those over
   x, y, since a page shifts after a click. `view: "text"` skips the
   picture. The model never writes code for the screen.
+  Browser uploads use `sharePath` like `send_file`, relative to the bot's
+  folder or from the person's home with `~/`. The API checks each file
+  (up to 30 MiB) for stored secrets before sending any steps and includes
+  its digest for the browser host to verify.
 - `screenSteps` checks a batch, scales desktop coordinates (`scaleOf`)
   and turns `type_login` into the held value the model never sees. On
   Anthropic's API `computer` is `computer_20250124` (1024×640, beta

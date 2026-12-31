@@ -4,6 +4,20 @@ export function botHome(botId: string) {
   return `.bots/${botId}`;
 }
 
+export function sharePath(given: string, botId: string, home: string | null = null): string | null {
+  const prefix = home ? `${home.replace(/\/+$/, "")}/` : null;
+  const raw = given.startsWith("~/") ? given.slice(2) : prefix && given.startsWith(prefix) ? given.slice(prefix.length) : given.startsWith("/") ? null : `${botHome(botId)}/${given}`;
+  if (raw === null) return null;
+  const parts: string[] = [];
+  for (const part of raw.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (!parts.pop()) return null;
+    } else parts.push(part);
+  }
+  return parts.length ? parts.join("/") : null;
+}
+
 export function soulPath(botId: string) {
   return `${botHome(botId)}/SOUL.md`;
 }

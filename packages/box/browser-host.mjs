@@ -3,9 +3,10 @@ import os from "node:os";
 import path from "node:path";
 
 import { spawn } from "node:child_process";
-import { describeStep, DRAG_PRESS_MS, DRAG_STEP_MS, dragPath, humanPath, LOOK_STEPS, NAVIGATE_TIMEOUT_MS, onSite, POINTER_STEP_MS, pngSize, SETTLE_MS } from "./computer.mjs";
+import { describeStep, DRAG_PRESS_MS, DRAG_STEP_MS, dragPath, humanPath, LOOK_STEPS, NAVIGATE_TIMEOUT_MS, onSite, parseRegion, POINTER_STEP_MS, pngSize, SETTLE_MS } from "./computer.mjs";
 import { takeLines } from "./gond-mcp.mjs";
 import { isHomePage } from "./home.mjs";
+import { browserUpload } from "./browser-upload.mjs";
 import { teachPage } from "./teach-script.mjs";
 import { compactControls, listChanges, snapshotControls } from "./snapshot.mjs";
 
@@ -105,6 +106,23 @@ function heldTo(current, step) {
   throw new Error(`not typed: the person gave that sign-in detail for ${step.site}, and this page is on ${host}. If this really is that site's sign-in, call request_login here so the person sees where it goes`);
 }
 
+async function checkFocusedSite(current, step) {
+  let frame = current.mainFrame();
+  while (frame) {
+    heldTo(frame, step);
+    const focused = await frame.evaluateHandle(() => {
+      let el = document.activeElement;
+      while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+      return el;
+    });
+    try {
+      frame = await focused.asElement()?.contentFrame();
+    } finally {
+      await focused.dispose();
+    }
+  }
+}
+
 function refError(error, ref) {
   const line = errorLine(error);
   if (/aria-ref|no element|not attached|detached/i.test(line)) return new Error(`${ref} isn't on the page any more; use a ref from the latest list, or a label`);
@@ -126,7 +144,7 @@ function clippedOf(boxes) {
       const top = Math.max(y, 0);
       const right = Math.min(x + width, innerWidth);
       const bottom = Math.min(y + height, innerHeight);
-      if (right <= left || bottom <= top) return false;
+      if (right <= left || bottom <= top) return true;
       const [cx, cy] = [(left + right) / 2, (top + bottom) / 2];
       return !hits(document, cx, cy).some((el) => {
         const r = el.getBoundingClientRect();
@@ -177,10 +195,8 @@ function clearMarks() {
   for (const host of document.querySelectorAll("gond-marks")) host.remove();
 }
 
-/** The listed elements a screenshot labels: the page's own, as a frame's boxes are in that frame's page. */
 export function marksOf(entries, view) {
   return entries
-    .filter(({ ref }) => !/^f\d/.test(ref))
     .map(({ ref, box }) => ({ ref, x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) }))
     .filter(({ x, y, width, height }) => x < view.width && y < view.height && x + width > 0 && y + height > 0);
 }
@@ -342,9 +358,9 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
     if (owner === bot) active = page;
   };
 
-  const open = async () => {
+  const open = async (maximized = false) => {
     if (context) return context;
-    context = await launch();
+    context = await launch({ maximized });
     // A browser a person opened exposes these too; leaving the automation flag on a page is the
     // single clearest "bot" signal, and a challenge starts before the bot can explain itself.
     await context.addInitScript?.(
@@ -398,6 +414,16 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
     front = current;
   };
 
+  const passivePage = async () => {
+    const pages = livePages().filter((p) => !owners.has(p) || owners.get(p) === bot);
+    if (!pages.length) throw new Error("No browser page is open. Wait for the person to give control back.");
+    if (pages.length > 1 && !dialogHere()) {
+      const visible = await Promise.all(pages.map((p) => p.evaluate?.(() => document.visibilityState === "visible").catch(() => false)));
+      if (visible.includes(true)) return pages[visible.indexOf(true)];
+    }
+    return pages.includes(active) ? active : pages.at(-1);
+  };
+
   const dialogHere = () => {
     for (const [shown, open] of dialogs) {
       if (shown.isClosed()) dialogs.delete(shown);
@@ -408,26 +434,24 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
 
   const element = (current, ref) => current.locator(`aria-ref=${ref}`);
 
-  // What a person would call it, best guess first: a control with that name, then a field with that label or hint, then any text.
-  // Each kind is tried as an exact match, then text that starts with the label, then text that has it anywhere: "Total" is the total, not the subtotal.
-  const candidates = (current, { label, role, exact }) => {
-    const starts = new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`);
-    const tiers = exact ? [{ exact: true }] : [{ exact: true }, { starts: true }, { exact: false }];
-    const by = (find) => tiers.map((tier) => find(tier.starts ? starts : label, tier.starts ? {} : { exact: tier.exact }));
-    if (role) return by((name, options) => current.getByRole(role, { name, ...options }));
-    return [
-      ...LABEL_ROLES.flatMap((name) => by((text, options) => current.getByRole(name, { name: text, ...options })).slice(0, 1)),
-      ...by((text, options) => current.getByLabel(text, options)).slice(0, 1),
-      ...by((text, options) => current.getByPlaceholder(text, options)).slice(0, 1),
-      ...LABEL_ROLES.flatMap((name) => by((text, options) => current.getByRole(name, { name: text, ...options })).slice(1)),
-      ...by((text, options) => current.getByText(text, options)),
-    ];
+  const candidates = (frame, { label, role, exact }) => {
+    const starts = new RegExp(`^\\s*${label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i");
+    const tiers = exact ? [[label, { exact: true }]] : [[label, { exact: true }], [starts, {}], [label, { exact: false }]];
+    const controls = tiers.map(([name, options]) => {
+      if (role) return [frame.getByRole(role, { name, ...options })];
+      return [
+        ...LABEL_ROLES.map((kind) => frame.getByRole(kind, { name, ...options })),
+        frame.getByLabel(name, options),
+        frame.getByPlaceholder(name, options),
+      ];
+    });
+    return role ? controls : [...controls, ...tiers.map(([text, options]) => [frame.getByText(text, options)])];
   };
 
   // A site that draws its own checkbox hides the input itself; its label is what a person clicks, and Playwright reads the state through it.
   const labelOf = async (current, candidate) => {
     const input = candidate.first();
-    const kind = await input.evaluate((el) => (el instanceof HTMLInputElement && /^(checkbox|radio)$/.test(el.type) ? el.id || "-" : null)).catch(() => null);
+    const kind = await input.evaluate((el) => (el instanceof HTMLInputElement && /^(checkbox|radio)$/.test(el.type) ? el.id || "-" : null), undefined, { timeout: 500 }).catch(() => null);
     if (!kind) return null;
     const around = input.locator("xpath=ancestor::label[1]");
     const label = kind === "-" ? around : around.or(current.locator(`label[for="${kind.replace(/["\\]/g, "\\$&")}"]`));
@@ -435,16 +459,32 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
     return (await shown.count().catch(() => 0)) > 0 ? shown.first() : null;
   };
 
-  const findByLabel = async (current, find) => {
+  const matchIn = async (frame, choices) => {
+    const candidate = choices.reduce((all, next) => all.or(next));
+    const count = await candidate.count().catch(() => 0);
+    if (!count) return null;
+    const visible = (locator) => locator.filter({ visible: true });
+    if (count > 1 && choices.length > 1) {
+      const counts = await Promise.all(choices.map((locator) => visible(locator).count().catch(() => 0)));
+      const first = counts.findIndex((n) => n > 0);
+      if (first !== -1) return visible(choices[first]).first();
+    } else if (await visible(candidate).count().catch(() => 0)) {
+      return visible(candidate).first();
+    }
+    return labelOf(frame, candidate);
+  };
+
+  const findByLabel = async (current, step) => {
+    const { find } = step;
     const deadline = Date.now() + FIND_TIMEOUT_MS;
     for (;;) {
-      for (const candidate of candidates(current, find)) {
-        const shown = candidate.filter({ visible: true });
-        if ((await shown.count().catch(() => 0)) > 0) return shown.first();
-        if ((await candidate.count().catch(() => 0)) > 0) {
-          const label = await labelOf(current, candidate);
-          if (label) return label;
-        }
+      const frames = step.secret && !step.site ? [current] : current.frames?.() ?? [current];
+      if (!frames.length) throw new Error("The page closed while looking for the field.");
+      const searches = frames.map((frame) => ({ frame, tiers: candidates(frame, find) }));
+      for (let i = 0; i < searches[0].tiers.length; i++) {
+        const matches = await Promise.all(searches.map(({ frame, tiers }) => matchIn(frame, tiers[i])));
+        const first = matches.find(Boolean);
+        if (first) return first;
       }
       if (Date.now() > deadline) throw new Error(`Nothing ${find.role ? `with role ${find.role} ` : ""}labelled ${JSON.stringify(find.label)} appeared on the page`);
       await new Promise((resolve) => setTimeout(resolve, 150));
@@ -461,21 +501,26 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
   };
 
   const onElement = async (current, step, act) => {
-    if (step.find) {
-      const el = await findByLabel(current, step.find);
-      return untilDialog(act(el));
-    }
-    const el = element(current, step.ref);
+    const el = step.find ? await findByLabel(current, step) : element(current, step.ref);
     try {
-      if ((await el.count()) === 0) throw new Error(`no element ${step.ref}`);
-      return await untilDialog(act(el));
+      if (step.ref && (await el.count()) === 0) throw new Error(`no element ${step.ref}`);
+      if (!step.site) return await untilDialog(act(el));
+      const field = await el.elementHandle({ timeout: ACTION_TIMEOUT_MS });
+      try {
+        const frame = await field.ownerFrame();
+        if (!frame) throw new Error("The sign-in field is no longer on the page.");
+        heldTo(frame, step);
+        heldTo(current, step);
+        return await untilDialog(act(field));
+      } finally {
+        await field.dispose();
+      }
     } catch (error) {
-      throw refError(error, step.ref);
+      throw step.ref ? refError(error, step.ref) : error;
     }
   };
 
-  const runStep = async (step) => {
-    const current = await page();
+  const runStep = async (current, step) => {
     const dialog = dialogHere();
     if (dialog && step.type !== "dialog") {
       throw new Error(`A ${dialog.type} dialog is open ("${dialog.message.slice(0, 200)}"); answer it with dialog {accept: true or false} first`);
@@ -607,22 +652,23 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
       case "type":
         heldTo(current, step);
         if (step.ref || step.find) await onElement(current, step, (el) => el.click(options));
+        if (step.site) await checkFocusedSite(current, step);
         heldTo(current, step);
         await current.keyboard.type(step.text, { delay: 12 });
         return null;
       case "fill":
         heldTo(current, step);
-        await onElement(current, step, (el) => (heldTo(current, step), el.fill(step.text, options)));
+        await onElement(current, step, (el) => el.fill(step.text, options));
         return null;
       case "select":
         heldTo(current, step);
-        await onElement(current, step, (el) => (heldTo(current, step), el.selectOption(step.options, options)));
+        await onElement(current, step, (el) => el.selectOption(step.options, options));
         return null;
       case "check":
         await onElement(current, step, (el) => el.setChecked(step.checked, options));
         return null;
       case "upload":
-        await onElement(current, step, (el) => el.setInputFiles(step.path, options));
+        await onElement(current, step, async (el) => el.setInputFiles(await browserUpload(step), options));
         return null;
       case "read": {
         const text = step.ref || step.find ? await onElement(current, step, (el) => el.innerText(options)) : await current.locator("body").innerText(options);
@@ -735,42 +781,94 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
   };
 
   const viewOf = async (current) => (current.evaluate ? await current.evaluate(() => ({ width: innerWidth, height: innerHeight })).catch(() => null) : null);
+
+  const inView = async (current, step) => {
+    if (!step.at && !step.points && !step.from) return step;
+    const view = (await viewOf(current)) ?? VIEWPORT;
+    const point = ([x, y]) => [Math.min(x, view.width - 1), Math.min(y, view.height - 1)];
+    if (step.points) return { ...step, points: step.points.map(point) };
+    if (step.from) return { ...step, from: point(step.from), to: point(step.to) };
+    return { ...step, at: point(step.at) };
+  };
+
   // Unique to each document a page loads, without leaving anything on the page.
   const documentOf = async (current) => (current.evaluate ? await current.evaluate(() => performance.timeOrigin).catch(() => null) : null);
+
+  const frameControls = async (current, controls) => {
+    const [first] = await element(current, controls[0].ref).elementHandles();
+    if (!first) return [];
+    const frame = await first.ownerFrame().finally(() => first.dispose());
+    if (!frame) return [];
+    const host = await frame.frameElement();
+    try {
+      const [box, border, clipped] = await Promise.all([
+        host.boundingBox(),
+        host.evaluate((el) => ({ x: el.clientLeft, y: el.clientTop, width: el.offsetWidth, height: el.offsetHeight })),
+        frame.evaluate(clippedOf, controls.map(({ ref, box }) => ({ ref, ...box }))),
+      ]);
+      if (!box || !border.width || !border.height) return [];
+      const sx = box.width / border.width;
+      const sy = box.height / border.height;
+      const hidden = new Set(clipped);
+      return controls.filter(({ ref }) => !hidden.has(ref)).map((control) => {
+        const { x, y, width, height } = control.box;
+        return { ...control, box: { x: box.x + (border.x + x) * sx, y: box.y + (border.y + y) * sy, width: width * sx, height: height * sy } };
+      });
+    } finally {
+      await host.dispose();
+    }
+  };
 
   const elementsOf = async (current, view) => {
     if (!current.ariaSnapshot || !view) return null;
     try {
       const snapshot = await current.ariaSnapshot({ mode: "ai", boxes: true, timeout: SHOT_TIMEOUT_MS });
-      // A ref inside a frame has its box in the frame's own page, which this document can't hit-test.
       const controls = snapshotControls(snapshot);
-      const boxes = controls
-        .filter(({ ref, box }) => !/^f\d/.test(ref) && box.y + box.height > 0 && box.y < view.height && box.x + box.width > 0 && box.x < view.width)
+      const groups = Map.groupBy(controls, ({ ref }) => /^f\d+/.exec(ref)?.[0]);
+      const boxes = (groups.get(undefined) ?? [])
+        .filter(({ box }) => box.y + box.height > 0 && box.y < view.height && box.x + box.width > 0 && box.x < view.width)
         .map(({ ref, box }) => ({ ref, ...box }));
-      const clipped = boxes.length ? await current.evaluate(clippedOf, boxes).catch(() => []) : [];
-      return compactControls(controls, view, new Set(clipped));
+      groups.delete(undefined);
+      const [clipped, ...frames] = await Promise.all([
+        boxes.length ? current.evaluate(clippedOf, boxes).catch(() => []) : [],
+        ...[...groups.values()].map((group) => frameControls(current, group).catch(() => [])),
+      ]);
+      const translated = new Map(frames.flat().map((control) => [control.ref, control]));
+      const listed = groups.size ? controls.map((c) => (/^f\d/.test(c.ref) ? translated.get(c.ref) : c)).filter(Boolean) : controls;
+      return compactControls(listed, view, new Set(clipped));
     } catch {
       return null;
     }
   };
 
-  const run = async (steps, { view = "both", format = "jpeg", owner = "", zoom = null, since = null, marks = true } = {}) => {
+  const run = async (steps, { view = "both", format = "jpeg", owner = "", zoom = null, since = null, marks = true, passive = false } = {}) => {
     const done = [];
     const outputs = [];
     let error = null;
-    await open();
+    if (passive && (!context || steps.some((step) => !LOOK_STEPS.has(step.type)))) throw new Error("The person has control. Wait for them to give it back.");
+    if (!passive) await open(true);
     await Promise.all(adopting.splice(0));
     bot = owner;
     active = tabsOf.get(bot) ?? null;
     mouse = mice.get(bot) ?? { x: 0, y: 0 };
-    downloads.delete(bot);
-    const current = await page();
-    // A bot works in the whole window: one a person shrank, moved or minimized is maximized again before any step.
-    if (fill && (await fill(context, current).catch(() => false))) await settleSize(current);
-    await toFront(current).catch(() => undefined);
-    for (const [index, step] of steps.entries()) {
+    const current = passive ? await passivePage() : await page();
+    if (!passive) {
+      downloads.delete(bot);
+      if (fill && (await fill(context, current).catch(() => false))) await settleSize(current);
+      await toFront(current).catch(() => undefined);
+    }
+    const blocked = () => dialogHere() !== null;
+    let dirty = false;
+    for (const [index, raw] of steps.entries()) {
       try {
-        const text = await runStep(step);
+        if (dirty && (raw.type === "read" || raw.type === "images") && !blocked()) {
+          await settle(await page());
+          dirty = false;
+        }
+        const target = passive ? current : await page();
+        const step = blocked() ? raw : await inView(target, raw);
+        if (!LOOK_STEPS.has(step.type)) dirty = true;
+        const text = await runStep(target, step);
         if (text !== null && text !== undefined) outputs.push({ index, text });
         done.push(describeStep(step));
       } catch (caught) {
@@ -778,17 +876,17 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
         break;
       }
     }
-    if (error && pressed) await release(current, pressed).catch(() => undefined);
+    if (!passive && error && pressed) await release(current, pressed).catch(() => undefined);
     // An open dialog pauses the page's scripts, and a screenshot or snapshot with it would wait forever.
-    const blocked = () => dialogHere() !== null;
-    if (steps.some((step) => !LOOK_STEPS.has(step.type)) && !blocked()) await settle(await page());
-    if (saving.length) await Promise.race([Promise.all(saving.splice(0)), new Promise((resolve) => setTimeout(resolve, DOWNLOAD_WAIT_MS))]);
-    const shown = await page();
+    if (dirty && !blocked()) await settle(await page());
+    if (!passive && saving.length) await Promise.race([Promise.all(saving.splice(0)), new Promise((resolve) => setTimeout(resolve, DOWNLOAD_WAIT_MS))]);
+    const shown = passive ? current : await page();
     const size = (blocked() ? null : await viewOf(shown)) ?? VIEWPORT;
+    if (zoom) zoom = parseRegion(zoom, size);
     // The element list and the picture read the same settled page. A picture that labels the list waits
     // for it; a zoomed one is for small details the labels would cover.
     const listing = view === "image" || blocked() ? null : elementsOf(shown, size);
-    const labelled = marks && view === "both" && !zoom;
+    const labelled = !passive && marks && view === "both" && !zoom;
     const picturing =
       view !== "text" && !blocked()
         ? (async () => {
@@ -797,6 +895,7 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
             const drawn = labels.length > 0 && (await shown.evaluate(drawMarks, { marks: labels, color: MARK_COLOR }).then(() => true, () => false));
             try {
               const shotOptions = format === "png" ? { type: "png", timeout: SHOT_TIMEOUT_MS } : { type: "jpeg", quality: JPEG_QUALITY, timeout: SHOT_TIMEOUT_MS };
+              if (passive) shotOptions.caret = "initial";
               if (zoom) shotOptions.clip = zoom;
               const image = await shown.screenshot(shotOptions);
               const measured = pngSize(image) ?? (zoom ? { width: zoom.width, height: zoom.height } : size);
@@ -815,8 +914,8 @@ export function createBrowser({ launch, fill = null, onTeach = () => undefined, 
     const tabs = await Promise.all(ownPages().map(async (p, index) => ({ index, title: await p.title().catch(() => ""), url: p.url(), active: p === shown })));
     mice.set(bot, mouse);
     const dialog = dialogHere();
-    const fetched = downloads.get(bot) ?? [];
-    downloads.delete(bot);
+    const fetched = passive ? [] : downloads.get(bot) ?? [];
+    if (!passive) downloads.delete(bot);
     return {
       ...shot,
       ...(shot ? {} : { width: size.width, height: size.height }),
@@ -894,8 +993,8 @@ async function maximizeWindow(context, page) {
 
 const DOCK_PX = 60;
 
-/** A fresh screen's browser: 70% of the screen, centred above the dock, until a bot uses it and it is maximized. */
-export function windowArgs(width, height) {
+export function windowArgs(width, height, maximized = false) {
+  if (maximized) return ["--start-maximized"];
   const w = Math.round(width * 0.7);
   const h = Math.round(height * 0.7);
   return [`--window-size=${w},${h}`, `--window-position=${Math.round((width - w) / 2)},${Math.max(0, Math.round((height - DOCK_PX - h) / 2))}`];
@@ -956,7 +1055,7 @@ async function freeProfile(profile) {
   for (let waited = 0; waited < 5_000 && isAlive(pid); waited += 100) await new Promise((resolve) => setTimeout(resolve, 100));
 }
 
-async function launchChrome() {
+async function launchChrome({ maximized }) {
   const { chromium } = await import("playwright-core");
   const profile = process.env.GOND_BROWSER_PROFILE;
   if (!profile) throw new Error("GOND_BROWSER_PROFILE is not set");
@@ -970,7 +1069,7 @@ async function launchChrome() {
     viewport: headless ? VIEWPORT : null,
     ignoreDefaultArgs: ["--enable-automation"],
     acceptDownloads: true,
-    args: [...CHROME_ARGS, ...(headless ? [`--window-size=${VIEWPORT.width},${VIEWPORT.height}`] : windowArgs(Number(process.env.GOND_SCREEN_WIDTH) || VIEWPORT.width, Number(process.env.GOND_SCREEN_HEIGHT) || VIEWPORT.height))],
+    args: [...CHROME_ARGS, ...(headless ? [`--window-size=${VIEWPORT.width},${VIEWPORT.height}`] : windowArgs(Number(process.env.GOND_SCREEN_WIDTH) || VIEWPORT.width, Number(process.env.GOND_SCREEN_HEIGHT) || VIEWPORT.height, maximized))],
   });
   // The person closed the window: this host ends, and the next batch opens a new one.
   context.on("close", () => process.exit(0));
@@ -1006,6 +1105,7 @@ function main() {
                 zoom: message.zoom ?? null,
                 since: typeof message.since === "string" ? message.since : null,
                 marks: message.marks !== false,
+                passive: message.passive === true,
               }),
             });
           else if (message.op === "close") {
