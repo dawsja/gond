@@ -1930,12 +1930,13 @@ describe("data", () => {
     updateSettings({ timezone: before });
   });
 
-  test("a person only switches a routine on or off; its bot makes, changes and removes it", async () => {
+  test("a person edits a routine directly, while its bot still makes, runs and removes it", async () => {
     const { Hono } = await import("hono");
     const { routinesRoutes } = await import("../src/routes/routines.ts");
     const { createBot } = await import("../src/data/bots.ts");
     const { createSkill } = await import("../src/data/skills.ts");
-    const { getRoutine, listRoutines } = await import("../src/data/routines.ts");
+    const { getRoutine, listRoutines, routinePrompt } = await import("../src/data/routines.ts");
+    const { listMessages } = await import("../src/data/threads.ts");
     const { baseTools } = await import("../src/tools.ts");
     const { botInputSchema } = await import("@gond/shared");
     const bot = createBot(botInputSchema.parse({ name: "Planner" }), "u-sched");
@@ -1952,18 +1953,56 @@ describe("data", () => {
     const routine = listRoutines(bot.id)[0]!;
     expect(routine).toMatchObject({ skillId: skill.id, enabled: false });
 
-    expect((await send(`/api/routines/${routine.id}`, "PATCH", { prompt: "Something else" })).status).toBe(400);
-    expect((await send(`/api/routines/${routine.id}`, "PATCH", { enabled: true, name: "Renamed" })).status).toBe(200);
-    expect(getRoutine(routine.id)).toMatchObject({ enabled: true, name: "Morning", prompt: "Brief me" });
+    const edit = (body: unknown) => send(`/api/routines/${routine.id}`, "PATCH", body);
+    expect((await edit({ prompt: "  Only urgent mail  " })).status).toBe(200);
+    expect(getRoutine(routine.id)).toMatchObject({ enabled: false, prompt: "Only urgent mail", cron: routine.cron, skillId: skill.id, nextRunAt: null });
+    expect((await edit({ name: "Inbox", cron: "30 10 * * 1-5", watch: true, skillId: null })).status).toBe(200);
+    expect(getRoutine(routine.id)).toMatchObject({ name: "Inbox", watch: true, enabled: false, skillId: null, nextRunAt: null });
+    expect((await edit({ enabled: true, skillId: skill.id })).status).toBe(200);
+    const saved = getRoutine(routine.id)!;
+    expect(saved).toMatchObject({ enabled: true, timezone: routine.timezone, cron: "30 10 * * 1-5" });
+    expect(new Date(saved.nextRunAt!).toISOString()).toContain("T10:30:");
+    expect(routinePrompt(saved)).toBe(`[Watch: Inbox] Use /${skill.slug}. Only urgent mail`);
+    expect(listMessages(bot.threadId)).toHaveLength(0);
+    const other = createSkill("u-sched-other", { name: "Private", description: "", instructions: "Private." });
+    for (const patch of [{}, { name: " " }, { prompt: " " }, { prompt: "a".repeat(4001) }, { cron: "0 30 * * *" }, { cron: "* * * * * *" }, { skillId: other.id }, { botId: bot.id }, { once: true }]) {
+      expect((await edit(patch)).status).toBe(400);
+    }
     expect((await send(`/api/routines/${routine.id}`, "DELETE")).status).toBe(404);
     expect((await send(`/api/routines/${routine.id}/run`, "POST")).status).toBe(404);
     expect((await send(`/api/routines/${routine.id}/runs`, "GET")).status).toBe(404);
     expect((await asPerson(new Hono(), "u-sched-other").route("/api", routinesRoutes()).request(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: false }) })).status).toBe(404);
 
-    expect(String(await tools.update_routine!.execute({ routine: "Morning", skill: "" }, "c"))).toContain("Updated");
+    expect(getRoutine(routine.id)).toEqual(saved);
+    expect(String(await tools.update_routine!.execute({ routine: "Inbox", skill: "" }, "c"))).toContain("Updated");
     expect(getRoutine(routine.id)?.skillId).toBeNull();
-    expect(String(await tools.delete_routine!.execute({ routine: "Morning" }, "c"))).toContain("Deleted");
+    expect(String(await tools.delete_routine!.execute({ routine: "Inbox" }, "c"))).toContain("Deleted");
     expect(getRoutine(routine.id)).toBeNull();
+  });
+
+  test("edits keep app events armed and reminders one-time, and validate paused schedules", async () => {
+    const { Hono } = await import("hono");
+    const { routinesRoutes } = await import("../src/routes/routines.ts");
+    const { createBot } = await import("../src/data/bots.ts");
+    const { createRoutine, getRoutine, routineEventId, setRoutineEventId } = await import("../src/data/routines.ts");
+    const { botInputSchema } = await import("@gond/shared");
+    const bot = createBot(botInputSchema.parse({ name: "Calendar" }), "u-calendar");
+    const app = asPerson(new Hono(), "u-calendar").route("/api", routinesRoutes());
+    const edit = (id: string, body: unknown) => app.request(`/api/routines/${id}`, { method: "PATCH", body: JSON.stringify(body) });
+    const trigger = { toolkit: "calendar", slug: "MEETING", name: "Meeting", config: {} };
+    const event = createRoutine(bot.id, { name: "Meeting", cron: "", timezone: "UTC", prompt: "Prepare", enabled: true, trigger });
+    setRoutineEventId(event.id, "meeting-event");
+    expect((await edit(event.id, { prompt: "Prepare the agenda" })).status).toBe(200);
+    expect((await edit(event.id, { cron: "0 9 * * *", enabled: false })).status).toBe(400);
+    expect(getRoutine(event.id)).toMatchObject({ prompt: "Prepare the agenda", trigger, cron: "", nextRunAt: null, enabled: true });
+    expect(routineEventId(event.id)).toBe("meeting-event");
+
+    const reminder = createRoutine(bot.id, { name: "Appointment", cron: "0 9 15 5 *", timezone: "Asia/Tokyo", prompt: "Remind me", enabled: false, once: true });
+    expect((await edit(reminder.id, { cron: "0 9 31 2 *" })).status).toBe(400);
+    expect((await edit(reminder.id, { watch: true })).status).toBe(400);
+    expect(getRoutine(reminder.id)).toEqual(reminder);
+    expect((await edit(reminder.id, { cron: "45 11 15 5 *", enabled: true })).status).toBe(200);
+    expect(getRoutine(reminder.id)).toMatchObject({ once: true, nextRunAt: expect.stringContaining("-05-15T02:45:") });
   });
 
   test("resetting your computer resets only your own account on the box", async () => {

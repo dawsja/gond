@@ -114,6 +114,7 @@
       "name": "@gond/shared",
       "version": "0.1.0",
       "dependencies": {
+        "croner": "^9.1.0",
         "zod": "^4.6.5",
       },
       "devDependencies": {

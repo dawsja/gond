@@ -1,6 +1,6 @@
-import { APP_CATALOG, joinNames, type RoutineTrigger } from "@gond/shared";
+import { APP_CATALOG, joinNames, previewSchedule, type Routine, type RoutineTrigger } from "@gond/shared";
 
-const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 function clock(hour: number, minute: number): string {
   return `${hour % 12 || 12}:${String(minute).padStart(2, "0")} ${hour < 12 ? "AM" : "PM"}`;
@@ -34,6 +34,79 @@ function days(field: string): string | null {
   if (key === "0,6") return "Weekends";
   if (key === "0,1,2,3,4,5,6") return "Every day";
   return picked.length === 1 ? `Every ${DAYS[picked[0]!]}` : joinNames(picked.map((d) => `${DAYS[d]}s`));
+}
+
+export const FREQUENCIES = [
+  { value: "daily", label: "Every day" },
+  { value: "weekdays", label: "Weekdays" },
+  { value: "weekends", label: "Weekends" },
+  { value: "weekly", label: "Specific days" },
+  { value: "monthly", label: "Monthly" },
+  { value: "hourly", label: "Every hour" },
+  { value: "halfHour", label: "Every 30 minutes" },
+  { value: "quarterHour", label: "Every 15 minutes" },
+  { value: "custom", label: "Custom schedule" },
+] as const;
+
+export type Schedule = {
+  frequency: (typeof FREQUENCIES)[number]["value"] | "once";
+  time: string;
+  weekdays: string[];
+  day: string;
+  date: string;
+  custom: string;
+};
+
+export function scheduleDate(date: Date, timezone: string): string {
+  return date.toLocaleDateString("sv-SE", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" });
+}
+
+export function editSchedule({ cron, once, timezone }: Pick<Routine, "cron" | "once" | "timezone">): Schedule {
+  const schedule: Schedule = { frequency: "custom", custom: cron, time: "09:00", weekdays: ["1"], day: "1", date: "" };
+  if (once) {
+    const next = previewSchedule(cron, timezone);
+    if (!next) return schedule;
+    schedule.frequency = "once";
+    schedule.date = scheduleDate(next, timezone);
+    schedule.time = next.toLocaleTimeString("en-GB", { timeZone: timezone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    return schedule;
+  }
+  if (cron === "0 * * * *") schedule.frequency = "hourly";
+  if (cron === "*/30 * * * *") schedule.frequency = "halfHour";
+  if (cron === "*/15 * * * *") schedule.frequency = "quarterHour";
+  const match = /^(\d+) (\d+) (\*|\d+) \* (\S+)$/.exec(cron);
+  if (!match) return schedule;
+  const [, minute, hour, day, dow] = match;
+  schedule.time = `${hour.padStart(2, "0")}:${minute.padStart(2, "0")}`;
+  if (day !== "*" && dow === "*") {
+    schedule.frequency = "monthly";
+    schedule.day = day;
+  } else if (day === "*") {
+    const picked = numbers(dow, 0, 7);
+    if (dow === "*") schedule.frequency = "daily";
+    else if (picked) {
+      schedule.weekdays = picked.map(String);
+      schedule.frequency = picked.join() === "1,2,3,4,5" ? "weekdays" : picked.join() === "0,6" ? "weekends" : "weekly";
+    }
+  }
+  return schedule;
+}
+
+export function scheduleCron(schedule: Schedule): string {
+  const { frequency, time, weekdays, day, date, custom } = schedule;
+  if (frequency === "custom") return custom.trim();
+  if (frequency === "hourly") return "0 * * * *";
+  if (frequency === "halfHour") return "*/30 * * * *";
+  if (frequency === "quarterHour") return "*/15 * * * *";
+  if (!time) return "";
+  const [hour, minute] = time.split(":").map(Number);
+  if (frequency === "once") {
+    const [, month, dateOfMonth] = date.split("-").map(Number);
+    return `${minute} ${hour} ${dateOfMonth} ${month} *`;
+  }
+  if (frequency === "monthly") return `${minute} ${hour} ${day} * *`;
+  const dow = frequency === "weekly" ? [...weekdays].sort().join() : frequency === "weekdays" ? "1-5" : frequency === "weekends" ? "0,6" : "*";
+  return `${minute} ${hour} * * ${dow}`;
 }
 
 export function describeSchedule(cron: string): string {

@@ -108,7 +108,7 @@ export function NoticedLinks({ message, watch, bot }: { message: Message; watch:
           <PopoverHeader>
             <PopoverTitle>{watch ? `${name} is watching “${watch}”` : `${name} noticed this`}</PopoverTitle>
             <PopoverDescription>
-              {routine ? `It ${routine.trigger ? `looks ${lowerFirst(describeTrigger(routine.trigger))}` : `checks ${lowerFirst(describeSchedule(routine.cron))}`}, and only speaks up when something changes that matters to you.` : "It only speaks up when something changes that matters to you."} Ask {name} to change or stop it any time.
+              {routine ? `It ${routine.trigger ? `looks ${lowerFirst(describeTrigger(routine.trigger))}` : `checks ${lowerFirst(describeSchedule(routine.cron))}`}, and only speaks up when something changes that matters to you.` : "It only speaks up when something changes that matters to you."} You can edit or pause it under Routines in {name}&apos;s details.
             </PopoverDescription>
           </PopoverHeader>
         </PopoverContent>

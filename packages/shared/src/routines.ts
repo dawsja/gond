@@ -1,5 +1,8 @@
+import { Cron } from "croner";
 import type { z } from "zod";
-import type { routineInputSchema } from "./schemas.ts";
+import type { routineInputSchema, routinePatchSchema } from "./schemas.ts";
+
+export const ROUTINE_LIMITS = { name: 80, prompt: 4000, cron: 100 } as const;
 
 export type Routine = {
   id: string;
@@ -32,3 +35,20 @@ export type RoutineTrigger = {
 };
 
 export type RoutineInput = z.infer<typeof routineInputSchema>;
+export type RoutinePatch = z.infer<typeof routinePatchSchema>;
+
+export function nextRun(cron: string, timezone: string, from = new Date()): Date | null {
+  const job = new Cron(cron, { timezone, paused: true });
+  const next = job.nextRun(from);
+  job.stop();
+  return next;
+}
+
+export function previewSchedule(cron: string, timezone: string): Date | null {
+  if (cron.trim().split(/\s+/).length !== 5) return null;
+  try {
+    return nextRun(cron.trim(), timezone);
+  } catch {
+    return null;
+  }
+}

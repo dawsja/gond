@@ -1,31 +1,36 @@
 "use client";
 
-import type { Bot, Routine, Skill } from "@gond/shared";
-import { useEffect, useState } from "react";
+import { previewSchedule, ROUTINE_LIMITS, type Bot, type Routine, type RoutinePatch, type Skill } from "@gond/shared";
+import { useMemo, useState, type FormEvent } from "react";
+import { useDiscardChanges } from "@/components/discard-changes";
 import { failed } from "@/components/failed";
+import { useSkillsLibrary } from "@/components/slash-menu";
 import { Button } from "@/components/ui/button";
+import { DatePicker } from "@/components/ui/date-picker";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldContent, FieldDescription, FieldGroup, FieldLabel, FieldTitle } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel, FieldSet, FieldTitle } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
-import { api, patch } from "@/lib/api";
-import { describeSchedule, describeTrigger } from "@/lib/schedule";
+import { Textarea } from "@/components/ui/textarea";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { patch } from "@/lib/api";
+import { DAYS, FREQUENCIES, describeSchedule, describeTrigger, editSchedule, scheduleCron, scheduleDate, type Schedule } from "@/lib/schedule";
 
 export const setRoutineEnabled = (routine: Routine, enabled: boolean) => patch(`/api/routines/${routine.id}`, { enabled });
 
-const when = (iso: string) => new Date(iso).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+const when = (date: Date, timeZone: string) => date.toLocaleString(undefined, { timeZone, timeZoneName: "short", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 
-export function RoutineDetails({ bot, routine, onClose, onChange }: { bot: Bot; routine: Routine; onClose: () => void; onChange: () => void | Promise<void> }) {
-  const [skill, setSkill] = useState<Skill | null>(null);
+type RoutineProps = { bot: Bot; routine: Routine; onClose: () => void; onChange: () => void | Promise<void> };
+
+export function RoutineDetails({ bot, routine, onClose, onChange }: RoutineProps) {
+  const skills = useSkillsLibrary();
+  const skill = skills.find((s) => s.id === routine.skillId);
+  const [editing, setEditing] = useState<Routine | null>(null);
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
-    if (!routine.skillId) return;
-    void Promise.resolve().then(() =>
-      api<{ skills: Skill[] }>("/api/skills")
-        .then((d) => setSkill(d.skills.find((s) => s.id === routine.skillId) ?? null))
-        .catch(() => undefined),
-    );
-  }, [routine.skillId]);
+  if (editing) return <RoutineEditor routine={editing} skills={skills} onClose={() => setEditing(null)} onChange={onChange} />;
 
   async function toggle(on: boolean) {
     setBusy(true);
@@ -40,7 +45,7 @@ export function RoutineDetails({ bot, routine, onClose, onChange }: { bot: Bot; 
         <DialogHeader>
           <DialogTitle>{routine.name}</DialogTitle>
           <DialogDescription>
-            {bot.name} runs this in your conversation. To change it, run it now or remove it, ask {bot.name}.
+            {bot.name} runs this in your conversation. Ask {bot.name} to run it now or remove it.
           </DialogDescription>
         </DialogHeader>
         <FieldGroup className="gap-4">
@@ -48,7 +53,7 @@ export function RoutineDetails({ bot, routine, onClose, onChange }: { bot: Bot; 
             <FieldTitle>When</FieldTitle>
             <p className="text-sm">{routine.trigger ? describeTrigger(routine.trigger) : routine.once ? "Once, then it removes itself" : describeSchedule(routine.cron)}</p>
             {routine.trigger ? <FieldDescription>It starts the moment that happens, with what the app sent. Events close together arrive in one run.</FieldDescription> : null}
-            {routine.enabled && routine.nextRunAt ? <FieldDescription>{routine.once ? "On" : "Next"} {when(routine.nextRunAt)}</FieldDescription> : null}
+            {routine.enabled && routine.nextRunAt ? <FieldDescription>{routine.once ? "On" : "Next"} {when(new Date(routine.nextRunAt), routine.timezone)}</FieldDescription> : null}
           </Field>
           {routine.skillId ? (
             <Field>
@@ -58,7 +63,8 @@ export function RoutineDetails({ bot, routine, onClose, onChange }: { bot: Bot; 
           ) : null}
           <Field>
             <FieldTitle>What it does</FieldTitle>
-            <p data-select-all className="max-h-48 overflow-y-auto rounded-xl border bg-muted px-3 py-2 text-sm whitespace-pre-wrap">{routine.prompt}</p>
+            <p data-select-all className="max-h-48 overflow-y-auto rounded-xl border bg-muted px-3 py-2 text-sm wrap-anywhere whitespace-pre-wrap">{routine.prompt}</p>
+            {routine.watch ? <FieldDescription>{bot.name} only speaks up when something changes.</FieldDescription> : null}
           </Field>
           <FieldLabel htmlFor="routine-enabled">
             <Field orientation="horizontal">
@@ -74,8 +80,175 @@ export function RoutineDetails({ bot, routine, onClose, onChange }: { bot: Bot; 
           <Button variant="outline" onClick={onClose}>
             Close
           </Button>
+          <Button disabled={busy} onClick={() => setEditing(routine)}>Edit routine</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RoutineEditor({ routine, skills, onClose, onChange }: Omit<RoutineProps, "bot"> & { skills: Skill[] }) {
+  const [name, setName] = useState(routine.name);
+  const [prompt, setPrompt] = useState(routine.prompt);
+  const [skillId, setSkillId] = useState(routine.skillId);
+  const [watch, setWatch] = useState(routine.watch);
+  const [original] = useState(() => editSchedule(routine));
+  const [schedule, setSchedule] = useState(original);
+  const [busy, setBusy] = useState(false);
+  const cron = scheduleCron(schedule);
+  const next = useMemo(() => previewSchedule(cron, routine.timezone), [cron, routine.timezone]);
+  const wrongDate = schedule.frequency === "once" && next !== null && scheduleDate(next, routine.timezone) !== schedule.date;
+  const changes: RoutinePatch = {};
+  if (name !== routine.name) changes.name = name;
+  if (prompt !== routine.prompt) changes.prompt = prompt;
+  if (watch !== routine.watch) changes.watch = watch;
+  if (skillId !== routine.skillId) changes.skillId = skillId;
+  if (cron !== scheduleCron(original) || schedule.date !== original.date) changes.cron = cron;
+  const dirty = Object.keys(changes).length > 0;
+  const discard = useDiscardChanges(dirty, onClose);
+  const invalidSchedule = changes.cron !== undefined && (!next || wrongDate);
+  const missingName = !name.trim();
+  const missingPrompt = !prompt.trim();
+  const canSave = dirty && !busy && !missingName && !missingPrompt && !invalidSchedule;
+  const options = [{ value: "", label: "No skill" }, ...skills.map((s) => ({ value: s.id, label: `/${s.slug} · ${s.name}` }))];
+  if (skillId && !skills.some((s) => s.id === skillId)) options.push({ value: skillId, label: "Skill no longer in your library" });
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!canSave) return;
+    setBusy(true);
+    try {
+      await patch(`/api/routines/${routine.id}`, changes);
+      await onChange();
+      onClose();
+    } catch (error) {
+      failed("Couldn't save the routine. Try again.")(error);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !busy && discard.requestClose()}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>Edit routine</DialogTitle>
+          <DialogDescription>{routine.enabled ? "Changes take effect on the next run." : "This routine will stay paused after you save."}</DialogDescription>
+        </DialogHeader>
+        <form id="edit-routine" onSubmit={save}>
+          <FieldSet className="min-w-0" disabled={busy}>
+            <Field data-invalid={missingName || undefined}>
+              <FieldLabel htmlFor="routine-name">Name</FieldLabel>
+              <Input id="routine-name" value={name} onChange={(e) => setName(e.target.value)} required maxLength={ROUTINE_LIMITS.name} aria-invalid={missingName} />
+              {missingName ? <FieldError>Give the routine a name.</FieldError> : null}
+            </Field>
+            <Field data-invalid={missingPrompt || undefined}>
+              <FieldLabel htmlFor="routine-prompt">Instructions</FieldLabel>
+              <Textarea id="routine-prompt" className="min-h-24 max-h-60" value={prompt} onChange={(e) => setPrompt(e.target.value)} required maxLength={ROUTINE_LIMITS.prompt} aria-invalid={missingPrompt} />
+              {missingPrompt ? <FieldError>Describe what the routine should do.</FieldError> : null}
+            </Field>
+            {routine.trigger ? (
+              <Field>
+                <FieldTitle>When</FieldTitle>
+                <FieldDescription>{describeTrigger(routine.trigger)}</FieldDescription>
+              </Field>
+            ) : (
+              <FieldGroup className="gap-2">
+                <ScheduleFields schedule={schedule} onChange={setSchedule} invalid={invalidSchedule} />
+                {invalidSchedule ? (
+                  <FieldError>{wrongDate ? "Choose a future date within the next year." : "Choose a valid schedule with a future run."}</FieldError>
+                ) : next ? (
+                  <FieldDescription>{!routine.enabled ? "If enabled, runs on" : routine.once ? "Runs once on" : "Runs next on"} {when(next, routine.timezone)}</FieldDescription>
+                ) : null}
+              </FieldGroup>
+            )}
+            {options.length > 1 ? (
+              <Field>
+                <FieldLabel htmlFor="routine-skill">Skill</FieldLabel>
+                <Select items={options} value={skillId ?? ""} onValueChange={(id) => setSkillId(id || null)}>
+                  <SelectTrigger id="routine-skill" className="w-full"><SelectValue className="truncate" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {options.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+            ) : null}
+            {!routine.once ? (
+              <Field orientation="horizontal">
+                <FieldContent>
+                  <FieldLabel htmlFor="routine-watch">Watch for changes</FieldLabel>
+                  <FieldDescription>Only notify me about important changes.</FieldDescription>
+                </FieldContent>
+                <Switch id="routine-watch" checked={watch} onCheckedChange={setWatch} />
+              </Field>
+            ) : null}
+          </FieldSet>
+        </form>
+        <DialogFooter>
+          <Button type="button" variant="outline" disabled={busy} onClick={discard.requestClose}>Cancel</Button>
+          <Button type="submit" form="edit-routine" disabled={!canSave}>
+            {busy ? <Spinner data-icon="inline-start" /> : null}
+            {busy ? "Saving…" : "Save changes"}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+      {discard.prompt}
+    </Dialog>
+  );
+}
+
+function ScheduleFields({ schedule, onChange, invalid }: { schedule: Schedule; onChange: (value: Schedule) => void; invalid: boolean }) {
+  const { frequency } = schedule;
+  const set = (change: Partial<Schedule>) => onChange({ ...schedule, ...change });
+  const timed = ["once", "daily", "weekdays", "weekends", "weekly", "monthly"].includes(frequency);
+  const year = new Date().getFullYear();
+  return (
+    <>
+      <div className="flex gap-3">
+        {frequency === "once" ? (
+          <Field>
+            <FieldLabel htmlFor="routine-date">Date</FieldLabel>
+            <DatePicker id="routine-date" value={schedule.date} fromYear={year} toYear={year + 1} onChange={(date) => set({ date })} />
+          </Field>
+        ) : (
+          <Field className="min-w-0">
+            <FieldLabel htmlFor="routine-repeat">Repeat</FieldLabel>
+            <Select items={FREQUENCIES} value={frequency} onValueChange={(value) => value && set({ frequency: value, custom: scheduleCron(schedule) })}>
+              <SelectTrigger id="routine-repeat" className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {FREQUENCIES.map(({ value, label }) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </Field>
+        )}
+        {timed ? (
+          <Field className="w-35 shrink-0">
+            <FieldLabel htmlFor="routine-time">Time</FieldLabel>
+            <Input id="routine-time" type="time" value={schedule.time} onChange={(e) => set({ time: e.target.value })} required />
+          </Field>
+        ) : null}
+      </div>
+      {frequency === "weekly" ? (
+        <ToggleGroup multiple variant="pill" spacing={1} className="w-full flex-wrap" aria-label="Days of the week" value={schedule.weekdays} onValueChange={(weekdays) => set({ weekdays })}>
+          {DAYS.map((day, i) => <ToggleGroupItem className="flex-1 px-1" key={day} value={String(i)} aria-label={day}>{day.slice(0, 3)}</ToggleGroupItem>)}
+        </ToggleGroup>
+      ) : null}
+      {frequency === "monthly" ? (
+        <Field data-invalid={invalid || undefined}>
+          <FieldLabel htmlFor="routine-day">Day of the month</FieldLabel>
+          <Input id="routine-day" type="number" min={1} max={31} required value={schedule.day} onChange={(e) => set({ day: e.target.value })} aria-invalid={invalid} />
+        </Field>
+      ) : null}
+      {frequency === "custom" ? (
+        <Field data-invalid={invalid || undefined}>
+          <FieldLabel htmlFor="routine-cron">Custom schedule</FieldLabel>
+          <Input id="routine-cron" value={schedule.custom} onChange={(e) => set({ custom: e.target.value })} maxLength={ROUTINE_LIMITS.cron} spellCheck={false} required aria-invalid={invalid} />
+          <FieldDescription>Use five cron fields for minute, hour, day of month, month and day of week.</FieldDescription>
+        </Field>
+      ) : null}
+    </>
   );
 }

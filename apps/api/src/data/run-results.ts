@@ -1,12 +1,5 @@
+import { nextRun } from "@gond/shared";
 import type { Database } from "bun:sqlite";
-import { Cron } from "croner";
-
-export function nextRun(cron: string, timezone: string, from = new Date()): Date | null {
-  const job = new Cron(cron, { timezone, paused: true });
-  const next = job.nextRun(from);
-  job.stop();
-  return next;
-}
 
 type Outcome = "done" | "quiet" | "failed" | "account" | "unchanged" | "interrupted";
 

@@ -398,10 +398,10 @@ commit, things that stay true) hold here too.
   (`withoutPaths`); never a full path. The work log stays exact, since a
   retried turn hears it; approval cards stay exact, since that is what
   the person approves.
-- **Routines are the bots'**: only bot tools make, change, run or remove
-  them (`create_routine`, `update_routine`, `run_routine`,
-  `delete_routine`; `routine-dialog.tsx` shows them). `PATCH /api/routines/:id` takes `enabled` and
-  nothing else; no other routine routes. The chat shows a run as a clock
+- **Routines** are made, run and removed by bot tools. People can also edit
+  them directly in `routine-dialog.tsx` through `PATCH /api/routines/:id`
+  (`routinePatchSchema`). An edit keeps the bot, time zone, event and
+  one-time status, and never starts a run. The chat shows a run as a clock
   and `routineName`, never its prompt (`describeSchedule` for when, never
   the cron). A reminder is `once`: `claimDueRoutines` switches it off as
   it fires and `finishRoutineRun` removes it when done (a failed one
@@ -409,7 +409,7 @@ commit, things that stay true) hold here too.
   `NOTHING_NEW`. A watch is `watch` set: its run posts `[Watch: name]`
   (`isWatchRun`), what follows up to the person's next message is
   `noticed` (`noticedRuns`), and unread noticed is `Thread.noticed`
-  (`noticedIn` in `src/data/threads.ts`). Bots offer watches themselves; there is no form.
+  (`noticedIn` in `src/data/threads.ts`). Bots offer watches themselves.
 - **Routines an app's event starts** (`src/triggers.ts`, `list_triggers`,
   `create_routine`'s `trigger`, `Routine.trigger`, `describeTrigger`):
   Composio's triggers, heard on one realtime channel per Composio key

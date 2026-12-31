@@ -3,6 +3,7 @@ import { ARTIFACT_BYTES, ARTIFACT_KINDS, ARTIFACT_PAGE_SIZE, ARTIFACT_RETENTION,
 import { MAX_APPROVAL_NOTE } from "./approvals.ts";
 import { APPROVAL_LEVELS, BOT_COLORS, BOT_EXPRESSIONS, BOT_LIMITS, BOT_SHAPES } from "./bots.ts";
 import { MCP_TRANSPORTS } from "./mcp.ts";
+import { ROUTINE_LIMITS } from "./routines.ts";
 import { SKILL_LIMITS } from "./skills.ts";
 import { BOT_TEMPLATE_FORMAT } from "./templates.ts";
 
@@ -100,14 +101,14 @@ export const approvalDecisionSchema = z.object({
 });
 
 const routineFields = z.object({
-  name: z.string().trim().min(1).max(80),
-  cron: z.string().trim().min(9).max(100),
+  name: z.string().trim().min(1).max(ROUTINE_LIMITS.name),
+  cron: z.string().trim().min(9).max(ROUTINE_LIMITS.cron),
   timezone: z.string().trim().min(1).max(64),
-  prompt: z.string().trim().min(1).max(4000),
+  prompt: z.string().trim().min(1).max(ROUTINE_LIMITS.prompt),
   enabled: z.boolean(),
   watch: z.boolean(),
 
-  skillId: z.string().trim().max(40).nullable(),
+  skillId: z.string().trim().min(1).max(40).nullable(),
 });
 export const routineInputSchema = routineFields.extend({
   timezone: routineFields.shape.timezone.default("UTC"),
@@ -115,6 +116,9 @@ export const routineInputSchema = routineFields.extend({
   watch: routineFields.shape.watch.default(false),
   skillId: routineFields.shape.skillId.default(null),
 });
+
+export const routinePatchSchema = routineFields.omit({ timezone: true }).partial().strict()
+  .refine((patch) => Object.keys(patch).length > 0);
 
 export const botTemplateSchema = z.object({
   format: z.literal(BOT_TEMPLATE_FORMAT),

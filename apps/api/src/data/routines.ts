@@ -1,4 +1,4 @@
-import type { Routine, RoutineInput, RoutineTrigger } from "@gond/shared";
+import { nextRun, type Routine, type RoutineInput, type RoutineTrigger } from "@gond/shared";
 import type { Database } from "bun:sqlite";
 import { Cron } from "croner";
 import { ensureDatabase, transaction } from "../db/init.ts";
@@ -7,8 +7,8 @@ import { newId, now } from "../ids.ts";
 import { botOwner } from "./bots.ts";
 import { cardWork, pausedApprovals } from "./approvals.ts";
 import { insertMessage } from "./threads.ts";
-import { completeRun, interruptClosedRuns, keepOutcome, nextRun } from "./run-results.ts";
-export { nextRun } from "./run-results.ts";
+import { completeRun, interruptClosedRuns, keepOutcome } from "./run-results.ts";
+export { nextRun } from "@gond/shared";
 
 type Row = {
   id: string;
