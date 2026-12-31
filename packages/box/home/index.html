@@ -50,6 +50,7 @@
   <div class="peek">
     <svg class="bot" viewBox="0 0 100 100" role="img" aria-label="Your bot peeking over the search bar">
       <defs>
+        <path id="cog" d="M40.14 25.36 C44.29 23.64 45 17 52 17 C59 17 59.71 23.64 63.86 25.36 C68.02 27.08 73.21 22.89 78.16 27.84 C83.11 32.79 78.92 37.98 80.64 42.14 C82.36 46.29 89 47 89 54 C89 61 82.36 61.71 80.64 65.86 C78.92 70.02 83.11 75.21 78.16 80.16 C73.21 85.11 68.02 80.92 63.86 82.64 C59.71 84.36 59 91 52 91 C45 91 44.29 84.36 40.14 82.64 C35.98 80.92 30.79 85.11 25.84 80.16 C20.89 75.21 25.08 70.02 23.36 65.86 C21.64 61.71 15 61 15 54 C15 47 21.64 46.29 23.36 42.14 C25.08 37.98 20.89 32.79 25.84 27.84 C30.79 22.89 35.98 27.08 40.14 25.36 Z"/>
         <linearGradient id="body" x1="20%" y1="0%" x2="80%" y2="100%"><stop offset="0%" style="stop-color: var(--top)"/><stop offset="55%" style="stop-color: var(--bot)"/><stop offset="100%" style="stop-color: var(--bottom)"/></linearGradient>
         <linearGradient id="rim" x1="0%" y1="0%" x2="0%" y2="100%"><stop offset="0%" style="stop-color: var(--rim-light); stop-opacity: .9"/><stop offset="45%" style="stop-color: var(--bot); stop-opacity: 0"/><stop offset="100%" style="stop-color: var(--rim-dark); stop-opacity: .9"/></linearGradient>
         <radialGradient id="shine" cx="32%" cy="18%" r="62%"><stop offset="0%" stop-color="#fff" stop-opacity=".42"/><stop offset="100%" stop-color="#fff" stop-opacity="0"/></radialGradient>
@@ -59,11 +60,9 @@
         <clipPath id="visor-clip"><path d="M28 54 a24 24 0 1 0 48 0 a24 24 0 1 0 -48 0 Z"/></clipPath>
         <filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur in="SourceAlpha" stdDeviation="1.8" result="blur"/><feFlood style="flood-color: var(--glow); flood-opacity: .9"/><feComposite in2="blur" operator="in" result="halo"/><feMerge><feMergeNode in="halo"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
       </defs>
-      <path d="M40.14 25.36 C44.29 23.64 45 17 52 17 C59 17 59.71 23.64 63.86 25.36 C68.02 27.08 73.21 22.89 78.16 27.84 C83.11 32.79 78.92 37.98 80.64 42.14 C82.36 46.29 89 47 89 54 C89 61 82.36 61.71 80.64 65.86 C78.92 70.02 83.11 75.21 78.16 80.16 C73.21 85.11 68.02 80.92 63.86 82.64 C59.71 84.36 59 91 52 91 C45 91 44.29 84.36 40.14 82.64 C35.98 80.92 30.79 85.11 25.84 80.16 C20.89 75.21 25.08 70.02 23.36 65.86 C21.64 61.71 15 61 15 54 C15 47 21.64 46.29 23.36 42.14 C25.08 37.98 20.89 32.79 25.84 27.84 C30.79 22.89 35.98 27.08 40.14 25.36 Z" fill="none" stroke="url(#rim)" stroke-width="6.6" stroke-linejoin="round"/>
-      <path d="M40.14 25.36 C44.29 23.64 45 17 52 17 C59 17 59.71 23.64 63.86 25.36 C68.02 27.08 73.21 22.89 78.16 27.84 C83.11 32.79 78.92 37.98 80.64 42.14 C82.36 46.29 89 47 89 54 C89 61 82.36 61.71 80.64 65.86 C78.92 70.02 83.11 75.21 78.16 80.16 C73.21 85.11 68.02 80.92 63.86 82.64 C59.71 84.36 59 91 52 91 C45 91 44.29 84.36 40.14 82.64 C35.98 80.92 30.79 85.11 25.84 80.16 C20.89 75.21 25.08 70.02 23.36 65.86 C21.64 61.71 15 61 15 54 C15 47 21.64 46.29 23.36 42.14 C25.08 37.98 20.89 32.79 25.84 27.84 C30.79 22.89 35.98 27.08 40.14 25.36 Z" fill="url(#body)" stroke="url(#body)" stroke-width="5" stroke-linejoin="round"/>
-      <path d="M21 54 a31 31 0 1 0 62 0 a31 31 0 1 0 -62 0 Z" fill="none" style="stroke: var(--rim-dark)" stroke-opacity=".35" stroke-width="1.6"/>
-      <path d="M21 54 a31 31 0 1 0 62 0 a31 31 0 1 0 -62 0 Z" fill="url(#body)"/>
-      <path d="M21 54 a31 31 0 1 0 62 0 a31 31 0 1 0 -62 0 Z" fill="url(#shine)"/>
+      <use href="#cog" fill="none" stroke="url(#rim)" stroke-width="6.6" stroke-linejoin="round"/>
+      <use href="#cog" fill="url(#body)" stroke="url(#body)" stroke-width="5" stroke-linejoin="round"/>
+      <use href="#cog" fill="url(#shine)" stroke="url(#shine)" stroke-width="5" stroke-linejoin="round"/>
       <path d="M28 54 a24 24 0 1 0 48 0 a24 24 0 1 0 -48 0 Z" fill="none" stroke="#000" stroke-opacity=".32" stroke-width="2.4"/>
       <path d="M28 54 a24 24 0 1 0 48 0 a24 24 0 1 0 -48 0 Z" fill="url(#visor)"/>
       <g clip-path="url(#visor-clip)">

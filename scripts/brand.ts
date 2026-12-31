@@ -135,7 +135,6 @@ function bot3d(color: string, id: string): string {
     eye: mix(base, "#ffffff", 0.88), glow: mix(base, "#ffffff", 0.4),
   };
   const ring = (cx: number, cy: number, r: number) => `M${cx - r} ${cy} a${r} ${r} 0 1 0 ${r * 2} 0 a${r} ${r} 0 1 0 ${-r * 2} 0 Z`;
-  const hub = ring(52, 54, 31);
   const visor = ring(52, 54, 24);
   const url = (name: string) => `url(#${id}-${name})`;
   const eye = ({ x, y }: { x: number; y: number }) =>
@@ -152,8 +151,7 @@ function bot3d(color: string, id: string): string {
     + `</defs>`
     + `<path d="${COG}" fill="none" stroke="${url("rim")}" stroke-width="${BODY_STROKE + 1.6}" stroke-linejoin="round"/>`
     + `<path d="${COG}" fill="${url("body")}" stroke="${url("body")}" stroke-width="${BODY_STROKE}" stroke-linejoin="round"/>`
-    + `<path d="${hub}" fill="none" stroke="${tone.rimDark}" stroke-opacity="0.35" stroke-width="1.6"/>`
-    + `<path d="${hub}" fill="${url("body")}"/><path d="${hub}" fill="${url("shine")}"/>`
+    + `<path d="${COG}" fill="${url("shine")}" stroke="${url("shine")}" stroke-width="${BODY_STROKE}" stroke-linejoin="round"/>`
     + `<path d="${visor}" fill="none" stroke="#000" stroke-opacity="0.32" stroke-width="2.4"/><path d="${visor}" fill="${url("visor")}"/>`
     + `<g clip-path="${url("visor-clip")}"><rect width="100" height="100" fill="${url("aura")}"/>`
     + `<g transform="translate(0 -1) translate(52.25 58) scale(0.92) translate(-52.25 -58)"><g class="face" filter="${url("glow")}">${EYES.map(eye).join("")}</g></g>`

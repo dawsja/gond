@@ -156,25 +156,24 @@ struct BotFace: View {
             let tone = BotTone(hex)
 
             let cog = CogShape().path(in: CGRect(x: 0, y: 0, width: 100, height: 100)).applying(scale)
-            let hub = Path(ellipseIn: CGRect(x: 21, y: 23, width: 62, height: 62)).applying(scale)
             let visor = Path(ellipseIn: CGRect(x: 28, y: 30, width: 48, height: 48)).applying(scale)
 
             // A gradient across a box the way SVG's x1 20% y1 0% x2 80% y2 100% runs.
-            let bodyShading = { (x: CGFloat, y: CGFloat, side: CGFloat) in
-                GraphicsContext.Shading.linearGradient(
-                    Gradient(stops: [.init(color: tone.top, location: 0), .init(color: tone.base, location: 0.55), .init(color: tone.bottom, location: 1)]),
-                    startPoint: at(x + side * 0.2, y), endPoint: at(x + side * 0.8, y + side))
-            }
+            let bodyShading = GraphicsContext.Shading.linearGradient(
+                Gradient(stops: [.init(color: tone.top, location: 0), .init(color: tone.base, location: 0.55), .init(color: tone.bottom, location: 1)]),
+                startPoint: at(29.8, 17), endPoint: at(74.2, 91))
+            let shine = GraphicsContext.Shading.radialGradient(
+                Gradient(colors: [.white.opacity(0.42), .white.opacity(0)]),
+                center: at(38.68, 30.32), startRadius: 0, endRadius: 45.88 * unit)
             let rim = GraphicsContext.Shading.linearGradient(
                 Gradient(stops: [.init(color: tone.rimLight.opacity(0.9), location: 0), .init(color: tone.base.opacity(0), location: 0.45), .init(color: tone.rimDark.opacity(0.9), location: 1)]),
                 startPoint: at(52, 17), endPoint: at(52, 91))
 
             context.stroke(cog, with: rim, style: StrokeStyle(lineWidth: 6.6 * unit, lineJoin: .round))
-            context.fill(cog, with: bodyShading(15, 17, 74))
-            context.stroke(cog, with: bodyShading(15, 17, 74), style: StrokeStyle(lineWidth: 5 * unit, lineJoin: .round))
-            context.stroke(hub, with: .color(tone.rimDark.opacity(0.35)), style: StrokeStyle(lineWidth: 1.6 * unit))
-            context.fill(hub, with: bodyShading(21, 23, 62))
-            context.fill(hub, with: .radialGradient(Gradient(colors: [.white.opacity(0.42), .white.opacity(0)]), center: at(40.84, 34.16), startRadius: 0, endRadius: 38.4 * unit))
+            for shading in [bodyShading, shine] {
+                context.fill(cog, with: shading)
+                context.stroke(cog, with: shading, style: StrokeStyle(lineWidth: 5 * unit, lineJoin: .round))
+            }
 
             context.stroke(visor, with: .color(.black.opacity(0.32)), style: StrokeStyle(lineWidth: 2.4 * unit))
             context.fill(visor, with: .linearGradient(Gradient(colors: [tone.visorTop, tone.visorBottom]), startPoint: at(52, 30), endPoint: at(52, 78)))

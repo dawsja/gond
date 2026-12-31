@@ -131,7 +131,8 @@ commit, things that stay true) hold here too.
   (`LAYOUT` per body), two glowing eyes, every shade mixed from
   the bot's one colour (`shadesOf`), so `BOT_COLORS` and what's stored stay
   a single hex. Below 40 px the glow, sheen and catch-lights go (`fine`).
-  The cog keeps a still hub and only its teeth turn; only the cog spins.
+  All shapes use the same body shading. Only the cog spins, with its
+  visor and eyes held steady.
   Its keyframes live once in `globals.css`, never a `<style>` per face,
   and blink and glance run only while a face is on screen in a shown tab.
   `shape` (`BOT_SHAPES`) picks a body under the same eyes and animations;

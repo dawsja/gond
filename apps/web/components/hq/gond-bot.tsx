@@ -38,9 +38,6 @@ function shadesOf(color: string) {
 
 const circle = (cx: number, cy: number, r: number) => `M${cx - r} ${cy} a${r} ${r} 0 1 0 ${r * 2} 0 a${r} ${r} 0 1 0 ${-r * 2} 0 Z`;
 
-// The cog keeps a still hub in front of its teeth, so only the teeth turn and the light never turns with them.
-const HUB = circle(52, 54, 31);
-
 // Where each body's visor sits (its own outline shrunk about a point, or a disc) and how the face fits in it.
 const LAYOUT: Record<GondBotShape, { visor: string; at: [number, number]; scale: number; face: { x: number; y: number; scale: number } }> = {
   cog: { visor: circle(52, 54, 24), at: [52, 54], scale: 1, face: { x: 0, y: -1, scale: 0.92 } },
@@ -245,14 +242,8 @@ export function GondBot({
             <g className="gb-turn">
               <path d={body} fill="none" stroke={url("rim")} strokeWidth={BODY_STROKE + 1.6} strokeLinejoin="round" />
               <path d={body} fill={url("body")} stroke={url("body")} strokeWidth={BODY_STROKE} strokeLinejoin="round" />
+              {fine ? <path d={body} fill={url("shine")} stroke={url("shine")} strokeWidth={BODY_STROKE} strokeLinejoin="round" /> : null}
             </g>
-            {shape === "cog" ? (
-              <>
-                <path d={HUB} fill="none" stroke={tone.rimDark} strokeOpacity="0.35" strokeWidth="1.6" />
-                <path d={HUB} fill={url("body")} />
-              </>
-            ) : null}
-            {fine ? <path d={shape === "cog" ? HUB : body} fill={url("shine")} stroke={shape === "cog" ? "none" : url("shine")} strokeWidth={BODY_STROKE} strokeLinejoin="round" /> : null}
 
             <path d={layout.visor} transform={visorTransform} fill="none" stroke="#000" strokeOpacity="0.32" strokeWidth={2.4 / layout.scale} />
             <path d={layout.visor} transform={visorTransform} fill={url("visor")} />
