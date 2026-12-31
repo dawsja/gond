@@ -1323,6 +1323,21 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
   CREATE INDEX gond_usage_created ON gond_usage (created_at);
   CREATE INDEX gond_attachments_created ON gond_attachments (created_at);
   `,
+  `
+  ALTER TABLE gond_routine_runs ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE gond_routine_runs ADD COLUMN outcome TEXT;
+  ALTER TABLE gond_routine_runs ADD COLUMN failure_id TEXT;
+  CREATE INDEX gond_runs_finished ON gond_routine_runs (routine_id, finished_at);
+  CREATE INDEX gond_runs_failed ON gond_routine_runs (routine_id, finished_at) WHERE status = 'failed';
+  UPDATE gond_routine_runs AS x SET outcome = h.outcome FROM gond_routine_history h
+    WHERE x.routine_id = h.routine_id AND x.finished_at = h.occurred_at
+      AND h.outcome IN ('quiet', 'unchanged', 'account')
+      AND (SELECT COUNT(*) FROM gond_routine_runs r WHERE r.routine_id = h.routine_id AND r.finished_at = h.occurred_at) = 1;
+  INSERT INTO gond_routine_runs (id, routine_id, status, started_at, finished_at, scheduled, outcome)
+    SELECT 'skip-' || h.rowid, h.routine_id, 'skipped', h.occurred_at, h.occurred_at, 1, 'overlap'
+    FROM gond_routine_history h JOIN gond_routines r ON r.id = h.routine_id WHERE h.outcome = 'overlap';
+  CREATE INDEX gond_approval_messages ON gond_messages (approval_id) WHERE kind = 'approval';
+  `,
 ];
 
 /**
@@ -1474,6 +1489,7 @@ export const VOICE_GONE_VERSION = MIGRATIONS.findIndex((step) => typeof step ===
 export const SPACES_GONE_VERSION = MIGRATIONS.findIndex((step) => typeof step === "string" && step.includes("CREATE TABLE gond_server_identity")) + 1;
 export const CODEX_VERSION = MIGRATIONS.indexOf(useCodex) + 1;
 export const ARTIFACTS_VERSION = MIGRATIONS.findIndex((step) => typeof step === "string" && step.includes("CREATE TABLE gond_artifacts (")) + 1;
+export const ROUTINE_HISTORY_VERSION = MIGRATIONS.findIndex((step) => typeof step === "string" && step.includes("CREATE INDEX gond_runs_finished")) + 1;
 export const LATEST_VERSION = MIGRATIONS.length;
 
 type Named = { name: string; sql: string | null };

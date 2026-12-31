@@ -1,21 +1,22 @@
-import { nextRun } from "@gond/shared";
+import { nextRun, type RoutineOutcome } from "@gond/shared";
 import type { Database } from "bun:sqlite";
 
-type Outcome = "done" | "quiet" | "failed" | "account" | "unchanged" | "interrupted";
+type Outcome = Exclude<RoutineOutcome, "overlap">;
 
-export function keepOutcome(db: Database, bot: string, routine: string, outcome: Outcome | "overlap" | "backoff", at: string) {
+export function keepOutcome(db: Database, bot: string, routine: string, outcome: RoutineOutcome | "backoff", at: string) {
   db.query("INSERT INTO gond_routine_history (bot_id, routine_id, outcome, occurred_at) VALUES (?, ?, ?, ?)").run(bot, routine, outcome, at);
   db.query(`DELETE FROM gond_routine_history WHERE rowid IN (
     SELECT rowid FROM gond_routine_history WHERE bot_id = ? ORDER BY occurred_at DESC, rowid DESC LIMIT -1 OFFSET 100
   )`).run(bot);
 }
 
-export function completeRun(db: Database, messageId: string, outcome: Outcome, at: Date, snapshot?: string): string | null {
+export function completeRun(db: Database, messageId: string, outcome: Outcome, at: Date, snapshot?: string, failureId?: string): string | null {
   const stamp = at.toISOString();
   const failed = outcome === "failed" || outcome === "account";
   const status = failed ? "failed" : outcome === "interrupted" ? "interrupted" : "done";
-  const run = db.query("UPDATE gond_routine_runs SET status = ?, finished_at = ? WHERE message_id = ? AND status = 'started' RETURNING routine_id")
-    .get(status, stamp, messageId) as { routine_id: string } | null;
+  const run = db.query(`UPDATE gond_routine_runs SET status = ?, outcome = ?, failure_id = ?, finished_at = ?
+    WHERE message_id = ? AND status = 'started' RETURNING routine_id, manual`)
+    .get(status, outcome, failureId ?? null, stamp, messageId) as { routine_id: string; manual: number } | null;
   if (!run) return null;
   const id = run.routine_id;
   const row = db.query("SELECT bot_id, once, enabled, failures, retry_at, cron, timezone, next_run_at FROM gond_routines WHERE id = ?").get(id) as {
@@ -23,10 +24,10 @@ export function completeRun(db: Database, messageId: string, outcome: Outcome, a
   };
   keepOutcome(db, row.bot_id, id, outcome, stamp);
   if (row.once) {
-    if (status === "done" && !row.enabled) db.query("DELETE FROM gond_routines WHERE id = ?").run(id);
+    if (status === "done" && !row.enabled && !run.manual) db.query("DELETE FROM gond_routines WHERE id = ?").run(id);
     return row.bot_id;
   }
-  if (outcome === "interrupted") return null;
+  if (outcome === "interrupted") return row.bot_id;
   const failures = failed ? row.failures + 1 : 0;
   const hours = outcome === "account" || failures >= 4 ? 4 : failures === 3 ? 1 : 0;
   const retryAt = hours ? new Date(at.getTime() + hours * 3_600_000) : null;

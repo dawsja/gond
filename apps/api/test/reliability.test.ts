@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { botInputSchema, type Bot, type Message } from "@gond/shared";
 import { Hono } from "hono";
@@ -8,7 +9,7 @@ import { createBot, updateBot } from "../src/data/bots.ts";
 import { createApproval, getApproval, pauseApproval, unpauseApprovals } from "../src/data/approvals.ts";
 import { createDelegation, getDelegation } from "../src/data/delegations.ts";
 import { createFollowUp, listFollowUps } from "../src/data/follow-ups.ts";
-import { createRoutine, finishRoutineRun, getRoutine, runRoutineNow, updateRoutine } from "../src/data/routines.ts";
+import { createRoutine, finishRoutineRun, getRoutine, routineHistory, runRoutineNow, updateRoutine } from "../src/data/routines.ts";
 import { claimPendingMessages, getMessage, getThread, listMessages, markAnswered, postMessage } from "../src/data/threads.ts";
 import { previousWrite, sendOnce } from "../src/data/action-receipts.ts";
 import { saveConnection } from "../src/data/settings.ts";
@@ -18,6 +19,7 @@ import { rememberStep, takeInterrupted } from "../src/resume.ts";
 import { checkWatch } from "../src/watch-check.ts";
 import * as composio from "../src/composio.ts";
 import { ensureDatabase, resetDbReady } from "../src/db/init.ts";
+import { ROUTINE_HISTORY_VERSION, runMigrations } from "../src/db/migrations.ts";
 import { closeDb } from "../src/db/sqlite.ts";
 import { runDueFollowUps, runDueRoutines } from "../src/dispatcher.ts";
 import { activeTurns, botTurn, deliverReply, reportBack, stopThread } from "../src/responder.ts";
@@ -122,12 +124,96 @@ test("a paused check blocks only its own routine until the card closes", () => {
   reopen();
   runDueRoutines(later(4));
   expect(runRoutineNow(r, b.threadId)).toBe(false);
+  const pending = routineHistory(r, b.threadId);
+  expect(pending.active.map((run) => run.outcome)).toEqual(["waiting"]);
+  expect(pending.runs.map((run) => run.outcome)).toEqual(["overlap"]);
   expect(listMessages(b.threadId)).toHaveLength(1);
   const other = createRoutine(b.id, { ...schedule, name: "Other" });
   expect(runRoutineNow(other, b.threadId)).toBe(true);
   unpauseApprovals({ id: card });
+  expect(routineHistory(r, b.threadId).active).toEqual([]);
   runDueRoutines(later(6));
   expect(listMessages(b.threadId)).toHaveLength(3);
+});
+
+test("manual runs keep a paused reminder and link the right result, even across restarts", async () => {
+  const b = bot("Digest");
+  const r = createRoutine(b.id, { ...schedule, prompt: "Private instructions", enabled: false, once: true });
+  const queued = () => {
+    expect(runRoutineNow(r, b.threadId)).toBe(true);
+    return listMessages(b.threadId).at(-1)!;
+  };
+  const first = queued();
+  claimPendingMessages("worker", () => 1);
+  expect(routineHistory(r, b.threadId).active[0]?.outcome).toBe("running");
+  const answer = postMessage({ threadId: b.threadId, author: b.id, answering: first.id, body: "**Three** new messages", answered: true });
+  finishRoutineRun(first.id, true);
+  expect(getRoutine(r.id)).toMatchObject({ enabled: false, nextRunAt: null });
+  const second = queued();
+  const failure = postMessage({ threadId: b.threadId, author: "system", kind: "event", body: "Mail is unavailable", answered: true });
+  finishRoutineRun(second.id, false, new Date(), undefined, failure.id);
+  const third = queued();
+  await stopThread(b.threadId);
+  expect(routineHistory(r, b.threadId).active).toEqual([]);
+  reopen();
+  const { runs } = routineHistory(r, b.threadId);
+  expect(runs).toMatchObject([
+    { outcome: "interrupted", messageId: third.id, preview: null },
+    { outcome: "failed", messageId: failure.id, preview: "Mail is unavailable" },
+    { outcome: "done", messageId: answer.id, preview: "Three new messages" },
+  ]);
+  expect(JSON.stringify(runs)).not.toContain(r.prompt);
+});
+
+test("upgrading restores known outcomes without guessing between tied runs or recreating removed reminders", () => {
+  const db = new Database(":memory:");
+  try {
+    runMigrations(db, ROUTINE_HISTORY_VERSION - 1);
+    db.exec(`
+      INSERT INTO gond_routines (id, bot_id, name, cron, prompt, created_at, updated_at)
+        VALUES ('r', 'b', 'Watch', '* * * * *', 'Read', '1', '1');
+      INSERT INTO gond_routine_runs (id, routine_id, status, started_at, finished_at) VALUES
+        ('old', 'r', 'done', '1', '1'), ('quiet', 'r', 'done', '2', '2'),
+        ('a', 'r', 'done', '3', '3'), ('b', 'r', 'done', '3', '3'), ('setup', 'r', 'failed', '4', '4');
+      INSERT INTO gond_routine_history (bot_id, routine_id, outcome, occurred_at) VALUES
+        ('b', 'r', 'quiet', '2'), ('b', 'r', 'unchanged', '3'), ('b', 'r', 'account', '4'),
+        ('b', 'r', 'backoff', '4'), ('b', 'r', 'overlap', '5'), ('b', 'removed', 'overlap', '6');
+    `);
+    runMigrations(db);
+    expect(db.query("SELECT COALESCE(outcome, status) FROM gond_routine_runs ORDER BY finished_at").values().flat())
+      .toEqual(["done", "quiet", "done", "done", "account", "overlap"]);
+  } finally {
+    db.close();
+  }
+});
+
+test("large histories page through ties, stay put as runs arrive and filter by the routine's local day", () => {
+  const b = bot("Archive");
+  const r = createRoutine(b.id, { ...schedule, timezone: "America/Chicago" });
+  const db = ensureDatabase();
+  const insert = db.query("INSERT INTO gond_routine_runs (id, routine_id, status, started_at, finished_at) VALUES (?, ?, ?, ?, ?)");
+  const hour = (i: number) => new Date(Date.parse("2026-03-08T06:00:00Z") + i * 3_600_000).toISOString();
+  db.transaction(() => {
+    for (let i = -1; i <= 5000; i++) {
+      const at = hour(Math.min(i, 4986));
+      insert.run(`run-${i}`, r.id, [-1, 0, 22, 23].includes(i) ? "failed" : "done", at, at);
+    }
+  })();
+  const first = routineHistory(r, b.threadId);
+  expect(first.runs).toHaveLength(12);
+  expect(first.before).toBe("run-4989");
+  insert.run("new", r.id, "done", hour(5001), hour(5001));
+  const second = routineHistory(r, b.threadId, { before: first.before! });
+  expect(second.before).toBe("run-4977");
+  expect(second.runs.filter((run) => run.at === hour(4986))).toHaveLength(3);
+  const day = "2026-03-08";
+  const failed = routineHistory(r, b.threadId, { day, failed: true });
+  expect(failed.runs.map((run) => run.at)).toEqual([hour(22), hour(0)]);
+  expect(failed.before).toBeNull();
+  const morning = routineHistory(r, b.threadId, { day, before: routineHistory(r, b.threadId, { day }).before! });
+  expect(morning.runs).toHaveLength(11);
+  expect(morning.runs.at(-1)?.at).toBe(hour(0));
+  expect(morning.before).toBeNull();
 });
 
 test("stopping a handoff leaves a second tree using the same teammate alone", async () => {
@@ -313,6 +399,8 @@ test("consecutive failures slow scheduled checks, with bounded account delays an
   run(312, false);
   expect(listMessages(b.threadId)).toHaveLength(6);
   run(314, "account");
+  expect(getRoutine(r.id)).toMatchObject({ failures: 2, retryAt: expect.any(String) });
+  expect(routineHistory(r, b.threadId).runs.map((entry) => entry.outcome)).toEqual(["account", "failed", "done", "failed", "failed", "failed", "failed"]);
   runDueRoutines(later(390));
   expect(listMessages(b.threadId)).toHaveLength(7);
   expect(history(r.id).filter((s) => s === "backoff")).toHaveLength(3);

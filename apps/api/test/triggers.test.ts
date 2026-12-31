@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { botInputSchema } from "@gond/shared";
 import { createBot } from "../src/data/bots.ts";
 import { setComposioKey } from "../src/data/composio-keys.ts";
-import { createRoutine, finishRoutineRun, listRoutines, setRoutineEventId, updateRoutine } from "../src/data/routines.ts";
+import { createRoutine, finishRoutineRun, listRoutines, routineHistory, runRoutineNow, setRoutineEventId, updateRoutine } from "../src/data/routines.ts";
 import { setSecret } from "../src/data/secrets.ts";
 import { updateSecuritySettings } from "../src/data/security.ts";
 import { listMessages, markAnswered } from "../src/data/threads.ts";
@@ -49,6 +49,21 @@ function armed(eventId: string) {
 const runs = (threadId: string) => listMessages(threadId).filter((m) => m.author === "routine");
 
 describe("routines an app's event starts", () => {
+  test("a manual run neither replays an app event nor absorbs the next delivery", async () => {
+    const { bot, routine } = armed("ti_manual");
+    expect(runRoutineNow(routine, bot.threadId)).toBe(true);
+    expect(await deliverEvent(KEY, email("ti_manual", "Private subject"))).toBe("ran");
+    const [manual, event] = runs(bot.threadId);
+    expect(manual!.body).toContain("without an app event");
+    expect(manual!.body).not.toContain("Private subject");
+    expect(event!.body).toContain("Private subject");
+    finishRoutineRun(manual!.id, "quiet");
+    finishRoutineRun(event!.id, false);
+    const result = routineHistory(routine, bot.threadId);
+    expect(result.runs.map((r) => r.outcome)).toEqual(["failed", "quiet"]);
+    expect(JSON.stringify(result)).not.toContain("Private subject");
+  });
+
   test("an event runs its routine with what the app sent set apart, and one that comes while the run waits joins it", async () => {
     const { bot, routine } = armed("ti_one");
     expect(routine.trigger).toEqual(trigger);

@@ -4,6 +4,21 @@ import type { routineInputSchema, routinePatchSchema } from "./schemas.ts";
 
 export const ROUTINE_LIMITS = { name: 80, prompt: 4000, cron: 100 } as const;
 
+export type RoutineOutcome = "done" | "quiet" | "failed" | "account" | "unchanged" | "interrupted" | "overlap";
+
+export type RoutineRun = {
+  at: string;
+  outcome: RoutineOutcome | "queued" | "running" | "waiting";
+  messageId: string | null;
+  preview: string | null;
+};
+
+export type RoutineHistory = {
+  active: RoutineRun[];
+  runs: RoutineRun[];
+  before: string | null;
+};
+
 export type Routine = {
   id: string;
   botId: string;
@@ -23,6 +38,8 @@ export type Routine = {
   skillId: string | null;
   lastRunAt: string | null;
   nextRunAt: string | null;
+  failures: number;
+  retryAt: string | null;
   createdAt: string;
   updatedAt: string;
 };

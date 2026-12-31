@@ -49,8 +49,11 @@ affiliated with xAI, Meta or Anthropic.
   Notion and more. Connect one once and every one of your bots can use it.
 - **MCP servers.** Add your own, OAuth sign-in included.
 - **Routines.** Ask a bot to do something on a schedule, like "every weekday
-  at 8:00". Open a routine in the bot's details to edit it or switch it on
-  or off without spending AI tokens.
+  at 8:00". Open a routine in the bot's details to see recent runs or jump
+  to a reply. Choose **View all** to browse older runs by date or see only
+  failures. **Run now** starts one run even when the schedule is paused.
+  For app events it runs the instructions without replaying an event.
+  You can view history, edit or pause a routine without using AI tokens.
 - **Skills.** A shared library of how-tos. Type `/` to hand one to a bot, or
   let a bot save one it just figured out.
 - **Show me how.** Do a task once on a bot's screen while it watches, and it

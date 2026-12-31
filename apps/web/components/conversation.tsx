@@ -1277,8 +1277,8 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
       {artifact ? (
         <ArtifactViewer key={artifact.key} threadId={threadId} initial={artifact.ref} onClose={() => setArtifact(null)}
           onAsk={(id, author, ref) => replyTo({ id, author, artifact: ref, body: "", attachments: [] })} />
-      ) : panel && info ? <RightPanel routineList={routineList} thread={info.thread} bot={bot} screen={screenProps} onArtifact={openArtifact} /> : null}
-      {info ? <DetailsSheet routineList={routineList} open={details} onOpenChange={setDetails} thread={info.thread} bot={bot} screen={screenProps} onArtifact={(ref) => { setDetails(false); openArtifact(ref); }} /> : null}
+      ) : panel && info ? <RightPanel routineList={routineList} thread={info.thread} bot={bot} screen={screenProps} onArtifact={openArtifact} onJump={onJump} /> : null}
+      {info ? <DetailsSheet routineList={routineList} open={details} onOpenChange={setDetails} thread={info.thread} bot={bot} screen={screenProps} onJump={(id) => { setDetails(false); onJump(id); }} onArtifact={(ref) => { setDetails(false); openArtifact(ref); }} /> : null}
       {screen ? <ScreenPanel botId={screen} expanded onExpand={() => setScreen(screen)} onCollapse={() => setScreen(null)} /> : null}
       {nativeChrome && chips.length ? (
         // The room's faces, unseen, for the app's @mention chips.

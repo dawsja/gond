@@ -1930,7 +1930,7 @@ describe("data", () => {
     updateSettings({ timezone: before });
   });
 
-  test("a person edits a routine directly, while its bot still makes, runs and removes it", async () => {
+  test("a person edits and runs a routine directly, while its bot still makes and removes it", async () => {
     const { Hono } = await import("hono");
     const { routinesRoutes } = await import("../src/routes/routines.ts");
     const { createBot } = await import("../src/data/bots.ts");
@@ -1969,9 +1969,27 @@ describe("data", () => {
       expect((await edit(patch)).status).toBe(400);
     }
     expect((await send(`/api/routines/${routine.id}`, "DELETE")).status).toBe(404);
-    expect((await send(`/api/routines/${routine.id}/run`, "POST")).status).toBe(404);
-    expect((await send(`/api/routines/${routine.id}/runs`, "GET")).status).toBe(404);
-    expect((await asPerson(new Hono(), "u-sched-other").route("/api", routinesRoutes()).request(`/api/routines/${routine.id}`, { method: "PATCH", body: JSON.stringify({ enabled: false }) })).status).toBe(404);
+    const outsider = asPerson(new Hono(), "u-sched-other").route("/api", routinesRoutes());
+    const url = `/api/routines/${routine.id}`;
+    expect((await outsider.request(url, { method: "PATCH", body: JSON.stringify({ enabled: false }) })).status).toBe(404);
+    expect((await outsider.request(`${url}/run`, { method: "POST" })).status).toBe(404);
+    expect((await outsider.request(`${url}/runs`)).status).toBe(404);
+    expect(await (await send(`${url}/runs`, "GET")).json()).toEqual({ active: [], runs: [], before: null });
+    for (const filter of ["day=2026-02-30", "before=", "failed=yes"]) {
+      expect((await send(`${url}/runs?${filter}`, "GET")).status).toBe(400);
+    }
+    expect((await send(`${url}/run`, "POST")).status).toBe(202);
+    expect((await send(`${url}/run`, "POST")).status).toBe(409);
+    const queued = listMessages(bot.threadId);
+    expect(queued.map((m) => m.body)).toEqual([routinePrompt(saved)]);
+    expect(await (await send(`${url}/runs`, "GET")).json()).toEqual({
+      active: [{ outcome: "queued", at: expect.any(String), messageId: queued[0]!.id, preview: null }], runs: [], before: null,
+    });
+    const { finishRoutineRun } = await import("../src/data/routines.ts");
+    finishRoutineRun(queued[0]!.id, "quiet");
+    expect(await (await send(`${url}/runs`, "GET")).json()).toEqual({
+      active: [], runs: [{ outcome: "quiet", at: expect.any(String), messageId: null, preview: null }], before: null,
+    });
 
     expect(getRoutine(routine.id)).toEqual(saved);
     expect(String(await tools.update_routine!.execute({ routine: "Inbox", skill: "" }, "c"))).toContain("Updated");

@@ -5,6 +5,7 @@ import { ensureDatabase, transaction } from "../db/init.ts";
 import { botsChanged, emit, threadChanged } from "../events.ts";
 import { newId, now } from "../ids.ts";
 import { artifactRedactor } from "./artifact-secrets.ts";
+import { completeRun } from "./run-results.ts";
 
 type ThreadRow = {
   id: string;
@@ -589,7 +590,7 @@ export function claimPendingMessages(owner: string, room: (userId: string) => nu
          WHERE m.answered_at IS NULL AND m.claimed_by IS NULL AND m.kind IN ('message', 'prompt')
          AND (m.author != 'routine' OR NOT EXISTS (
            SELECT 1 FROM gond_routine_runs x JOIN gond_routines r ON r.id = x.routine_id
-           WHERE x.message_id = m.id AND r.event IS NOT NULL AND r.retry_at > ?
+           WHERE x.message_id = m.id AND x.manual = 0 AND r.event IS NOT NULL AND r.retry_at > ?
          )) ORDER BY m.created_at ASC`,
       )
       .all(now()) as (MessageRow & { owner_id: string | null })[];
@@ -657,9 +658,14 @@ export function markAnswered(id: string) {
 }
 
 export function closePending(threadId: string): number {
-  const changed = ensureDatabase()
-    .query("UPDATE gond_messages SET answered_at = ?, claimed_by = NULL WHERE thread_id = ? AND answered_at IS NULL AND kind IN ('message', 'prompt')")
-    .run(now(), threadId).changes;
+  const changed = transaction((db) => {
+    const at = new Date();
+    const rows = db.query(`UPDATE gond_messages SET answered_at = ?, claimed_by = NULL
+      WHERE thread_id = ? AND answered_at IS NULL AND kind IN ('message', 'prompt') RETURNING id, author`)
+      .all(at.toISOString(), threadId) as { id: string; author: string }[];
+    for (const row of rows) if (row.author === "routine") completeRun(db, row.id, "interrupted", at);
+    return rows.length;
+  });
   if (changed) threadChanged(threadId);
   return changed;
 }

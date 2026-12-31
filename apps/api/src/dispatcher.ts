@@ -1,4 +1,4 @@
-import { getBot } from "./data/bots.ts";
+import { botOwner, getBot } from "./data/bots.ts";
 import { claimDueFollowUps } from "./data/follow-ups.ts";
 import { claimDueRoutines, insertRoutineRun } from "./data/routines.ts";
 import { ensureDatabase, transaction } from "./db/init.ts";
@@ -61,18 +61,19 @@ function wake() {
 }
 
 export function runDueRoutines(at = new Date()) {
+  const skipped = new Set<string>();
   const changed = transaction((db) => {
     const threads = new Map<string, string>();
-    for (const routine of claimDueRoutines(at)) {
+    for (const routine of claimDueRoutines(at, skipped)) {
       const bot = getBot(routine.botId);
       if (!bot) continue;
-      insertRoutineRun(db, routine, bot.threadId, undefined, true);
+      insertRoutineRun(db, routine, bot.threadId, "schedule");
       threads.set(bot.threadId, bot.userId);
     }
     return threads;
   });
   for (const id of changed.keys()) threadChanged(id);
-  for (const owner of new Set(changed.values())) settingsChanged(owner);
+  for (const owner of new Set([...changed.values(), ...Array.from(skipped, botOwner)])) settingsChanged(owner);
 }
 
 export function runDueFollowUps(at = new Date()) {

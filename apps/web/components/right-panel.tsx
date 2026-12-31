@@ -7,7 +7,7 @@ import Link from "next/link";
 import { formats } from "@/components/artifacts/artifact-card";
 import { useArtifactLibrary } from "@/hooks/use-artifact-library";
 import { settingsHref } from "@/lib/settings-sections";
-import { Clock } from "lucide-react";
+import { Clock, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BotAvatar } from "@/components/bot-avatar";
 import { BotFiles } from "@/components/bot-files";
@@ -48,10 +48,11 @@ function ComputerSlot({ thread, bot, screen }: { thread: Thread; bot: Bot; scree
 function RoutineRow({ routine, onOpen, onChange }: { routine: Routine; onOpen: () => void; onChange: () => Promise<void> }) {
   return (
     <li className="flex items-start gap-2 rounded-lg px-1 py-1.5 hover:bg-muted">
-      <Clock className={cn("mt-0.5 size-3.5 shrink-0", routine.enabled ? "text-muted-foreground" : "text-ash")} aria-hidden="true" />
+      {routine.failures ? <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-tone-warn" aria-hidden="true" /> : <Clock className={cn("mt-0.5 size-3.5 shrink-0", routine.enabled ? "text-muted-foreground" : "text-ash")} aria-hidden="true" />}
       <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left outline-none focus-visible:underline">
         <span className={cn("block truncate text-[13px] font-medium", !routine.enabled && "text-muted-foreground")}>{routine.name}</span>
         <span className="block text-[12px] text-muted-foreground">{routine.enabled ? describeRoutine(routine) : "Paused"}</span>
+        {routine.failures > 0 ? <span className="block text-xs text-tone-warn">Last run failed</span> : null}
       </button>
       <Switch size="sm" checked={routine.enabled} onCheckedChange={(on) => void setRoutineEnabled(routine, on).then(onChange).catch(failed(on ? "Couldn't switch the routine on." : "Couldn't switch the routine off."))} aria-label={`${routine.name} on or off`} className="ml-1 shrink-0" />
     </li>
@@ -60,7 +61,7 @@ function RoutineRow({ routine, onOpen, onChange }: { routine: Routine; onOpen: (
 
 type ScreenProps = { open: string | null; onExpand: (botId: string) => void; onCollapse: () => void };
 
-type DetailsProps = { routineList: ReturnType<typeof useBotRoutines>; thread: Thread; bot: Bot | null; screen?: ScreenProps; onArtifact: (ref: ArtifactRef) => void };
+type DetailsProps = { routineList: ReturnType<typeof useBotRoutines>; thread: Thread; bot: Bot | null; screen?: ScreenProps; onArtifact: (ref: ArtifactRef) => void; onJump: (id: string) => void };
 
 function ChatArtifacts({ threadId, onArtifact }: { threadId: string; onArtifact: (ref: ArtifactRef) => void }) {
   const { data, failed, refresh } = useArtifactLibrary({ threadId, limit: "3" });
@@ -92,10 +93,11 @@ function ChatArtifacts({ threadId, onArtifact }: { threadId: string; onArtifact:
   );
 }
 
-function RightPanelContent({ thread, bot, screen, onArtifact, routineList }: DetailsProps) {
+function RightPanelContent({ thread, bot, screen, onArtifact, routineList, onJump }: DetailsProps) {
   const { bots } = useStore();
   const { routines, failed: routinesFailed, load } = routineList;
-  const [viewing, setViewing] = useState<Routine | null>(null);
+  const [viewing, setViewing] = useState<string | null>(null);
+  const selected = routines?.find((r) => r.id === viewing);
   const drivers = useScreenDrivers(thread.id);
 
   if (!bot) {
@@ -158,7 +160,7 @@ function RightPanelContent({ thread, bot, screen, onArtifact, routineList }: Det
         ) : (
           <ul className="mt-2 flex flex-col gap-1">
             {routines.map((r) => (
-              <RoutineRow key={r.id} routine={r} onOpen={() => setViewing(r)} onChange={load} />
+              <RoutineRow key={r.id} routine={r} onOpen={() => setViewing(r.id)} onChange={load} />
             ))}
           </ul>
         )}
@@ -179,7 +181,7 @@ function RightPanelContent({ thread, bot, screen, onArtifact, routineList }: Det
         </Button>
       </section>
 
-      {viewing ? <RoutineDetails bot={bot} routine={routines?.find((r) => r.id === viewing.id) ?? viewing} onClose={() => setViewing(null)} onChange={load} /> : null}
+      {selected ? <RoutineDetails key={selected.id} bot={bot} routine={selected} onClose={() => setViewing(null)} onChange={load} onJump={onJump} /> : null}
     </>
   );
 }

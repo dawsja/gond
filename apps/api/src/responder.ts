@@ -606,9 +606,10 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   // A failure line names the person's message it failed to answer, so Try again can send it again.
   const retryable = message.author === "you" && message.kind === "message";
   const answering = retryable ? message.id : null;
+  let failureId: string | undefined;
   const failedLine = (body: string) => {
     if (retryable) noteInterrupted(message.id, [], true);
-    postMessage({ threadId: thread.id, author: "system", kind: "event", body, answered: true, answering });
+    failureId = postMessage({ threadId: thread.id, author: "system", kind: "event", body, answered: true, answering }).id;
   };
   const endUnanswered = async (failure: string, detail: string, setup: string | null) => {
     unanswered = detail;
@@ -851,8 +852,9 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       releaseClaim(message.id);
     } else {
       if (message.author === "routine") {
-        const result = stopped ? "interrupted" : watch?.unchanged ? "unchanged" : accountProblem ? "account" : quiet ? "quiet" : Boolean(reply);
-        finishRoutineRun(message.id, result, new Date(), watch?.snapshot);
+        const paused = stopCauseOf(controller.signal) === "expired" && pausedOn(message).has(bot.id);
+        const result = stopped || paused ? "interrupted" : watch?.unchanged ? "unchanged" : accountProblem ? "account" : quiet ? "quiet" : Boolean(reply);
+        finishRoutineRun(message.id, result, new Date(), watch?.snapshot, failureId);
       } else {
         await reportBack(bot, message, reply, stopped, broke);
         markAnswered(message.id);

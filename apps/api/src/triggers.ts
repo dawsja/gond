@@ -93,7 +93,7 @@ export async function deliverEvent(key: string, raw: unknown, at = new Date()): 
     const waiting = waitingRun(routine.id);
     if (waiting && eventsIn(waiting.body) < EVENTS_PER_RUN && joinWaitingRun(waiting.messageId, `${waiting.body}\n${block}`)) return "joined";
     if (runsSince(routine.id, new Date(at.getTime() - 3_600_000).toISOString()) >= EVENT_RUNS_PER_HOUR) return "rested";
-    insertRoutineRun(db, current.routine, bot.threadId, `${routinePrompt(current.routine)}\n\n${eventIntro(trigger, missed)}\n${block}`);
+    insertRoutineRun(db, current.routine, bot.threadId, "event", `${routinePrompt(current.routine)}\n\n${eventIntro(trigger, missed)}\n${block}`);
     return "ran";
   });
   if (outcome === "rested") rested().set(routine.id, missed + 1);

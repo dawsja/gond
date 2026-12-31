@@ -398,8 +398,15 @@ commit, things that stay true) hold here too.
   (`withoutPaths`); never a full path. The work log stays exact, since a
   retried turn hears it; approval cards stay exact, since that is what
   the person approves.
-- **Routines** are made, run and removed by bot tools. People can also edit
-  them directly in `routine-dialog.tsx` through `PATCH /api/routines/:id`
+- **Routines** are made, run and removed by bot tools. People can run one
+  with `POST /api/routines/:id/run` and page through history at
+  `GET /api/routines/:id/runs` (`routineHistory`). Pass the returned
+  `before` cursor for older runs, `failed=1` for failures and `day` for a
+  date in the routine's time zone. Build previews from linked replies or
+  error messages. Never show a routine prompt or app payload as a preview.
+  Manual runs leave the schedule on or off and never take an app event.
+  People can edit routines directly in `routine-dialog.tsx` through
+  `PATCH /api/routines/:id`
   (`routinePatchSchema`). An edit keeps the bot, time zone, event and
   one-time status, and never starts a run. The chat shows a run as a clock
   and `routineName`, never its prompt (`describeSchedule` for when, never

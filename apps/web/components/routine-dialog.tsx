@@ -4,6 +4,7 @@ import { previewSchedule, ROUTINE_LIMITS, type Bot, type Routine, type RoutinePa
 import { useMemo, useState, type FormEvent } from "react";
 import { useDiscardChanges } from "@/components/discard-changes";
 import { failed } from "@/components/failed";
+import { RecentRuns, RunHistoryDialog, useRoutineHistory } from "@/components/routine-history";
 import { useSkillsLibrary } from "@/components/slash-menu";
 import { Button } from "@/components/ui/button";
 import { DatePicker } from "@/components/ui/date-picker";
@@ -14,8 +15,9 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { Spinner } from "@/components/ui/spinner";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { patch } from "@/lib/api";
+import { patch, post } from "@/lib/api";
 import { DAYS, FREQUENCIES, describeSchedule, describeTrigger, editSchedule, scheduleCron, scheduleDate, type Schedule } from "@/lib/schedule";
 
 export const setRoutineEnabled = (routine: Routine, enabled: boolean) => patch(`/api/routines/${routine.id}`, { enabled });
@@ -24,12 +26,18 @@ const when = (date: Date, timeZone: string) => date.toLocaleString(undefined, { 
 
 type RoutineProps = { bot: Bot; routine: Routine; onClose: () => void; onChange: () => void | Promise<void> };
 
-export function RoutineDetails({ bot, routine, onClose, onChange }: RoutineProps) {
+export function RoutineDetails({ bot, routine, onClose, onChange, onJump }: RoutineProps & { onJump: (id: string) => void }) {
   const skills = useSkillsLibrary();
   const skill = skills.find((s) => s.id === routine.skillId);
   const [editing, setEditing] = useState<Routine | null>(null);
   const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
+  const [browsing, setBrowsing] = useState(false);
+  const state = useRoutineHistory(routine.id, bot.threadId);
+  const active = state.history?.active[0];
+  const showMessage = (id: string) => { onClose(); onJump(id); };
 
+  if (browsing) return <RunHistoryDialog routine={routine} state={state} onJump={showMessage} onBack={() => setBrowsing(false)} onClose={onClose} />;
   if (editing) return <RoutineEditor routine={editing} skills={skills} onClose={() => setEditing(null)} onChange={onChange} />;
 
   async function toggle(on: boolean) {
@@ -39,21 +47,38 @@ export function RoutineDetails({ bot, routine, onClose, onChange }: RoutineProps
     setBusy(false);
   }
 
+  async function runNow() {
+    setStarting(true);
+    try {
+      await post(`/api/routines/${routine.id}/run`);
+      toast.add({ title: `${routine.name} is queued.` });
+    } catch (error) {
+      failed("Couldn't start the routine. Try again.")(error);
+    } finally {
+      await state.load();
+      setStarting(false);
+    }
+  }
+
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{routine.name}</DialogTitle>
-          <DialogDescription>
-            {bot.name} runs this in your conversation. Ask {bot.name} to run it now or remove it.
-          </DialogDescription>
+          <DialogDescription>Runs in {bot.name}’s chat. Ask {bot.name} to remove it.</DialogDescription>
         </DialogHeader>
         <FieldGroup className="gap-4">
-          <Field>
-            <FieldTitle>When</FieldTitle>
-            <p className="text-sm">{routine.trigger ? describeTrigger(routine.trigger) : routine.once ? "Once, then it removes itself" : describeSchedule(routine.cron)}</p>
-            {routine.trigger ? <FieldDescription>It starts the moment that happens, with what the app sent. Events close together arrive in one run.</FieldDescription> : null}
-            {routine.enabled && routine.nextRunAt ? <FieldDescription>{routine.once ? "On" : "Next"} {when(new Date(routine.nextRunAt), routine.timezone)}</FieldDescription> : null}
+          <Field orientation="horizontal">
+            <FieldContent className="min-w-0">
+              <FieldLabel htmlFor="routine-enabled" className="wrap-anywhere">
+                {routine.trigger ? describeTrigger(routine.trigger) : routine.once ? "One-time reminder" : describeSchedule(routine.cron)}
+              </FieldLabel>
+              {routine.enabled && routine.nextRunAt ? <FieldDescription>{routine.once ? "On" : "Next"} {when(new Date(routine.nextRunAt), routine.timezone)}</FieldDescription> : null}
+              {!routine.enabled ? <FieldDescription>Paused. Run now keeps it paused.</FieldDescription> : null}
+              {routine.trigger ? <FieldDescription>Run now uses the instructions without an app event.</FieldDescription> : null}
+              {routine.once && routine.enabled ? <FieldDescription>Run now keeps the scheduled reminder.</FieldDescription> : null}
+            </FieldContent>
+            <Switch id="routine-enabled" checked={routine.enabled} disabled={busy || starting} onCheckedChange={(on) => void toggle(on)} aria-label="Routine on or off" />
           </Field>
           {routine.skillId ? (
             <Field>
@@ -66,21 +91,14 @@ export function RoutineDetails({ bot, routine, onClose, onChange }: RoutineProps
             <p data-select-all className="max-h-48 overflow-y-auto rounded-xl border bg-muted px-3 py-2 text-sm wrap-anywhere whitespace-pre-wrap">{routine.prompt}</p>
             {routine.watch ? <FieldDescription>{bot.name} only speaks up when something changes.</FieldDescription> : null}
           </Field>
-          <FieldLabel htmlFor="routine-enabled">
-            <Field orientation="horizontal">
-              <FieldContent>
-                <FieldTitle>{routine.enabled ? "On" : "Paused"}</FieldTitle>
-                <FieldDescription>{routine.enabled ? (routine.trigger ? "Runs each time that happens." : "Runs on the schedule above.") : "Kept, but won't run until you turn it on."}</FieldDescription>
-              </FieldContent>
-              <Switch id="routine-enabled" checked={routine.enabled} disabled={busy} onCheckedChange={(on) => void toggle(on)} aria-label="Routine on or off" />
-            </Field>
-          </FieldLabel>
         </FieldGroup>
+        <RecentRuns routine={routine} state={state} onJump={showMessage} onBrowse={() => setBrowsing(true)} />
         <DialogFooter>
-          <Button variant="outline" onClick={onClose}>
-            Close
+          <Button variant="outline" disabled={busy || starting} onClick={() => setEditing(routine)}>Edit routine</Button>
+          <Button disabled={busy || starting || Boolean(active) || !state.history || state.failed || bot.hidden} onClick={() => void runNow()}>
+            {starting || active?.outcome === "running" ? <Spinner data-icon="inline-start" /> : null}
+            {starting ? "Starting…" : active?.outcome === "waiting" ? "Waiting for approval" : active?.outcome === "queued" ? "Queued" : active ? "Running…" : "Run now"}
           </Button>
-          <Button disabled={busy} onClick={() => setEditing(routine)}>Edit routine</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

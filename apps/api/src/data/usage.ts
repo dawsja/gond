@@ -81,7 +81,10 @@ export function rangeStart(range: UsageRange, timeZone: string, at = new Date())
   const local = zoned(at, timeZone);
   const back = range === "week" ? Math.max(0, WEEKDAYS.indexOf(local.weekday)) : 0;
   const day = range === "month" ? 1 : local.day - back;
-  const wall = Date.UTC(local.year, local.month - 1, day);
+  return localMidnight(Date.UTC(local.year, local.month - 1, day), timeZone);
+}
+
+export function localMidnight(wall: number, timeZone: string): Date {
   // The zone's offset from UTC at that midnight, read back from how the zone writes it.
   const offsetAt = (ms: number) => {
     const z = zoned(new Date(ms), timeZone);
