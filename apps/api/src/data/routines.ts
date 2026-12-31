@@ -77,6 +77,12 @@ export function listRoutines(botId?: string): Routine[] {
   return rows.map(toRoutine);
 }
 
+export function profileRoutines(userId: string): Routine[] {
+  const rows = ensureDatabase().query(`SELECT r.* FROM gond_routines r JOIN gond_bots b ON b.id = r.bot_id
+    WHERE b.user_id = ? ORDER BY r.created_at ASC`).all(userId) as Row[];
+  return rows.map(toRoutine);
+}
+
 export function getRoutine(id: string): Routine | null {
   const row = ensureDatabase().query("SELECT * FROM gond_routines WHERE id = ?").get(id) as Row | null;
   return row ? toRoutine(row) : null;
@@ -111,14 +117,21 @@ export function updateRoutine(id: string, patch: Partial<RoutineInput>): Routine
 
 export function deleteRoutine(id: string): boolean {
   const owner = routineOwner(id);
-  const changed = ensureDatabase().query("DELETE FROM gond_routines WHERE id = ?").run(id).changes;
+  const { changed, queued } = transaction((db) => {
+    const queued = db.query(`DELETE FROM gond_messages WHERE author = 'routine' AND answered_at IS NULL AND claimed_by IS NULL
+      AND id IN (SELECT message_id FROM gond_routine_runs WHERE routine_id = ? AND status = 'started')
+      RETURNING thread_id`).all(id) as { thread_id: string }[];
+    const changed = db.query("DELETE FROM gond_routines WHERE id = ?").run(id).changes;
+    return { changed, queued };
+  });
+  if (queued.length) threadChanged(queued[0]!.thread_id, true);
   if (changed) settingsChanged(owner);
   return changed > 0;
 }
 
 /** The trigger Composio keeps for a routine while it is on, or null once it is given up. */
-export function setRoutineEventId(id: string, eventId: string | null): void {
-  ensureDatabase().query("UPDATE gond_routines SET event_id = ? WHERE id = ?").run(eventId, id);
+export function setRoutineEventId(id: string, eventId: string | null): boolean {
+  return ensureDatabase().query("UPDATE gond_routines SET event_id = ? WHERE id = ?").run(eventId, id).changes > 0;
 }
 
 export function routineEventId(id: string): string | null {

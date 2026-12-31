@@ -124,6 +124,18 @@ export const routineInputSchema = routineFields.extend({
 export const routinePatchSchema = routineFields.omit({ timezone: true }).partial().strict()
   .refine((patch) => Object.keys(patch).length > 0);
 
+const newRoutine = routineInputSchema.omit({ timezone: true, cron: true }).strict();
+export const routineCreateSchema = z.union([
+  newRoutine.extend({ cron: routineFields.shape.cron, once: z.boolean().default(false) }),
+  newRoutine.extend({
+    trigger: z.strictObject({
+      toolkit: z.string().trim().min(1).max(100),
+      slug: z.string().trim().min(1).max(200),
+      config: z.record(z.string(), z.json()).default({}),
+    }),
+  }),
+]);
+
 export const botTemplateSchema = z.object({
   format: z.literal(BOT_TEMPLATE_FORMAT),
   name: botFields.shape.name,

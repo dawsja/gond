@@ -10,25 +10,28 @@ import { toast } from "@/components/ui/toast";
 import { api, post } from "@/lib/api";
 import { describeSchedule, describeTrigger } from "@/lib/schedule";
 
-export function useBotRoutines(botId: string | null) {
+type RoutineList = { routines: Routine[]; bots?: Bot[]; timezone: string };
+
+export function useBotRoutines(botId?: string | null) {
   const request = useRef(0);
-  const [result, setResult] = useState<{ botId: string; routines: Routine[] | null; failed: boolean } | null>(null);
+  const [result, setResult] = useState<{ botId?: string; data: RoutineList | null; failed: boolean } | null>(null);
   const load = useCallback(async () => {
-    if (!botId) return;
+    if (botId === null) return;
     const currentRequest = ++request.current;
-    const data = await api<{ routines: Routine[] }>(`/api/routines?bot=${botId}`).catch(() => null);
+    const data = await api<RoutineList>(botId ? `/api/routines?bot=${botId}` : "/api/routines").catch(() => null);
     if (currentRequest !== request.current) return;
-    setResult((current) => ({ botId, routines: data?.routines ?? (current?.botId === botId ? current.routines : null), failed: !data }));
+    setResult((current) => ({ botId, data: data ?? (current?.botId === botId ? current?.data ?? null : null), failed: !data }));
   }, [botId]);
   useEffect(() => {
     void Promise.resolve().then(load);
   }, [load]);
   useLiveEvents((event) => {
-    if (event.topic === "settings" || (event.topic === "open" && !event.first)) void load();
+    if (event.topic === "settings" || (event.topic === "bots" && botId === undefined) || (event.topic === "open" && !event.first)) void load();
   });
-  const routines = result?.botId === botId ? result.routines : null;
+  const current = result?.botId === botId ? result : null;
+  const routines = current?.data?.routines ?? null;
   const watches = useMemo(() => routines?.filter((r) => r.watch && r.enabled) ?? [], [routines]);
-  return { routines, watches, load, failed: result?.botId === botId && result.failed };
+  return { routines, watches, load, failed: current?.failed ?? false, bots: current?.data?.bots ?? [], timezone: current?.data?.timezone ?? "UTC" };
 }
 
 export const WatchesContext = createContext<Routine[]>([]);

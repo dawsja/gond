@@ -48,6 +48,7 @@ const SecretsCard = dynamic(() => import("@/components/secrets-card").then((m) =
 const SecuritySection = dynamic(() => import("@/components/security-section").then((m) => m.SecuritySection));
 const ServerStorageSection = dynamic(() => import("@/components/server-storage-section").then((m) => m.ServerStorageSection));
 const SkillsCard = dynamic(() => import("@/components/skills-card").then((m) => m.SkillsCard));
+const RoutinesSection = dynamic(() => import("@/components/routines-section").then((m) => m.RoutinesSection));
 const UsersCard = dynamic(() => import("@/components/users-card").then((m) => m.UsersCard));
 
 export function SettingsPage({ user, section, index = false }: { user: SessionUser; section: SettingsSection; index?: boolean }) {
@@ -234,6 +235,9 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
       break;
     case "computer":
       body = <HomeResetCard />;
+      break;
+    case "routines":
+      body = <RoutinesSection />;
       break;
     case "skills":
       body = <SkillsCard />;

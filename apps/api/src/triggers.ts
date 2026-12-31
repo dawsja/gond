@@ -155,7 +155,10 @@ export async function armRoutine(userId: string, routine: Pick<Routine, "id" | "
   if (!routine.trigger) return null;
   try {
     const eventId = await startTrigger(userId, routine.trigger.toolkit, routine.trigger.slug, routine.trigger.config);
-    setRoutineEventId(routine.id, eventId);
+    if (!setRoutineEventId(routine.id, eventId)) {
+      await stopTrigger(userId, eventId);
+      return "The routine was deleted while the event was being connected.";
+    }
   } catch (error) {
     return error instanceof Error ? error.message : "Composio didn't take the trigger";
   }

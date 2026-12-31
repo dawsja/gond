@@ -1,28 +1,23 @@
 "use client";
 
-import { failed } from "@/components/failed";
 import { LoadFailed } from "@/components/load-failed";
-import { APPROVAL_LEVEL_LABELS, screenOf, type ArtifactRef, type Bot, type Routine, type Thread } from "@gond/shared";
+import { APPROVAL_LEVEL_LABELS, screenOf, type ArtifactRef, type Bot, type Thread } from "@gond/shared";
 import Link from "next/link";
 import { formats } from "@/components/artifacts/artifact-card";
 import { useArtifactLibrary } from "@/hooks/use-artifact-library";
 import { settingsHref } from "@/lib/settings-sections";
-import { Clock, TriangleAlert } from "lucide-react";
+import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { BotAvatar } from "@/components/bot-avatar";
 import { BotFiles } from "@/components/bot-files";
 import type { useBotRoutines } from "@/components/noticed";
-import { RoutineDetails, setRoutineEnabled } from "@/components/routine-dialog";
+import { RoutineDetails, RoutineEditor, RoutineRow } from "@/components/routine-dialog";
 import { SCREEN_PREVIEW_MS, ScreenPanel, SleepingScreen, useScreenAwake, useScreenDrivers, wakeScreen } from "@/components/screen-panel";
 import { openShellDialog } from "@/components/shell";
 import { useStore } from "@/components/store";
 import { Button } from "@/components/ui/button";
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
-import { Switch } from "@/components/ui/switch";
-import { describeRoutine } from "@/lib/schedule";
-import { cn } from "@/lib/utils";
 
 function ComputerSlot({ thread, bot, screen }: { thread: Thread; bot: Bot; screen?: ScreenProps }) {
   const { desktop } = useStore();
@@ -43,20 +38,6 @@ function ComputerSlot({ thread, bot, screen }: { thread: Thread; bot: Bot; scree
   }
   if (live && screen) return <ScreenPanel botId={bot.id} expanded={false} onExpand={() => screen.onExpand(bot.id)} onCollapse={screen.onCollapse} />;
   return <SleepingScreen bot={bot} onWake={open} />;
-}
-
-function RoutineRow({ routine, onOpen, onChange }: { routine: Routine; onOpen: () => void; onChange: () => Promise<void> }) {
-  return (
-    <li className="flex items-start gap-2 rounded-lg px-1 py-1.5 hover:bg-muted">
-      {routine.failures ? <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-tone-warn" aria-hidden="true" /> : <Clock className={cn("mt-0.5 size-3.5 shrink-0", routine.enabled ? "text-muted-foreground" : "text-ash")} aria-hidden="true" />}
-      <button type="button" onClick={onOpen} className="min-w-0 flex-1 text-left outline-none focus-visible:underline">
-        <span className={cn("block truncate text-[13px] font-medium", !routine.enabled && "text-muted-foreground")}>{routine.name}</span>
-        <span className="block text-[12px] text-muted-foreground">{routine.enabled ? describeRoutine(routine) : "Paused"}</span>
-        {routine.failures > 0 ? <span className="block text-xs text-tone-warn">Last run failed</span> : null}
-      </button>
-      <Switch size="sm" checked={routine.enabled} onCheckedChange={(on) => void setRoutineEnabled(routine, on).then(onChange).catch(failed(on ? "Couldn't switch the routine on." : "Couldn't switch the routine off."))} aria-label={`${routine.name} on or off`} className="ml-1 shrink-0" />
-    </li>
-  );
 }
 
 type ScreenProps = { open: string | null; onExpand: (botId: string) => void; onCollapse: () => void };
@@ -97,6 +78,7 @@ function RightPanelContent({ thread, bot, screen, onArtifact, routineList, onJum
   const { bots } = useStore();
   const { routines, failed: routinesFailed, load } = routineList;
   const [viewing, setViewing] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const selected = routines?.find((r) => r.id === viewing);
   const drivers = useScreenDrivers(thread.id);
 
@@ -144,19 +126,14 @@ function RightPanelContent({ thread, bot, screen, onArtifact, routineList, onJum
       <ChatArtifacts threadId={thread.id} onArtifact={onArtifact} />
 
       <section>
-        <h2 className="text-[13px] font-semibold">Routines</h2>
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-[13px] font-semibold">Routines</h2>
+          <Link className="text-xs font-medium text-tint-ink hover:underline" href={settingsHref("routines")}>View all</Link>
+        </div>
         {routines === null ? (
           routinesFailed ? <LoadFailed what="the routines" onRetry={() => void load()} className="mt-2" /> : <Skeleton className="mt-2 h-14 rounded-xl" />
         ) : routines.length === 0 ? (
-          <Empty className="mt-2 rounded-2xl border-0 bg-muted px-3 py-5">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Clock />
-              </EmptyMedia>
-              <EmptyTitle>Nothing scheduled</EmptyTitle>
-              <EmptyDescription className="text-xs">Ask {bot.name} to run something on a schedule, like a morning briefing.</EmptyDescription>
-            </EmptyHeader>
-          </Empty>
+          <p className="mt-2 text-xs text-muted-foreground">No routines yet. Schedule a task or choose an app event for {bot.name}.</p>
         ) : (
           <ul className="mt-2 flex flex-col gap-1">
             {routines.map((r) => (
@@ -164,6 +141,11 @@ function RightPanelContent({ thread, bot, screen, onArtifact, routineList, onJum
             ))}
           </ul>
         )}
+        {routines && !bot.hidden ? (
+          <Button className="mt-2 w-full" variant="outline" size="sm" onClick={() => setCreating(true)}>
+            <Plus data-icon="inline-start" />New routine
+          </Button>
+        ) : null}
       </section>
 
       <BotFiles bot={bot} />
@@ -181,6 +163,7 @@ function RightPanelContent({ thread, bot, screen, onArtifact, routineList, onJum
         </Button>
       </section>
 
+      {creating ? <RoutineEditor bots={[bot]} timezone={routineList.timezone} onClose={() => setCreating(false)} onChange={load} /> : null}
       {selected ? <RoutineDetails key={selected.id} bot={bot} routine={selected} onClose={() => setViewing(null)} onChange={load} onJump={onJump} /> : null}
     </>
   );

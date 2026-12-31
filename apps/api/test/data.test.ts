@@ -1946,7 +1946,63 @@ describe("data", () => {
     updateSettings({ timezone: before });
   });
 
-  test("a person edits and runs a routine directly, while its bot still makes and removes it", async () => {
+  test("a person creates, lists and deletes their own routines without starting a run", async () => {
+    const { Hono } = await import("hono");
+    const { routinesRoutes } = await import("../src/routes/routines.ts");
+    const { createBot, updateBot } = await import("../src/data/bots.ts");
+    const { createSkill } = await import("../src/data/skills.ts");
+    const { setUserTimezone } = await import("../src/data/prefs.ts");
+    const { getRoutine, listRoutines, runRoutineNow } = await import("../src/data/routines.ts");
+    const { listMessages, postMessage } = await import("../src/data/threads.ts");
+    const { botInputSchema } = await import("@gond/shared");
+    const owner = "u-routine-owner";
+    const other = "u-routine-other";
+    const bot = createBot(botInputSchema.parse({ name: "Calendar" }), owner);
+    const second = createBot(botInputSchema.parse({ name: "Inbox" }), owner);
+    const theirs = createBot(botInputSchema.parse({ name: "Private" }), other);
+    const skill = createSkill(other, { name: "Private", description: "", instructions: "Private." });
+    setUserTimezone(owner, "Asia/Tokyo");
+    const app = asPerson(new Hono(), owner).route("/api", routinesRoutes());
+    const outsider = asPerson(new Hono(), other).route("/api", routinesRoutes());
+    const input = { name: "  Briefing ", cron: "15 10 * * 1-5", prompt: "  Brief me  ", enabled: true };
+    const create = (id: string, body: unknown) => app.request(`/api/bots/${id}/routines`, { method: "POST", body: JSON.stringify(body) });
+    expect((await create(theirs.id, input)).status).toBe(404);
+    for (const change of [{ name: " " }, { prompt: "" }, { cron: "0 12 31 2 *", enabled: false }, { cron: "* * * * * *" }, { once: true, watch: true }, { skillId: skill.id }, { timezone: "UTC" }, { botId: theirs.id }]) {
+      expect((await create(bot.id, { ...input, ...change })).status).toBe(400);
+    }
+    expect((await create(bot.id, { name: "Mail", prompt: "Read", trigger: { toolkit: "gmail", slug: "GMAIL_NEW_GMAIL_MESSAGE" } })).status).toBe(400);
+    expect(listRoutines(bot.id)).toHaveLength(0);
+    const response = await create(bot.id, { ...input, watch: true });
+    expect(response.status).toBe(201);
+    const routine = listRoutines(bot.id)[0]!;
+    expect(await response.json()).toEqual({ routine });
+    expect(routine).toMatchObject({ name: "Briefing", prompt: "Brief me", timezone: "Asia/Tokyo", enabled: true, watch: true, nextRunAt: expect.stringContaining("T01:15:") });
+    expect((await create(second.id, { ...input, once: true, cron: "30 12 1 1 *", enabled: false })).status).toBe(201);
+    const reminder = listRoutines(second.id)[0]!;
+    expect(reminder).toMatchObject({ enabled: false, once: true, watch: false, nextRunAt: null });
+    updateBot(second.id, { hidden: true });
+    expect((await create(second.id, input)).status).toBe(409);
+    expect(await (await app.request("/api/routines")).json()).toMatchObject({
+      bots: expect.arrayContaining([expect.objectContaining({ id: bot.id }), expect.objectContaining({ id: second.id, hidden: true })]),
+      routines: expect.arrayContaining([routine, reminder]),
+    });
+    expect(await (await outsider.request("/api/routines")).json()).toMatchObject({ bots: [theirs], routines: [] });
+    const url = `/api/routines/${routine.id}`;
+    expect((await outsider.request(url, { method: "DELETE" })).status).toBe(404);
+    expect(getRoutine(routine.id)).toEqual(routine);
+    expect(listMessages(bot.threadId)).toHaveLength(0);
+    expect((await app.request(url, { method: "DELETE" })).status).toBe(204);
+    expect(getRoutine(routine.id)).toBeNull();
+    expect(listMessages(bot.threadId)).toHaveLength(0);
+    expect((await app.request(url, { method: "DELETE" })).status).toBe(404);
+
+    postMessage({ threadId: second.threadId, author: second.id, body: "Keep me", answered: true });
+    expect(runRoutineNow(reminder, second.threadId)).toBe(true);
+    expect((await app.request(`/api/routines/${reminder.id}`, { method: "DELETE" })).status).toBe(204);
+    expect(listMessages(second.threadId).map((m) => m.body)).toEqual(["Keep me"]);
+  });
+
+  test("a person edits and runs a routine directly, and the bot can still manage it", async () => {
     const { Hono } = await import("hono");
     const { routinesRoutes } = await import("../src/routes/routines.ts");
     const { createBot } = await import("../src/data/bots.ts");
@@ -1958,9 +2014,6 @@ describe("data", () => {
     const bot = createBot(botInputSchema.parse({ name: "Planner" }), "u-sched");
     const app = asPerson(new Hono(), "u-sched").route("/api", routinesRoutes());
     const send = (path: string, method: string, body?: unknown) => app.request(path, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-
-    expect((await send(`/api/bots/${bot.id}/routines`, "POST", { name: "Mine", cron: "0 9 * * *", prompt: "p" })).status).toBe(404);
-    expect(listRoutines(bot.id)).toHaveLength(0);
 
     const skill = createSkill("u-sched", { name: "Digest", description: "", instructions: "Summarize." });
     const tools = baseTools({ bot, thread: { id: bot.threadId }, message: { depth: 0 } } as unknown as Parameters<typeof baseTools>[0]);
@@ -1984,7 +2037,6 @@ describe("data", () => {
     for (const patch of [{}, { name: " " }, { prompt: " " }, { prompt: "a".repeat(4001) }, { cron: "0 30 * * *" }, { cron: "* * * * * *" }, { skillId: other.id }, { botId: bot.id }, { once: true }]) {
       expect((await edit(patch)).status).toBe(400);
     }
-    expect((await send(`/api/routines/${routine.id}`, "DELETE")).status).toBe(404);
     const outsider = asPerson(new Hono(), "u-sched-other").route("/api", routinesRoutes());
     const url = `/api/routines/${routine.id}`;
     expect((await outsider.request(url, { method: "PATCH", body: JSON.stringify({ enabled: false }) })).status).toBe(404);
@@ -2693,6 +2745,58 @@ describe("connections that keep working", () => {
     await expect(executeAction("u-heal", "NOTION_SEARCH_NOTION_PAGE", {}, "notion")).rejects.toThrow("Call connect_app");
     expect((await startConnection("u-heal", "notion")).redirectUrl).toBe("https://connect.example/notion");
     expect(linked).toBe(1);
+  });
+
+  test("creating an app routine uses the connected account and deleting it stops the subscription", async () => {
+    const { mock } = await import("bun:test");
+    const { Hono } = await import("hono");
+    const { botInputSchema } = await import("@gond/shared");
+    const { createBot } = await import("../src/data/bots.ts");
+    const { setComposioKey } = await import("../src/data/composio-keys.ts");
+    const { saveConnection } = await import("../src/data/settings.ts");
+    const { listRoutines, routineEventId } = await import("../src/data/routines.ts");
+    const { routinesRoutes } = await import("../src/routes/routines.ts");
+    const event = { slug: "MAIL_RECEIVED", name: "New message", description: "Mail arrived", config: {} };
+    const type = { ...event, toolkit: { slug: "gmail", name: "Gmail" } };
+    const started: unknown[] = [];
+    const stopped: string[] = [];
+    class FakeComposio {
+      triggers = {
+        listTypes: async () => ({ items: [type] }),
+        getType: async () => type,
+        create: async (_user: string, _slug: string, options: { triggerConfig: { label: string } }) => {
+          if (!options.triggerConfig.label) throw new Error("Missing label");
+          started.push(options);
+          return { triggerId: "subscription" };
+        },
+        delete: async (id: string) => stopped.push(id),
+        subscribe: async () => {},
+        unsubscribe: async () => {},
+      };
+    }
+    mock.module("@composio/core", () => ({ Composio: FakeComposio }));
+    const owner = "u-event-routine";
+    const bot = createBot(botInputSchema.parse({ name: "Inbox" }), owner);
+    const app = asPerson(new Hono(), owner).route("/api", routinesRoutes());
+    const create = (slug: string, config: object) => app.request(`/api/bots/${bot.id}/routines`, {
+      method: "POST", body: JSON.stringify({ name: "Mail", prompt: "Summarize it", trigger: { toolkit: "gmail", slug, config } }),
+    });
+    const events = "/api/connections/gmail/triggers";
+    setComposioKey(owner, "ak_event_123456");
+    expect((await app.request(events)).status).toBe(404);
+    saveConnection(owner, { toolkit: "gmail", name: "Gmail", accountId: "my-email", status: "active" });
+    expect(await (await app.request(events)).json()).toEqual({ events: [event] });
+    expect((await create("OTHER_EVENT", {})).status).toBe(400);
+    expect((await create(event.slug, {})).status).toBe(502);
+    expect(listRoutines(bot.id)).toHaveLength(0);
+    expect((await create(event.slug, { label: "inbox" })).status).toBe(201);
+    const [routine] = listRoutines(bot.id);
+    expect(routine).toMatchObject({ enabled: true, trigger: { name: event.name, slug: event.slug } });
+    expect(routineEventId(routine!.id)).toBe("subscription");
+    expect(started).toEqual([{ connectedAccountId: "my-email", triggerConfig: { label: "inbox" } }]);
+    expect((await app.request(`/api/routines/${routine!.id}`, { method: "DELETE" })).status).toBe(204);
+    expect(stopped).toEqual(["subscription"]);
+    expect(listRoutines(bot.id)).toHaveLength(0);
   });
 
   test("an MCP sign-in renews once for parallel requests, and a refused renewal doesn't sign out a fresh one", async () => {

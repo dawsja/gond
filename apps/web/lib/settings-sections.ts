@@ -1,5 +1,5 @@
 import type { UserRole } from "@gond/shared";
-import { Bell, BookUser, Database, Gauge, Layers, Blocks, BrainCircuit, Files, Info, KeyRound, LogIn, MessageCircleHeart, Monitor, Palette, Server, ShieldCheck, Sparkles, UserRound } from "lucide-react";
+import { Bell, BookUser, Clock, Database, Gauge, Layers, Blocks, BrainCircuit, Files, Info, KeyRound, LogIn, MessageCircleHeart, Monitor, Palette, Server, ShieldCheck, Sparkles, UserRound } from "lucide-react";
 
 const SETTINGS_GROUPS = [
   { id: "you", label: "You" },
@@ -22,6 +22,7 @@ export const SETTINGS_SECTIONS = [
   { id: "ai", group: "bots", label: "AI", blurb: "Choose what your bots run on: Claude Code, Codex on your ChatGPT plan, Grok or an API key.", icon: BrainCircuit, symbol: "brain", admin: false },
   { id: "usage", group: "bots", label: "Usage", blurb: "See how much of your plan is left and what each bot used.", icon: Gauge, symbol: "gauge.medium", admin: false },
   { id: "skills", group: "bots", label: "Skills", blurb: "A skill says how to do a job. All your bots can use it.", icon: Sparkles, symbol: "sparkles", admin: false },
+  { id: "routines", group: "bots", label: "Routines", blurb: "Manage schedules, reminders and app events for all your bots.", icon: Clock, symbol: "clock", admin: false },
   { id: "apps", group: "bots", label: "Apps", blurb: "Connect Gmail, Slack and other apps to your bots, or add your own MCP servers.", icon: Blocks, symbol: "square.grid.2x2", admin: false },
   { id: "secrets", group: "bots", label: "Secrets", blurb: "Change or forget the cards, sign-ins and keys you gave your bots. Gond never shows their values.", icon: KeyRound, symbol: "key", admin: false },
   { id: "security", group: "bots", label: "Security", blurb: "Manage email privacy for this profile.", icon: ShieldCheck, symbol: "checkmark.shield", admin: false },

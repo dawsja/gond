@@ -396,7 +396,11 @@ commit, things that stay true) hold here too.
   from the tool name. Quiet tools stay out. Bot narration belongs in the
   chat bubble. Keep the raw tool and input for work logs, retries,
   approval cards and saved rules (`describeTool`, `approvalLine`, `ruleLabel`).
-- **Routines** are made, run and removed by bot tools. People can run one
+- **Routines** can be managed directly or through bot tools. People can
+  list their profile's routines and owners with `GET /api/routines`,
+  create one with `POST /api/bots/:id/routines` (`routineCreateSchema`)
+  and delete one with `DELETE /api/routines/:id`. Deleting cancels queued
+  runs and keeps existing chat messages. People can run one
   with `POST /api/routines/:id/run` and page through history at
   `GET /api/routines/:id/runs` (`routineHistory`). Pass the returned
   `before` cursor for older runs, `failed=1` for failures and `day` for a
