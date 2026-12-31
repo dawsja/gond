@@ -39,7 +39,7 @@ export function EmptyState({ className }: { className?: string }) {
           <EmptyMedia>
             <div className="flex items-end gap-2">
               {(bots.length ? bots.slice(0, 7) : BOT_TEMPLATES.slice(0, 5)).map((b, i) => (
-                <GondBot key={i} color={b.color} size={44 + (i % 3) * 8} expression={b.expression} shape={"shape" in b ? b.shape : "cog"} tilt={((i % 3) - 1) * 3} />
+                <GondBot key={i} color={b.color} size={44 + (i % 3) * 8} shape={"shape" in b ? b.shape : "cog"} tilt={((i % 3) - 1) * 3} />
               ))}
             </div>
           </EmptyMedia>
@@ -54,7 +54,7 @@ export function EmptyState({ className }: { className?: string }) {
             .slice(0, 4)
             .map((t) => (
               <Button key={t.id} variant="outline" onClick={() => void add(t.id)} disabled={Boolean(adding)}>
-                {adding === t.id ? <Spinner data-icon="inline-start" /> : <GondBot color={t.color} size={18} expression={t.expression} greet={false} />}
+                {adding === t.id ? <Spinner data-icon="inline-start" /> : <GondBot color={t.color} size={18} greet={false} />}
                 {adding === t.id ? "Adding…" : `Add ${t.name}`}
               </Button>
             ))}

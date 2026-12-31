@@ -520,7 +520,6 @@
   --animate-hop: hop 0.9s cubic-bezier(0.34, 1.56, 0.64, 1) 2;
   --animate-confetti: confetti 1.1s ease-out 1 both;
   --animate-pop: pop 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) both;
-  --animate-light-up: light-up 1.6s ease-in-out infinite;
   --animate-picture-light: picture-light 2.6s ease-in-out infinite;
   --animate-picture-fall: picture-fall 0.45s ease-in both;
 
@@ -533,10 +532,6 @@
     0% { opacity: 0; transform: translate(0, 0) scale(0.4); }
     30% { opacity: 1; }
     100% { opacity: 0; transform: translate(var(--dx), var(--dy)) scale(1); }
-  }
-  @keyframes light-up {
-    0%, 70%, 100% { background: var(--muted); transform: scale(0.85); }
-    35% { background: var(--lit); transform: scale(1); }
   }
   @keyframes picture-light {
     0%, 100% { background: var(--rest); transform: scale(0.86); }
@@ -654,12 +649,6 @@ html[data-selecting] [data-selecting-in] * {
 .gb-face { transition: transform 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .gb-eye { transform-box: fill-box; transform-origin: center; }
 .gb-blink { animation: gb-blink 0.15s ease-in-out; }
-.gb-mouth { transform-box: fill-box; transform-origin: center; }
-.gb-dot { transform-box: fill-box; transform-origin: center; animation: gb-dot 1s ease-in-out infinite; }
-
-.gb-thinking .gb-body { animation: gb-hover 2.8s ease-in-out infinite; }
-.gb-thinking.gb-gear .gb-turn { animation: gb-spin 9s linear infinite; }
-.gb-glad .gb-body { animation: gb-hop 1.4s cubic-bezier(0.34, 1.56, 0.64, 1) infinite; }
 
 .gb-bounce .gb-body { animation: gb-hello 1.3s cubic-bezier(0.34, 1.56, 0.64, 1) 1; }
 .gb-spin .gb-turn { animation: gb-spin 1.2s cubic-bezier(0.3, 0.9, 0.2, 1) 1; }
@@ -683,20 +672,6 @@ html[data-selecting] [data-selecting-in] * {
   30% { transform: scale(0.99, 1.02) rotate(-2deg); }
   65% { transform: scale(1.02, 0.99) rotate(2deg); }
 }
-@keyframes gb-hover {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(calc(var(--gb-unit) * -2.5)); }
-}
-@keyframes gb-dot {
-  0%, 60%, 100% { transform: translateY(0) scale(1); }
-  30% { transform: translateY(calc(var(--gb-unit) * -4)) scale(1.15); }
-}
-@keyframes gb-hop {
-  0%, 60%, 100% { transform: translateY(0) scale(1, 1); }
-  12% { transform: translateY(1px) scale(1.08, 0.92); }
-  30% { transform: translateY(calc(var(--gb-unit) * -7)) scale(0.95, 1.06); }
-  45% { transform: translateY(0) scale(1.04, 0.96); }
-}
 @keyframes gb-hello {
   0% { transform: scale(1) rotate(0); }
   25% { transform: scale(1.12, 0.9) rotate(-8deg) translateY(calc(var(--gb-unit) * 2)); }
@@ -713,6 +688,6 @@ html[data-selecting] [data-selecting-in] * {
   50% { transform: scaleY(0.08); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .gb-body, .gb-turn, .gb-blink, .gb-z, .gb-dot, .gb-mouth { animation: none !important; }
+  .gb-body, .gb-turn, .gb-blink, .gb-z { animation: none !important; }
   .gb-z { opacity: 0.8; }
 }

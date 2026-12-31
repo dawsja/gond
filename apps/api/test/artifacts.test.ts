@@ -243,7 +243,7 @@ test("a native provider can correct a rejected dashboard and read the saved card
     expect(requests[0]).toContain("update_artifact");
     expect(JSON.parse(requests[1]).messages.at(-1).content).toContain("invalid_source: panels[0].value");
     expect(JSON.parse(requests[3]).messages.at(-1).content).toContain(draft("text").source);
-    expect(logs.join("")).not.toContain("December 12");
+    expect(logs).toEqual(["Writing…", "Writing…", "Reading…"]);
     expect(JSON.stringify(workFor(thread.id))).not.toContain("December 12");
     const text = chatMarkdown({ id: thread.id, name: bot.name, kind: "bot", members: [] }, listMessages(thread.id), {
       nameOf: (id) => id, redact: (s) => s, fileOf: () => null, chatName: () => null, cardOf: () => null, timeZone: "UTC",

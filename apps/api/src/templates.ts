@@ -19,7 +19,6 @@ export async function addFromTemplate(template: BotTemplate, userId: string, opt
       title: template.title,
       description: template.description,
       color: template.color,
-      expression: template.expression,
     }),
     userId,
   );

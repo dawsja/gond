@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { ARTIFACT_BYTES, ARTIFACT_KINDS, ARTIFACT_PAGE_SIZE, ARTIFACT_RETENTION, ARTIFACT_TITLE, type Expression } from "./artifacts.ts";
 import { MAX_APPROVAL_NOTE } from "./approvals.ts";
-import { APPROVAL_LEVELS, BOT_COLORS, BOT_EXPRESSIONS, BOT_LIMITS, BOT_SHAPES } from "./bots.ts";
+import { APPROVAL_LEVELS, BOT_COLORS, BOT_LIMITS, BOT_SHAPES } from "./bots.ts";
 import { MCP_TRANSPORTS } from "./mcp.ts";
 import { ROUTINE_LIMITS } from "./routines.ts";
 import { SKILL_LIMITS } from "./skills.ts";
@@ -56,8 +56,13 @@ const botFields = z.object({
   title: z.string().trim().max(BOT_LIMITS.title),
 
   description: z.string().trim().max(BOT_LIMITS.description),
-  color: z.string().regex(/^#[0-9a-fA-F]{6}$/),
-  expression: z.enum(BOT_EXPRESSIONS),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).transform((color) => {
+    switch (color.toUpperCase()) {
+      case "#0B8EC8": return "#2F6FD6";
+      case "#D8620F": return "#E04E0A";
+      default: return color;
+    }
+  }),
   shape: z.enum(BOT_SHAPES),
   approval: z.enum(APPROVAL_LEVELS),
 
@@ -68,7 +73,6 @@ export const botInputSchema = botFields.extend({
   title: botFields.shape.title.default(""),
   description: botFields.shape.description.default(""),
   color: botFields.shape.color.default(BOT_COLORS[0]),
-  expression: botFields.shape.expression.default("happy"),
   shape: botFields.shape.shape.default("cog"),
   approval: botFields.shape.approval.default("auto"),
   notify: botFields.shape.notify.default(true),
@@ -126,7 +130,6 @@ export const botTemplateSchema = z.object({
   title: botFields.shape.title.default(""),
   description: botFields.shape.description.default(""),
   color: botFields.shape.color.default(BOT_COLORS[0]),
-  expression: botFields.shape.expression.default("happy"),
   // A template from an older Gond may name a shape since retired; it comes in wearing the cog rather than being refused.
   shape: botFields.shape.shape.catch("cog"),
   approval: botFields.shape.approval.default("auto"),

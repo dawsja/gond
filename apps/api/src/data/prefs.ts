@@ -1,4 +1,17 @@
-import { DEFAULT_ACCENT, isAccent, isEmojiLevel, isReplyStyle, isWeatherPreference, type Accent, type EmojiLevel, type ReplyStyle, type WeatherPreference } from "@gond/shared";
+import {
+  DEFAULT_ACCENT,
+  DEFAULT_THINKING_ANIMATION,
+  isAccent,
+  isEmojiLevel,
+  isReplyStyle,
+  isThinkingAnimation,
+  isWeatherPreference,
+  type Accent,
+  type EmojiLevel,
+  type ReplyStyle,
+  type ThinkingAnimation,
+  type WeatherPreference,
+} from "@gond/shared";
 import { ensureDatabase } from "../db/init.ts";
 import { emit, settingsChanged } from "../events.ts";
 import { now } from "../ids.ts";
@@ -64,6 +77,13 @@ export function setUserAccent(userId: string, accent: Accent) {
   emit({ topic: "me", userId });
 }
 
+export function setUserThinkingAnimation(userId: string, animation: ThinkingAnimation) {
+  ensureDatabase()
+    .query("INSERT INTO gond_user_prefs (user_id, thinking_animation, updated_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET thinking_animation = excluded.thinking_animation, updated_at = excluded.updated_at")
+    .run(userId, animation === DEFAULT_THINKING_ANIMATION ? null : animation, now());
+  emit({ topic: "me", userId });
+}
+
 export function userWeatherUnit(userId: string): WeatherPreference {
   const row = ensureDatabase().query("SELECT weather_unit FROM gond_user_prefs WHERE user_id = ?").get(userId) as { weather_unit: string } | null;
   return isWeatherPreference(row?.weather_unit) ? row.weather_unit : "auto";
@@ -85,9 +105,12 @@ function talkOf(row: TalkRow | null): Talk {
 }
 
 export function profilePreferences(userId: string) {
-  const row = ensureDatabase().query("SELECT accent, weather_unit, reply_style, emoji FROM gond_user_prefs WHERE user_id = ?").get(userId) as (TalkRow & { accent: string | null; weather_unit: string }) | null;
+  const row = ensureDatabase()
+    .query("SELECT accent, thinking_animation, weather_unit, reply_style, emoji FROM gond_user_prefs WHERE user_id = ?")
+    .get(userId) as (TalkRow & { accent: string | null; thinking_animation: string | null; weather_unit: string }) | null;
   return {
     accent: isAccent(row?.accent) ? row.accent : DEFAULT_ACCENT,
+    thinkingAnimation: isThinkingAnimation(row?.thinking_animation) ? row.thinking_animation : DEFAULT_THINKING_ANIMATION,
     weatherUnit: isWeatherPreference(row?.weather_unit) ? row.weather_unit : "auto" as const,
     ...talkOf(row),
   };

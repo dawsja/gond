@@ -128,7 +128,7 @@ commit, things that stay true) hold here too.
 - **Mascots are 3D, drawn by `GondBot`** (`components/hq/gond-bot.tsx`)
   on the geometry in `gond-bot-shapes.ts` (`COG`, `BODIES`, `EYES`), which
   the icons share. Don't redraw the cog. A shaded body, a dark visor
-  (`LAYOUT` per body), glowing eyes and a mouth, every shade mixed from
+  (`LAYOUT` per body), two glowing eyes, every shade mixed from
   the bot's one colour (`shadesOf`), so `BOT_COLORS` and what's stored stay
   a single hex. Below 40 px the glow, sheen and catch-lights go (`fine`).
   The cog keeps a still hub and only its teeth turn; only the cog spins.
@@ -138,11 +138,8 @@ commit, things that stay true) hold here too.
   a new shape is a path in `BODIES`, a `LAYOUT` entry and a name in
   `BOT_SHAPES`. Retiring one removes all three and adds a migration
   putting its bots on the cog; `toBot` and `botTemplateSchema` read a
-  shape they don't know as the cog. `mood` is set by Gond, never
-  stored or picked: `thinking` while it works (work lines, Chats rows
-  and pinned faces), `glad` as an
-  answered card folds (`GLAD_MS`). The box homepage and the iPhone's
-  Connect faces draw the same 3D cog. A bot may wear a picture instead
+  shape they don't know as the cog. All shapes use the same eyes.
+  The box homepage and the native Connect screens draw the same 3D cog. A bot may wear a picture instead
   (`usePicturePicker`, a 512 px PNG or a GIF as is, `gond_bot_avatars`,
   `Bot.avatar`); `BotAvatar` draws either. A face sent to an app as a PNG
   waits for its pictures to load first (`picturesLoaded`).
@@ -291,7 +288,11 @@ commit, things that stay true) hold here too.
   (`isPicture`, never an SVG) sits above the bubble on its own and opens
   the viewer; a message that is only pictures has no bubble.
 - **Steps are recorded, never shown.** A working bot shows one line
-  (`WorkLine`; several merge into `WorkLines`); the work log is kept by
+  (`WorkLine`; several merge into `WorkLines`) with a `ThinkingIndicator` in
+  the person's accent only in the message area. Keep the header and sidebar
+  free of loaders. Settings → Appearance lets each profile
+  choose from `THINKING_ANIMATIONS` (Bounce by default) via
+  `PUT /api/me/thinking-animation`. The work log is kept by
   the API and never listed by the web. A reply streams into a bubble
   (`Writing`, from the `writing` event) in place of the work line;
   `PictureMaking` shows a picture being made (`picture` event).

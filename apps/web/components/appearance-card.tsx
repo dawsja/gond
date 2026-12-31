@@ -1,10 +1,21 @@
 "use client";
 
-import { ACCENT_LABELS, ACCENTS, isAccent, isWeatherPreference, type Accent } from "@gond/shared";
+import {
+  ACCENT_LABELS,
+  ACCENTS,
+  DEFAULT_THINKING_ANIMATION,
+  isAccent,
+  isThinkingAnimation,
+  isWeatherPreference,
+  THINKING_ANIMATIONS,
+  type Accent,
+  type ThinkingAnimation,
+} from "@gond/shared";
 import { Eye, Mail, Moon, Sun, SunMoon } from "lucide-react";
 import { useState, useSyncExternalStore } from "react";
 import { useStore } from "@/components/store";
 import { useTheme } from "@/components/theme-provider";
+import { animationLabel, ThinkingIndicator } from "@/components/thinking-indicator";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Field, FieldDescription, FieldGroup, FieldSeparator, FieldTitle } from "@/components/ui/field";
@@ -12,6 +23,7 @@ import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectVa
 import { toast } from "@/components/ui/toast";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { api } from "@/lib/api";
+import { SWATCHES } from "@/lib/theme/swatches";
 import { applySize, isSize, isTheme, readStoredSize, SIZE_LABELS, SIZES, sizeOffered, type Theme } from "@/lib/theme/theme";
 
 const subscribeNever = () => () => {};
@@ -39,8 +51,16 @@ function ThemeLabel({ theme }: { theme: Theme }) {
   );
 }
 
-// The swatch in the list, so every color shows at once; the page itself paints with the --tint tokens.
-const SWATCHES: Record<Accent, string> = { blue: "#2F6FD6", purple: "#7650D8", pink: "#CF3D85", red: "#D03A3A", orange: "#E04E0A", amber: "#D98A08", green: "#189C47" };
+const ANIMATION_ITEMS = THINKING_ANIMATIONS.map((value) => ({ value, label: animationLabel(value) }));
+
+function AnimationLabel({ animation }: { animation: ThinkingAnimation }) {
+  return (
+    <span className="flex items-center gap-2.5">
+      <ThinkingIndicator animation={animation} />
+      {animationLabel(animation)}
+    </span>
+  );
+}
 
 const ITEMS = ACCENTS.map((value) => ({ value, label: ACCENT_LABELS[value] }));
 
@@ -51,6 +71,7 @@ function Swatch({ accent }: { accent: Accent }) {
 export function AppearanceCard() {
   const { theme, setTheme } = useTheme();
   const { me, setMe } = useStore();
+  const [savingAnimation, setSavingAnimation] = useState(false);
   const [savingUnit, setSavingUnit] = useState(false);
   const mounted = useSyncExternalStore(subscribeNever, () => true, () => false);
   const size = useSyncExternalStore(subscribeSize, readStoredSize, () => "default" as const);
@@ -58,13 +79,25 @@ export function AppearanceCard() {
 
   async function pick(accent: Accent) {
     if (accent === me.accent) return;
-    const before = me;
-    setMe({ ...me, accent });
+    setMe((current) => ({ ...current, accent }));
     try {
       await api("/api/me/accent", { method: "PUT", body: JSON.stringify({ accent }) });
     } catch {
-      setMe(before);
+      setMe((current) => current.profile.id === me.profile.id && current.accent === accent ? { ...current, accent: me.accent } : current);
       toast.add({ type: "error", title: "Couldn't change the color." });
+    }
+  }
+
+  async function pickAnimation(animation: ThinkingAnimation) {
+    if (savingAnimation || animation === me.thinkingAnimation) return;
+    setSavingAnimation(true);
+    try {
+      await api("/api/me/thinking-animation", { method: "PUT", body: JSON.stringify({ animation }) });
+      setMe((current) => current.profile.id === me.profile.id ? { ...current, thinkingAnimation: animation } : current);
+    } catch {
+      toast.add({ type: "error", title: "Couldn't save the thinking animation." });
+    } finally {
+      setSavingAnimation(false);
     }
   }
 
@@ -85,7 +118,7 @@ export function AppearanceCard() {
     <Card>
       <CardHeader>
         <CardTitle>Display preferences</CardTitle>
-        <CardDescription>{offersSize ? "Theme and size apply to this device." : "Theme applies to this device."} Your color and temperature unit follow this profile across devices.</CardDescription>
+        <CardDescription>{offersSize ? "Theme and size apply to this device." : "Theme applies to this device."} The other settings follow this profile across devices.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-5">
         <FieldGroup>
@@ -152,6 +185,32 @@ export function AppearanceCard() {
                     <SelectItem key={accent} value={accent}>
                       <Swatch accent={accent} />
                       {ACCENT_LABELS[accent]}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+          </Field>
+          <FieldSeparator />
+          <Field orientation="responsive">
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <FieldTitle id="thinking-animation-label">Thinking animation</FieldTitle>
+              <FieldDescription>Shown while a bot works.</FieldDescription>
+            </div>
+            <Select
+              items={ANIMATION_ITEMS}
+              value={me.thinkingAnimation ?? DEFAULT_THINKING_ANIMATION}
+              disabled={savingAnimation}
+              onValueChange={(value) => isThinkingAnimation(value) && void pickAnimation(value)}
+            >
+              <SelectTrigger aria-labelledby="thinking-animation-label" className="@md/field-group:min-w-44">
+                <SelectValue>{(value: string) => isThinkingAnimation(value) ? <AnimationLabel animation={value} /> : null}</SelectValue>
+              </SelectTrigger>
+              <SelectContent className="max-h-[min(var(--available-height),32rem)]">
+                <SelectGroup>
+                  {THINKING_ANIMATIONS.map((animation) => (
+                    <SelectItem key={animation} value={animation}>
+                      <AnimationLabel animation={animation} />
                     </SelectItem>
                   ))}
                 </SelectGroup>

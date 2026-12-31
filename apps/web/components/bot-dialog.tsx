@@ -1,6 +1,6 @@
 "use client";
 
-import { APPROVAL_LEVELS, APPROVAL_LEVEL_LABELS, BOT_COLORS, BOT_EXPRESSIONS, BOT_LIMITS, BOT_SHAPES, BOT_SHAPE_LABELS, botModelFor, type Bot, type BotExpression, type BotShape } from "@gond/shared";
+import { APPROVAL_LEVELS, APPROVAL_LEVEL_LABELS, BOT_COLORS, BOT_LIMITS, BOT_SHAPES, BOT_SHAPE_LABELS, botModelFor, type Bot, type BotShape } from "@gond/shared";
 import { useRouter } from "next/navigation";
 import { Bell, BellOff, ImagePlus, Upload } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
@@ -30,7 +30,6 @@ type Form = {
   title: string;
   description: string;
   color: string;
-  expression: BotExpression;
   shape: BotShape;
   approval: (typeof APPROVAL_LEVELS)[number];
   notify: boolean;
@@ -38,7 +37,7 @@ type Form = {
 
 const APPROVAL_ITEMS = APPROVAL_LEVELS.map((level) => ({ value: level, label: APPROVAL_LEVEL_LABELS[level].title }));
 
-const EMPTY: Form = { name: "", title: "", description: "", color: BOT_COLORS[0], expression: "happy", shape: "cog", approval: "auto", notify: true };
+const EMPTY: Form = { name: "", title: "", description: "", color: BOT_COLORS[0], shape: "cog", approval: "auto", notify: true };
 
 export function BotDialog({ botId, onClose }: { botId: string | null; onClose: () => void }) {
   const { bots, refresh } = useStore();
@@ -144,7 +143,7 @@ export function BotDialog({ botId, onClose }: { botId: string | null; onClose: (
                 // eslint-disable-next-line @next/next/no-img-element -- a stored or local picture, already square
                 <img src={shown} alt="" className="size-26 rounded-full border border-primary-edge object-cover" />
               ) : (
-                <GondBot color={form.color} size={104} expression={form.expression} shape={form.shape} />
+                <GondBot color={form.color} size={104} shape={form.shape} />
               )}
               <div className="flex flex-wrap justify-center gap-2">
                 <Button type="button" variant="outline" size="lg" onClick={picture.choose} disabled={picture.busy}>
@@ -168,14 +167,7 @@ export function BotDialog({ botId, onClose }: { botId: string | null; onClose: (
                   <ToggleGroup aria-label="Shape" variant="pill" value={[form.shape]} onValueChange={(v) => v[0] && set("shape", v[0] as BotShape)} spacing={1.5} className="flex-wrap justify-center">
                     {BOT_SHAPES.map((shape) => (
                       <ToggleGroupItem key={shape} value={shape} aria-label={BOT_SHAPE_LABELS[shape]} title={BOT_SHAPE_LABELS[shape]} className="size-12 p-0">
-                        <GondBot color={form.color} size={30} expression="happy" shape={shape} greet={false} label={BOT_SHAPE_LABELS[shape]} />
-                      </ToggleGroupItem>
-                    ))}
-                  </ToggleGroup>
-                  <ToggleGroup aria-label="Expression" variant="pill" value={[form.expression]} onValueChange={(v) => v[0] && set("expression", v[0] as BotExpression)} spacing={1.5} className="flex-wrap justify-center">
-                    {BOT_EXPRESSIONS.map((e) => (
-                      <ToggleGroupItem key={e} value={e} className="px-3.5">
-                        {e}
+                        <GondBot color={form.color} size={30} shape={shape} greet={false} label={BOT_SHAPE_LABELS[shape]} />
                       </ToggleGroupItem>
                     ))}
                   </ToggleGroup>
@@ -264,7 +256,7 @@ export function BotDialog({ botId, onClose }: { botId: string | null; onClose: (
 }
 
 function pick(bot: Bot): Form {
-  return { name: bot.name, title: bot.title, description: bot.description, color: bot.color, expression: bot.expression, shape: bot.shape, approval: bot.approval, notify: bot.notify };
+  return { name: bot.name, title: bot.title, description: bot.description, color: bot.color, shape: bot.shape, approval: bot.approval, notify: bot.notify };
 }
 
 function BellField({ title, label, pressed, disabled = false, onPressedChange }: { title: string; label: string; pressed: boolean; disabled?: boolean; onPressedChange: (pressed: boolean) => void }) {

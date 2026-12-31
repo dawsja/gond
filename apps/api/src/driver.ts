@@ -1,4 +1,4 @@
-import { isQuietTool, toolLabel, toolLine, withoutPaths, type Engine, type ToolLabelContext } from "@gond/shared";
+import { isQuietTool, toolActivity, toolLabel, toolLine, WORK_STATUS, type Engine, type ToolLabelContext, type WorkStatus } from "@gond/shared";
 import { answerAgentTool, runAgentTurn, type AgentTool, type BoxAccess, type BoxConfig } from "./box.ts";
 import type { ModelUsage } from "./data/usage.ts";
 import { ALWAYS_LOAD_TOOLS } from "./coordination.ts";
@@ -91,7 +91,7 @@ type CliTurn = {
   signal?: AbortSignal;
   onDisconnect?: () => void;
 
-  onLog?: (line: string) => void;
+  onLog?: (line: WorkStatus) => void;
 
   onStep?: (step: StepUpdate) => void;
   onText?: TextSink;
@@ -126,21 +126,18 @@ function parseStream(line: string): StreamEvent | null {
   }
 }
 
-export function activityLine(line: string, context: ToolLabelContext = {}): string[] {
-  return activityOf(parseStream(line), context);
+export function activityLine(line: string): WorkStatus[] {
+  return activityOf(parseStream(line));
 }
 
-function activityOf(event: StreamEvent | null, context: ToolLabelContext): string[] {
+function activityOf(event: StreamEvent | null): WorkStatus[] {
   if (event?.type !== "assistant") return [];
   const blocks = Array.isArray(event.message?.content) ? (event.message.content as ContentBlock[]) : [];
-  const out: string[] = [];
+  const out: WorkStatus[] = [];
   for (const block of blocks) {
-    if (block.type === "text" && typeof block.text === "string" && block.text.trim()) {
-      out.push(withoutPaths(block.text.trim().replace(/\s+/g, " "), context.home).slice(0, 200));
-    } else if (block.type === "tool_use") {
-      const title = toolLine(toolLabel(block.name ?? "tool", block.input ?? {}, { ...context, plain: true }));
-      if (title) out.push(title);
-    }
+    if (block.type !== "tool_use") continue;
+    const line = toolActivity(block.name ?? "tool", block.input);
+    if (line) out.push(line);
   }
   return out;
 }
@@ -249,7 +246,7 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
         } else if (event.type === "line") {
           if (!turn.onLog && !turn.onStep) return;
           const parsed = parseStream(event.line);
-          if (turn.onLog) for (const line of activityOf(parsed, context)) turn.onLog(line);
+          if (turn.onLog) for (const line of activityOf(parsed)) turn.onLog(line);
           if (turn.onStep) for (const step of stepsOf(parsed, context)) turn.onStep(step);
         } else if (event.type === "usage") {
           // Claude Code's own cost is an estimate at Anthropic's list prices, not what anyone billed.
@@ -257,10 +254,13 @@ export async function cliTurn(turn: CliTurn): Promise<CliTurnResult> {
         } else if (event.type === "limits") {
           turn.onLimits?.(event.limits);
         } else if (event.type === "activity" && turn.onLog) {
-          turn.onLog(event.line);
+          turn.onLog(event.retrying ? WORK_STATUS.retrying : WORK_STATUS.working);
         } else if (event.type === "step") {
           const step = labelStep(event.step, context);
-          if (turn.onLog && event.step.tool && event.step.title === undefined && step.title && !step.quiet) turn.onLog(toolLine(toolLabel(event.step.tool, event.step.input ?? {}, { ...context, plain: true })) ?? step.title);
+          if (turn.onLog && event.step.tool && !step.quiet) {
+            const line = toolActivity(event.step.tool, event.step.input);
+            if (line) turn.onLog(line);
+          }
           turn.onStep?.(step);
         }
       },

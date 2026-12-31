@@ -1073,7 +1073,8 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
   // A bot's chat names its bot before the conversation's details load, so the menu is never a room's.
   const rowBot = bot ?? (row?.botId ? bots.find((b) => b.id === row.botId) : undefined);
   const actions = row && (row.kind === "room" || rowBot) ? threadActions({ thread: row, bot: rowBot, bots, onOpen: openShellDialog, onAsk: setAsk, refresh }) : [];
-  const status = boxUpdating ? " · the computer is updating, replies wait" : busy ? " · working" : waitingOnYou ? " · waiting on you" : watches.length ? ` · watching ${watches.length === 1 ? "1 thing" : `${watches.length} things`}` : "";
+  const showWorking = busy && !waitingOnYou && !boxUpdating;
+  const status = boxUpdating ? " · the computer is updating, replies wait" : showWorking ? " · working" : waitingOnYou ? " · waiting on you" : watches.length ? ` · watching ${watches.length === 1 ? "1 thing" : `${watches.length} things`}` : "";
   const hint = busy && !isRoom ? "Add to it, or say stop" : bot ? `Message ${bot.name}` : answersNext.length ? `${joinNames(answersNext)} ${answersNext.length > 1 ? "answer" : "answers"} next` : "Message the room";
 
   return (
@@ -1101,9 +1102,9 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
             {bot ? <BotAvatar bot={bot} size={32} /> : <RoomAvatar bots={roomBots} size={32} />}
             <span className="flex min-w-0 flex-col">
               <span className="truncate text-[15px] leading-5 font-semibold">{info?.thread.name ?? "…"}</span>
-              <span className={cn("truncate text-[11px] leading-3.5 font-normal opacity-70", (busy || boxUpdating) && "shimmer")}>
+              <span className="truncate text-[11px] leading-3.5 font-normal opacity-70">
                 {bot ? bot.title || "Teammate" : roomLine}
-                {status}
+                <span className={showWorking || boxUpdating ? "shimmer motion-reduce:animate-none" : undefined}>{status}</span>
               </span>
             </span>
           </Button>
@@ -1248,7 +1249,7 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
           paused={paused}
           chrome={{
             thread: threadId,
-            avatarKey: JSON.stringify((bot ? [bot] : roomBots).map((b) => [b.id, b.color, b.shape, b.avatar, b.expression])),
+            avatarKey: JSON.stringify((bot ? [bot] : roomBots).map((b) => [b.id, b.color, b.shape, b.avatar])),
             title: info?.thread.name ?? "…",
             subtitle: `${bot ? bot.title || "Teammate" : roomLine}${status}`,
             working: busy || boxUpdating,

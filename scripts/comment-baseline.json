@@ -2847,16 +2847,8 @@
     ],
     "apps/ios/Gond/Theme.swift": [
       {
-        "hash": "35c554d994606b5f",
-        "preview": "A bot's face as the web app draws it (apps/web/components/hq/gond-bot.tsx): t..."
-      },
-      {
         "hash": "4d0eba0dfb0a1e96",
         "preview": "A gradient across a box the way SVG's x1 20% y1 0% x2 80% y2 100% runs."
-      },
-      {
-        "hash": "767293d077de4674",
-        "preview": "The face sits a touch up and in, scaled about the middle of the eyes and mouth."
       },
       {
         "hash": "8897891d88db5c59",
@@ -3309,10 +3301,6 @@
     ],
     "apps/mac/Gond/Theme.swift": [
       {
-        "hash": "35c554d994606b5f",
-        "preview": "A bot's face as the web app draws it (apps/web/components/hq/gond-bot.tsx): t..."
-      },
-      {
         "hash": "40b1310b431a4b84",
         "preview": "Quieter text, a row's time and a teammates-only unread dot (`--ash`)."
       },
@@ -3327,10 +3315,6 @@
       {
         "hash": "75e99110fcb3878c",
         "preview": "What the app lays over its own pieces while something of the page's is open o..."
-      },
-      {
-        "hash": "767293d077de4674",
-        "preview": "The face sits a touch up and in, scaled about the middle of the eyes and mouth."
       },
       {
         "hash": "9c54ebe01738eb2a",
@@ -3607,10 +3591,6 @@
         "preview": "Cards the person answered on this page, so the one they just said yes to cele..."
       },
       {
-        "hash": "4e974168ea54dddd",
-        "preview": "How long the bot smiles at a card the person just answered: about one hop."
-      },
-      {
         "hash": "a5adeca32b84f572",
         "preview": "A value this short (a price, a date) sits on the right of its label; a longer..."
       },
@@ -3627,12 +3607,6 @@
       {
         "hash": "ef2a4a717f63e519",
         "preview": "The bots move only once the account behind the new place works, so they never..."
-      }
-    ],
-    "apps/web/components/appearance-card.tsx": [
-      {
-        "hash": "e098ca8842384461",
-        "preview": "The swatch in the list, so every color shows at once; the page itself paints ..."
       }
     ],
     "apps/web/components/approval-card.tsx": [
@@ -4079,10 +4053,6 @@
       {
         "hash": "178c1028d22c745d",
         "preview": "Where each body's visor sits (its own outline shrunk about a point, or a disc..."
-      },
-      {
-        "hash": "362b4783b62493d1",
-        "preview": "Glad arcs lean with the line between the eyes, so the smile sits level with t..."
       },
       {
         "hash": "3e909778edc672b3",
@@ -6541,18 +6511,6 @@
     ],
     "packages/shared/src/tools.ts": [
       {
-        "hash": "0f27b5e87a422f77",
-        "preview": "In plain words a word reads well in quotes; a regular expression or a glob do..."
-      },
-      {
-        "hash": "383667deb6888a23",
-        "preview": "* A path as a person would say it in a work line: the bot's memory, the team'..."
-      },
-      {
-        "hash": "5128de33623c0c64",
-        "preview": "falls through: exact, both say their pattern"
-      },
-      {
         "hash": "5ccf8b7594a1a329",
         "preview": "Many servers name their tools after themselves (Notion's `notion-search`); th..."
       },
@@ -6569,16 +6527,8 @@
         "preview": "Whether an app's action unlocks or opens something in the physical world: it ..."
       },
       {
-        "hash": "9c7231d4255218b5",
-        "preview": "* `plain`: for a line the person reads (the work line), in their words, with ..."
-      },
-      {
         "hash": "b41f29696fd59ed2",
         "preview": "* What an app's tool does, as one uppercase slug, so one set of words catches..."
-      },
-      {
-        "hash": "be25f7d498463d5f",
-        "preview": "What a shell command is for, from the few words Claude Code gives with each, ..."
       },
       {
         "hash": "c6e7338d99cb6539",

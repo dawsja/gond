@@ -156,8 +156,7 @@ function bot3d(color: string, id: string): string {
     + `<path d="${hub}" fill="${url("body")}"/><path d="${hub}" fill="${url("shine")}"/>`
     + `<path d="${visor}" fill="none" stroke="#000" stroke-opacity="0.32" stroke-width="2.4"/><path d="${visor}" fill="${url("visor")}"/>`
     + `<g clip-path="${url("visor-clip")}"><rect width="100" height="100" fill="${url("aura")}"/>`
-    + `<g transform="translate(0 -1) translate(52.25 58) scale(0.92) translate(-52.25 -58)"><g class="face" filter="${url("glow")}">${EYES.map(eye).join("")}`
-    + `<rect x="49" y="68.2" width="7.5" height="2.6" rx="1.3" fill="${tone.glow}" opacity="0.85"/></g></g>`
+    + `<g transform="translate(0 -1) translate(52.25 58) scale(0.92) translate(-52.25 -58)"><g class="face" filter="${url("glow")}">${EYES.map(eye).join("")}</g></g>`
     + `<path d="M20 20 L58 20 L36 90 L20 90 Z" fill="${url("sheen")}"/></g>`;
 }
 

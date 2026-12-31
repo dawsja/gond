@@ -93,7 +93,7 @@ function ThreadMenu({ thread, bot, onOpen, onAsk, trigger, lift, children }: { t
   );
 }
 
-const PinnedTile = memo(function PinnedTile({ thread, bot, active, working, onOpen, onAsk }: { thread: ThreadRow; bot: Bot | undefined; active: boolean; working: boolean; onOpen: (dialog: ShellDialog) => void; onAsk: (ask: Ask) => void }) {
+const PinnedTile = memo(function PinnedTile({ thread, bot, active, onOpen, onAsk }: { thread: ThreadRow; bot: Bot | undefined; active: boolean; onOpen: (dialog: ShellDialog) => void; onAsk: (ask: Ask) => void }) {
   const { setOpenMobile } = useSidebar();
   const { bots } = useStore();
   return (
@@ -101,8 +101,8 @@ const PinnedTile = memo(function PinnedTile({ thread, bot, active, working, onOp
       <Link href={`/app/t/${thread.id}`} aria-current={active ? "page" : undefined} onClick={() => setOpenMobile(false)} className="relative flex w-28 flex-col items-center gap-3 rounded-2xl py-3 outline-none focus-visible:ring-3 focus-visible:ring-ring/50 wide:w-22 wide:gap-1.5 wide:py-2">
         {bot ? (
           <>
-            <BotAvatar bot={bot} size={96} mood={working ? "thinking" : undefined} className="wide:hidden" />
-            <BotAvatar bot={bot} size={64} mood={working ? "thinking" : undefined} className="hidden wide:inline-flex" />
+            <BotAvatar bot={bot} size={96} className="wide:hidden" />
+            <BotAvatar bot={bot} size={64} className="hidden wide:inline-flex" />
           </>
         ) : (
           <>
@@ -126,8 +126,8 @@ const Row = memo(function Row({ thread, bot, active, bots, activity, draft, onOp
         <SidebarMenuButton size="lg" isActive={active} render={<Link href={`/app/t/${thread.id}`} aria-current={active ? "page" : undefined} onClick={() => setOpenMobile(false)} />} className="h-[76px] gap-4 rounded-2xl px-3 data-active:bg-card data-active:[--surface:var(--card)] data-active:shadow-subtle hover:bg-card/60 wide:h-[60px] wide:gap-3 wide:px-2.5 wide:hover:bg-muted wide:data-active:bg-muted wide:data-active:[--surface:var(--muted)] wide:data-active:shadow-none">
           {bot ? (
             <>
-              <BotAvatar bot={bot} size={48} mood={working ? "thinking" : undefined} className="wide:hidden" />
-              <BotAvatar bot={bot} size={40} mood={working ? "thinking" : undefined} className="hidden wide:inline-flex" />
+              <BotAvatar bot={bot} size={48} className="wide:hidden" />
+              <BotAvatar bot={bot} size={40} className="hidden wide:inline-flex" />
             </>
           ) : (
             <>
@@ -283,7 +283,7 @@ export function BotRows({ rows, hits, query, setQuery, lookAs, onOpen, onAsk }: 
         <Empty className="py-10 wide:hidden">
           <EmptyHeader>
             <EmptyMedia>
-              <GondBot color="#189C47" size={56} expression="wink" greet={false} />
+              <GondBot color="#189C47" size={56} greet={false} />
             </EmptyMedia>
             <EmptyTitle>No bots yet</EmptyTitle>
             <EmptyDescription>Create one and give it a job.</EmptyDescription>
@@ -298,7 +298,7 @@ export function BotRows({ rows, hits, query, setQuery, lookAs, onOpen, onAsk }: 
           {pinned.length ? (
             <ul className="mb-2 flex flex-wrap justify-center gap-x-2 gap-y-2 px-1 pt-6 pb-4 wide:mb-1 wide:gap-x-1 wide:pt-2 wide:pb-3" aria-label="Pinned">
               {pinned.map(({ thread, bot }) => (
-                <PinnedTile key={thread.id} thread={thread} bot={bot} active={pathname === `/app/t/${thread.id}`} working={Boolean(bot && activity[thread.id]?.[bot.id])} onOpen={onOpen} onAsk={onAsk} />
+                <PinnedTile key={thread.id} thread={thread} bot={bot} active={pathname === `/app/t/${thread.id}`} onOpen={onOpen} onAsk={onAsk} />
               ))}
             </ul>
           ) : null}

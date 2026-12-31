@@ -145,8 +145,6 @@ struct CogShape: Shape {
     }
 }
 
-/// A bot's face as the web app draws it (apps/web/components/hq/gond-bot.tsx): the cog shaded from its one
-/// colour around a still hub, a dark visor, glowing eyes and a mouth. Drawn in the cog's 100 by 100 box.
 struct BotFace: View {
     let hex: UInt32
 
@@ -185,7 +183,6 @@ struct BotFace: View {
             inside.clip(to: visor)
             inside.fill(visor, with: .radialGradient(Gradient(colors: [tone.glow.opacity(0.26), tone.glow.opacity(0)]), center: at(50, 48), startRadius: 0, endRadius: 55 * unit))
 
-            // The face sits a touch up and in, scaled about the middle of the eyes and mouth.
             let face = CGAffineTransform(translationX: -52.25, y: -58)
                 .concatenating(CGAffineTransform(scaleX: 0.92, y: 0.92))
                 .concatenating(CGAffineTransform(translationX: 52.25, y: 57))
@@ -200,7 +197,6 @@ struct BotFace: View {
                 lit.fill(Path(roundedRect: CGRect(x: x - 3.7, y: y - 9, width: 7.4, height: 18), cornerRadius: 3.7, style: .circular).applying(tilt), with: .color(tone.eye))
                 inside.fill(Path(ellipseIn: CGRect(x: x - 2.5, y: y - 6.3, width: 2.6, height: 2.6)).applying(tilt), with: .color(.white.opacity(0.7)))
             }
-            lit.fill(Path(roundedRect: CGRect(x: 49, y: 68.2, width: 7.5, height: 2.6), cornerRadius: 1.3, style: .circular).applying(face), with: .color(tone.glow.opacity(0.85)))
 
             var sheen = Path()
             sheen.addLines([CGPoint(x: 20, y: 20), CGPoint(x: 58, y: 20), CGPoint(x: 36, y: 90), CGPoint(x: 20, y: 90)])

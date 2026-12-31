@@ -16,6 +16,7 @@ export function proxy(request: NextRequest) {
     }
     return NextResponse.rewrite(new URL(`${pathname}${search}`, apiUrl()));
   }
+  if (process.env.NODE_ENV === "development" && pathname === "/dev/animations") return NextResponse.next();
   if (PUBLIC_PATH.test(pathname) || getSessionCookie(request)) return NextResponse.next();
   const login = request.nextUrl.clone();
   login.pathname = "/login";

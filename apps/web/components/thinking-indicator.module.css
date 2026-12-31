@@ -1,0 +1,77 @@
+.indicator, .indicator * { color: var(--tint); }
+
+.dot, .bar, .satellite, .orbit, .tiles, .tile, .petal, .sweep {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.orbit, .tiles {
+  transform-box: view-box;
+}
+
+.dot { animation: bounce 1.12s ease-in-out infinite; }
+.bar { animation: wave 1.05s ease-in-out infinite; }
+.orbit { animation: rotate 2.4s linear infinite; }
+.satellite { animation: draw-in 1.2s ease-in-out infinite; }
+.sweep { animation: rotate 1.15s linear infinite, sweep 1.6s ease-in-out infinite; }
+.tiles { animation: turn 1.55s cubic-bezier(.6, 0, .3, 1) infinite; }
+.tile { animation: fold 1.55s ease-in-out infinite; }
+.loop { animation: loop 1.65s linear infinite; }
+.petal { animation: bloom 1.2s ease-in-out infinite; }
+
+@keyframes bounce {
+  0%, 46%, 100% { transform: translateY(16%) scale(0.9); opacity: 0.58; }
+  23% { transform: translateY(-55%) scale(1.05); opacity: 1; }
+}
+
+@keyframes wave {
+  0%, 66%, 100% { transform: scaleY(.35); opacity: .55; }
+  30% { transform: scaleY(1); opacity: 1; }
+}
+
+@keyframes rotate {
+  to { transform: rotate(1turn); }
+}
+
+@keyframes draw-in {
+  50% { transform: translateY(46%) scale(.75); }
+}
+
+.pixels { filter: drop-shadow(0 0 .55px color-mix(in srgb, currentColor 30%, transparent)); }
+
+.pixel { animation: light 1s linear infinite; }
+
+@keyframes light {
+  0%, 100% { opacity: .16; }
+  16% { opacity: 1; }
+  58% { opacity: .16; }
+}
+
+@keyframes sweep {
+  0% { stroke-dasharray: 7 49.549; stroke-dashoffset: 0; }
+  50% { stroke-dasharray: 37 19.549; stroke-dashoffset: -12; }
+  100% { stroke-dasharray: 7 49.549; stroke-dashoffset: -56.549; }
+}
+
+@keyframes turn {
+  0%, 12% { transform: rotate(0); }
+  72%, 100% { transform: rotate(90deg); }
+}
+
+@keyframes fold {
+  0%, 12%, 80%, 100% { transform: scale(1); }
+  44% { transform: scale(.67); rx: 4; }
+}
+
+@keyframes loop {
+  to { stroke-dashoffset: -100; }
+}
+
+@keyframes bloom {
+  0%, 100% { transform: scale(.63); opacity: .23; }
+  35% { transform: scale(1); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .indicator * { animation: none !important; }
+}

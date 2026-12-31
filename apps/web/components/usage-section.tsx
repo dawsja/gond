@@ -126,12 +126,12 @@ function PlanCard({ report }: { report: UsageReport }) {
   );
 }
 
-const REMOVED: Pick<Bot, "name" | "title" | "color" | "expression" | "primary"> = { name: "Bots you removed", title: "", color: "#8f8b84", expression: "happy", primary: false };
+const REMOVED: Pick<Bot, "name" | "title" | "color" | "primary"> = { name: "Bots you removed", title: "", color: "#8f8b84", primary: false };
 
 function BotsCard({ report, range, onRange }: { report: UsageReport; range: UsageRange; onRange: (range: UsageRange) => void }) {
   const { bots } = useStore();
   const total = report.bots.reduce((sum, row) => sum + row.tokens, 0);
-  const rows: { key: string; bot: Pick<Bot, "name" | "title" | "color" | "expression" | "primary"> & Partial<Pick<Bot, "shape" | "avatar">>; tokens: number; cost: number | null }[] = [];
+  const rows: { key: string; bot: Pick<Bot, "name" | "title" | "color" | "primary"> & Partial<Pick<Bot, "shape" | "avatar">>; tokens: number; cost: number | null }[] = [];
   let removed: (typeof rows)[number] | null = null;
   for (const row of report.bots) {
     const bot = bots.find((b) => b.id === row.botId);

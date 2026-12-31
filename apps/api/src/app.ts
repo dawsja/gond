@@ -1,10 +1,10 @@
-import { isAccent, isEmojiLevel, isReplyStyle, isWeatherPreference } from "@gond/shared";
+import { isAccent, isEmojiLevel, isReplyStyle, isThinkingAnimation, isWeatherPreference } from "@gond/shared";
 import { Hono } from "hono";
 import type { Session } from "./auth.ts";
 import { personId, requireAdmin, userId } from "./access.ts";
 import { countAccounts, getAuth, getSession, isSameOrigin, registerAccount } from "./auth.ts";
 import { AVATAR_MAX_BYTES, clearAvatar, getAvatar, getUser, setAvatar } from "./data/users.ts";
-import { setUserAccent, setUserTalk, setUserWeatherUnit, userTalk } from "./data/prefs.ts";
+import { setUserAccent, setUserTalk, setUserThinkingAnimation, setUserWeatherUnit, userTalk } from "./data/prefs.ts";
 import { activeProfile } from "./data/profiles.ts";
 import { artifactRoutes } from "./routes/artifacts.ts";
 import { approvalsRoutes } from "./routes/approvals.ts";
@@ -125,6 +125,13 @@ export function createApp() {
     if (!isAccent(body.accent)) return c.json({ error: "Pick one of the colors on offer" }, 400);
     setUserAccent(userId(c), body.accent);
     return c.json({ accent: body.accent });
+  });
+
+  app.put("/api/me/thinking-animation", async (c) => {
+    const body = await readBody(c);
+    if (!isThinkingAnimation(body.animation)) return c.json({ error: "Pick one of the available animations" }, 400);
+    setUserThinkingAnimation(userId(c), body.animation);
+    return c.json({ animation: body.animation });
   });
 
   app.put("/api/me/weather-unit", async (c) => {

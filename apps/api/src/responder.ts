@@ -1,4 +1,4 @@
-import { AI_SETUP_CARD, isCliEngine, joinNames, withoutPaths, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, isStopRequest, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type DesktopDriver, type Message, type Thread, type ToolLabelContext } from "@gond/shared";
+import { AI_SETUP_CARD, isCliEngine, joinNames, WORK_STATUS, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, isStopRequest, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type DesktopDriver, type Message, type Thread, type ToolLabelContext, type WorkStatus } from "@gond/shared";
 import { createHash } from "node:crypto";
 import { BoxError, boxConfig, boxHome, closeAgent, ensureBotHome, health, interruptAgent, steerAgent, writeBoxFile, type BoxConfig } from "./box.ts";
 import { isUpdating } from "./updater.ts";
@@ -578,10 +578,11 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
   const steers = new SteerQueue();
   clearWork(thread.id, bot.id);
   const showActivity = (line: string) => {
+    if (active.activity === line) return;
     active.activity = line;
     activity(thread.id, bot.id, line);
   };
-  showActivity("Thinking…");
+  showActivity(WORK_STATUS.thinking);
   const bots = listBots({ includeHidden: true, userId: thread.userId });
   const askBot = async (target: Bot, prompt: string, depth: number): Promise<string> => {
     if (depth > MAX_CHAIN) return "(too many bot-to-bot hops)";
@@ -657,7 +658,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
 
   const ownerHome = boxHome(thread.userId);
   const labels: ToolLabelContext = { home: ownerHome ? `${ownerHome}/${botHome(bot.id)}` : null, servers: mcpServersFor(bot).map((server) => ({ name: server.name })) };
-  const onLog = (line: string) => showActivity(hide(withoutPaths(line, labels.home)));
+  const onLog = (line: WorkStatus) => showActivity(hide(line));
 
   const clock = createTurnClock(Date.now, Date.parse(message.createdAt));
   clock.routed(routeTimeOf(message.id));

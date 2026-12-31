@@ -5,7 +5,7 @@ import { faceOf, settingsSectionOf, sidebarLists, sidebarSections, watchNativeFa
 import { groupedSections } from "../lib/settings-sections";
 import { isPhoneShell, isWebViewShell, nativeShell, shellBridge, type GondMac } from "../lib/shell";
 
-const bot = (id: string, extra: Partial<Bot> = {}) => ({ id, name: id, title: `${id}'s job`, color: "#189c47", shape: "cog", expression: "smile", primary: false, pinned: false, hidden: false, ...extra }) as Bot;
+const bot = (id: string, extra: Partial<Bot> = {}) => ({ id, name: id, title: `${id}'s job`, color: "#189c47", shape: "cog", primary: false, pinned: false, hidden: false, ...extra }) as Bot;
 const chat = (id: string, extra: Partial<ThreadRow> = {}) =>
   ({ id, kind: "bot", botId: id, name: id, members: [], pinned: false, lastMessage: { author: "you", body: "**hi**", at: "2026-11-20T09:00:00Z" }, unread: 0, unreadTeam: false, noticed: null, createdAt: "2026-11-01T00:00:00Z", ...extra }) as ThreadRow;
 

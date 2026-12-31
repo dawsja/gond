@@ -19,7 +19,6 @@ const bot: Bot = {
   title: "Assistant",
   description: "Read what changed.",
   color: "#000000",
-  expression: "happy",
   shape: "cog",
   approval: "ask",
   threadId: "t-1",
@@ -200,19 +199,19 @@ describe("stopping", () => {
 });
 
 describe("driver", () => {
-  test("activityLine turns a tool use into a line in plain words", () => {
+  test("activity lines use fixed labels and never repeat assistant text or tool details", () => {
     const line = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: "bun test" } }, { type: "text", text: "Looking around" }] } });
-    expect(activityLine(line)).toEqual(["Running a command", "Looking around"]);
+    expect(activityLine(line)).toEqual(["Working…"]);
     const described = JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "Checking /home/agent/.team/u1/people.md first" }, { type: "tool_use", name: "Bash", input: { command: "bun test", description: "Run the tests" } }] } });
-    expect(activityLine(described, { home: "/home/agent/.bots/b1" })).toEqual(["Checking the team memory first", "Run the tests"]);
+    expect(activityLine(described)).toEqual(["Working…"]);
     const read = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/home/agent/.bots/b1/notes.md" } }] } });
-    expect(activityLine(read, { home: "/home/agent/.bots/b1" })).toEqual(["Reading notes.md"]);
+    expect(activityLine(read)).toEqual(["Reading…"]);
     const bridge = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__gond__message_bot", input: { bot: "Pip", text: "hi" } }] } });
-    expect(activityLine(bridge)).toEqual(["Messaging Pip"]);
+    expect(activityLine(bridge)).toEqual(["Working…"]);
     const app = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "GMAIL_SEND_EMAIL", input: { to: "a@b.c" } }] } });
-    expect(activityLine(app)).toEqual(["Gmail: sending email"]);
+    expect(activityLine(app)).toEqual(["Working…"]);
     const server = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__linear__create_issue", input: { title: "x" } }] } });
-    expect(activityLine(server, { servers: [{ name: "Linear" }] })).toEqual(["Linear: creating issue"]);
+    expect(activityLine(server)).toEqual(["Working…"]);
 
     const memory = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: "/home/agent/.bots/b1/MEMORY.md" } }] } });
     expect(activityLine(memory)).toEqual([]);
@@ -1055,7 +1054,7 @@ describe("work log", () => {
   test("workSteps keeps a memory write as a quiet step, and the line never shows it", () => {
     const edit = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "m1", name: "Edit", input: { file_path: "/home/agent/.bots/b1/MEMORY.md", old_string: "a", new_string: "b" } }] } });
     expect(workSteps(edit, { home: "/home/agent/.bots/b1" })).toEqual([expect.objectContaining({ id: "m1", kind: "file", title: "Editing MEMORY.md", status: "running", quiet: true })]);
-    expect(activityLine(edit, { home: "/home/agent/.bots/b1" })).toEqual([]);
+    expect(activityLine(edit)).toEqual([]);
     const topic = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "m2", name: "Write", input: { file_path: "/home/agent/.bots/b1/memory/people.md", content: "x" } }] } });
     expect(workSteps(topic)[0]?.quiet).toBe(true);
     const update = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: "m3", name: "mcp__gond__memory_update", input: { content: "x" } }] } });
@@ -1580,7 +1579,7 @@ describe("web search on the API engine", () => {
       expect(seen).toHaveLength(2);
       expect(seen[1]!.messages).toHaveLength(2);
       expect(seen[1]!.messages[1]).toMatchObject({ role: "assistant", content: [{ type: "text" }, { type: "server_tool_use", id: "srv_1" }] });
-      expect(lines.some((line) => line.includes("Searching the web") && line.includes("gond releases"))).toBe(true);
+      expect(lines).toEqual(["Searching…"]);
     } finally {
       fake.stop(true);
     }
@@ -1980,9 +1979,14 @@ describe("bot pictures", () => {
     const at = "2026-11-01T00:00:00Z";
     db.query("INSERT INTO gond_bots (id, name, color, expression, shape, model, thread_id, user_id, created_at, updated_at) VALUES ('b1', 'Patch', '#11998A', 'wink', 'cloud', 'opus', 't-b1', 'u1', ?, ?)").run(at, at);
     db.query("INSERT INTO gond_bot_avatars (bot_id, media_type, data, updated_at) VALUES ('b1', 'image/png', ?, ?)").run(new Uint8Array([137, 80, 78, 71]), at);
+    for (const [id, color] of [["b2", "#0b8ec8"], ["b3", "#D8620F"]] as const) {
+      db.query("INSERT INTO gond_bots (id, name, color, shape, model, thread_id, user_id, created_at, updated_at) VALUES (?, ?, ?, 'tile', 'opus', ?, 'u1', ?, ?)").run(id, id, color, `t-${id}`, at, at);
+    }
     runMigrations(db);
     expect(db.query("SELECT COUNT(*) AS n FROM gond_bot_avatars").get()).toEqual({ n: 0 });
-    expect(db.query("SELECT name, color, expression, shape FROM gond_bots WHERE id = 'b1'").get()).toEqual({ name: "Patch", color: "#11998A", expression: "wink", shape: "cloud" });
+    expect(db.query("SELECT color FROM gond_bots WHERE id IN ('b2', 'b3') ORDER BY id").values()).toEqual([["#2F6FD6"], ["#E04E0A"]]);
+    expect(db.query("SELECT name, color, shape FROM gond_bots WHERE id = 'b1'").get()).toEqual({ name: "Patch", color: "#11998A", shape: "cloud" });
+    expect(db.query("SELECT * FROM gond_bots WHERE id = 'b1'").get()).not.toHaveProperty("expression");
   });
 });
 

@@ -643,6 +643,22 @@ describe("data", () => {
     expect(userAccent("u-color")).toBe("blue");
   });
 
+  test("thinking animation follows the profile and falls back to Bounce", async () => {
+    const { setUserAccent, setUserThinkingAnimation } = await import("../src/data/prefs.ts");
+    const { getUser } = await import("../src/data/users.ts");
+    const { ensureDatabase } = await import("../src/db/init.ts");
+    await seedUsers(["u-animation", "user"], ["u-other-animation", "user"]);
+    expect(getUser("u-animation")?.thinkingAnimation).toBe("bounce");
+    setUserAccent("u-animation", "purple");
+    setUserThinkingAnimation("u-animation", "radar");
+    expect(getUser("u-animation")).toMatchObject({ thinkingAnimation: "radar", accent: "purple" });
+    expect(getUser("u-other-animation")?.thinkingAnimation).toBe("bounce");
+    setUserThinkingAnimation("u-animation", "bounce");
+    expect(getUser("u-animation")?.thinkingAnimation).toBe("bounce");
+    ensureDatabase().query("UPDATE gond_user_prefs SET thinking_animation = ? WHERE user_id = ?").run("unknown", "u-animation");
+    expect(getUser("u-animation")?.thinkingAnimation).toBe("bounce");
+  });
+
   test("temperature units follow the profile and leave its other settings alone", async () => {
     const { setUserAccent, setUserWeatherUnit, userAccent, userWeatherUnit } = await import("../src/data/prefs.ts");
     const { getUser } = await import("../src/data/users.ts");
@@ -4970,7 +4986,7 @@ describe("bot templates", () => {
     const link = ((await (await mine.request(`/api/bots/${patch.id}/share`, { method: "POST" })).json()) as { url: string }).url;
     const token = new URL(link).searchParams.get("template")!;
     expect(((await (await mine.request(`/api/bots/${patch.id}/share`, { method: "POST" })).json()) as { url: string }).url).toBe(link);
-    expect(((await (await theirs.request(`/api/templates/${token}`)).json()) as { template: unknown }).template).toEqual({ name: "Patch", title: "Servers", description: "Keeps the Proxmox cluster healthy.", color: "#11998A", expression: "happy", shape: "cog", picture: true, skills: [skill.slug], routines: ["Nightly backup check"] });
+    expect(((await (await theirs.request(`/api/templates/${token}`)).json()) as { template: unknown }).template).toEqual({ name: "Patch", title: "Servers", description: "Keeps the Proxmox cluster healthy.", color: "#11998A", shape: "cog", picture: true, skills: [skill.slug], routines: ["Nightly backup check"] });
     expect((await theirs.request(`/api/templates/${token}/picture`)).headers.get("Content-Type")).toBe("image/png");
     const again = await theirs.request(`/api/templates/${token}`, { method: "POST" });
     expect(((await again.json()) as { bot: { name: string } }).bot.name).toBe("Patch 2");

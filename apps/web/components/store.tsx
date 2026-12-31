@@ -3,6 +3,7 @@
 import type { Approval, Bot, BoxUpdate, DesktopState, Me, Profile, Thread } from "@gond/shared";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { pollInterval, useLiveEvents } from "@/components/hq/live-events";
+import { ThinkingAnimationProvider } from "@/components/thinking-indicator";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { singleFlight } from "@/lib/single-flight";
 import { api, post } from "@/lib/api";
@@ -182,7 +183,9 @@ export function StoreProvider({ user, children }: { user: Me; children: ReactNod
   );
   return (
     <StoreContext.Provider value={value}>
-      <ActivityContext.Provider value={activity}>{children}</ActivityContext.Provider>
+      <ThinkingAnimationProvider animation={me.thinkingAnimation}>
+        <ActivityContext.Provider value={activity}>{children}</ActivityContext.Provider>
+      </ThinkingAnimationProvider>
     </StoreContext.Provider>
   );
 }

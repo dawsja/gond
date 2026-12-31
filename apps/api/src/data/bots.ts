@@ -1,4 +1,4 @@
-import { APPROVAL_LEVELS, AVATAR_MAX_BYTES, BOT_EXPRESSIONS, BOT_SHAPES, type ApprovalLevel, type Bot, type BotExpression, type BotInput, type BotShape } from "@gond/shared";
+import { APPROVAL_LEVELS, AVATAR_MAX_BYTES, BOT_SHAPES, type ApprovalLevel, type Bot, type BotInput, type BotShape } from "@gond/shared";
 import type { Database } from "bun:sqlite";
 import { ensureDatabase, transaction } from "../db/init.ts";
 import { botsChanged } from "../events.ts";
@@ -12,7 +12,6 @@ type Row = {
   description: string;
   voice: string;
   color: string;
-  expression: string;
   shape: string;
   tilt: number;
   model: string;
@@ -39,7 +38,6 @@ function toBot(row: Row): Bot {
     description: row.description,
     color: row.color,
     avatar: row.avatar_at ? `/api/bots/${row.id}/avatar?v=${encodeURIComponent(row.avatar_at)}` : null,
-    expression: (BOT_EXPRESSIONS as readonly string[]).includes(row.expression) ? (row.expression as BotExpression) : "happy",
     shape: (BOT_SHAPES as readonly string[]).includes(row.shape) ? (row.shape as BotShape) : "cog",
     approval: (APPROVAL_LEVELS as readonly string[]).includes(row.approval) ? (row.approval as ApprovalLevel) : "ask",
     threadId: row.thread_id,
@@ -117,8 +115,8 @@ export function createBot(input: BotInput, userId: string): Bot {
     ).run(threadId, id, input.name, userId, at, at);
     db.query("INSERT INTO gond_thread_members (thread_id, bot_id) VALUES (?, ?)").run(threadId, id);
     db.query(
-      `INSERT INTO gond_bots (id, name, title, description, voice, color, expression, shape, tilt, model, approval, notify, thread_id, position, user_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO gond_bots (id, name, title, description, voice, color, shape, tilt, model, approval, notify, thread_id, position, user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       input.name,
@@ -127,7 +125,6 @@ export function createBot(input: BotInput, userId: string): Bot {
 
       "",
       input.color,
-      input.expression,
       input.shape ?? "cog",
       0,
       "",
@@ -151,13 +148,12 @@ export function updateBot(id: string, patch: Partial<BotInput> & { hidden?: bool
   const next = { ...current, ...patch, updatedAt: now() };
   transaction((db) => {
     db.query(
-      `UPDATE gond_bots SET name = ?, title = ?, description = ?, color = ?, expression = ?, shape = ?, approval = ?, notify = ?, hidden = ?, pinned = ?, position = ?, model = ?, model_for = ?, updated_at = ? WHERE id = ?`,
+      `UPDATE gond_bots SET name = ?, title = ?, description = ?, color = ?, shape = ?, approval = ?, notify = ?, hidden = ?, pinned = ?, position = ?, model = ?, model_for = ?, updated_at = ? WHERE id = ?`,
     ).run(
       next.name,
       next.title,
       next.description,
       next.color,
-      next.expression,
       next.shape,
       next.approval,
       next.notify ? 1 : 0,

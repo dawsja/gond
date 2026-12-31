@@ -31,6 +31,7 @@ export type Me = {
 
   avatar: string | null;
   accent: Accent;
+  thinkingAnimation: ThinkingAnimation;
   weatherUnit: WeatherPreference;
   style: ReplyStyle;
   emoji: EmojiLevel;
@@ -70,7 +71,15 @@ export function isAccent(value: unknown): value is Accent {
   return typeof value === "string" && (ACCENTS as readonly string[]).includes(value);
 }
 
-export type UserSummary = Omit<Me, "profile" | "weatherUnit"> & { createdAt: string; bots: number; profiles: number };
+export const THINKING_ANIMATIONS = ["cascade", "matrix", "radar", "bounce", "wave", "orbit", "sweep", "tiles", "loop", "bloom"] as const;
+export type ThinkingAnimation = (typeof THINKING_ANIMATIONS)[number];
+export const DEFAULT_THINKING_ANIMATION: ThinkingAnimation = "bounce";
+
+export function isThinkingAnimation(value: unknown): value is ThinkingAnimation {
+  return typeof value === "string" && (THINKING_ANIMATIONS as readonly string[]).includes(value);
+}
+
+export type UserSummary = Omit<Me, "profile" | "thinkingAnimation" | "weatherUnit"> & { createdAt: string; bots: number; profiles: number };
 
 /**
  * A person's profiles: each a world of its own (bots, chats, memories, keys, apps, its account on the

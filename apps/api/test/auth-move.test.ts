@@ -27,7 +27,7 @@ test("an account the provider made moves its sign-in to the local account, which
   expect((await post("/api/me/sign-ins/move", { username: "dawson", password: "not-the-password" }, made)).status).toBe(401);
   expect((await post("/api/me/sign-ins/move", { username: "dawson", password: "a-long-test-password" }, local)).status).toBe(400);
 
-  const bot = await fetch(`${url}/api/bots`, { method: "POST", headers: { "Content-Type": "application/json", Origin: url, Cookie: made }, body: JSON.stringify({ name: "Scout", title: "", description: "", color: "#2c62ba", expression: "happy", shape: "cog", approval: "auto", notify: true }) });
+  const bot = await fetch(`${url}/api/bots`, { method: "POST", headers: { "Content-Type": "application/json", Origin: url, Cookie: made }, body: JSON.stringify({ name: "Scout", title: "", description: "", color: "#2c62ba", shape: "cog", approval: "auto", notify: true }) });
   expect(bot.ok).toBe(true);
   expect((await signIns(made)).move).toEqual({ bots: 1, chats: 0 });
   expect((await post("/api/me/sign-ins/move", { username: "dawson", password: "a-long-test-password" }, made)).status).toBe(409);

@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { Reconnecting } from "@/components/reconnecting";
+import { ThinkingAnimationProvider } from "@/components/thinking-indicator";
 import { apiFetch, getSessionUser, loginHref } from "@/lib/session";
 import { Onboarding } from "./onboarding";
 
@@ -15,5 +16,9 @@ export default async function OnboardingPage() {
     .then((d: { settings?: { onboarding: { done: boolean } } } | null) => d?.settings ?? null)
     .catch(() => null);
   if (settings?.onboarding.done) redirect("/app");
-  return <Onboarding />;
+  return (
+    <ThinkingAnimationProvider animation={session.user.thinkingAnimation}>
+      <Onboarding />
+    </ThinkingAnimationProvider>
+  );
 }

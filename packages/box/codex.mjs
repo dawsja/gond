@@ -255,7 +255,7 @@ export class CodexSession extends BridgedSession {
         emit({ type: "limits", limits: limitsFor(params.rateLimits) });
         break;
       case "error":
-        if (params.willRetry) emit({ type: "activity", line: "Codex is trying again" });
+        if (params.willRetry) emit({ type: "activity", line: "Codex is trying again", retrying: true });
         else turn.error = params.error?.message;
         break;
       case "turn/completed":

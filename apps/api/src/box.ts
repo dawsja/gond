@@ -410,7 +410,7 @@ type AgentTurnInput = {
 type AgentEvent =
   | { type: "init"; sessionId: string; permissionMode: string | null }
   | { type: "line"; line: string }
-  | { type: "activity"; line: string }
+  | { type: "activity"; line: string; retrying?: boolean }
   | { type: "step"; step: StepUpdate }
   | { type: "tool_call"; callId: string; name: string; input: Record<string, unknown> }
   | { type: "text_delta"; text: string }

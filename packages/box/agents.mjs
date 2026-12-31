@@ -409,9 +409,10 @@ export class AgentSession extends BridgedSession {
       this.kill();
       return;
     }
-    const busy = retryLine(event) ?? statusLine(event);
+    const retry = retryLine(event);
+    const busy = retry ?? statusLine(event);
     if (busy) {
-      this.turn.onEvent({ type: "activity", line: busy });
+      this.turn.onEvent({ type: "activity", line: busy, retrying: retry !== null });
       return;
     }
     if (event.parent_tool_use_id) return;

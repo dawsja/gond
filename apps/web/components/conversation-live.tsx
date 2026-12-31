@@ -102,7 +102,7 @@ export function LiveTail({ threadId, isRoom, add, catchUp, onLanded }: { threadI
       ) : (
         workLines.map(({ botId, bot: found, line, waiting }) => (
           <MessageScrollerItem key={`working-${botId}`}>
-            <WorkLine bot={found} line={line} waiting={waiting} />
+            <WorkLine bot={isRoom || waiting ? found : undefined} line={line} waiting={waiting} />
           </MessageScrollerItem>
         ))
       )}

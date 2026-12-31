@@ -1338,6 +1338,12 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
     FROM gond_routine_history h JOIN gond_routines r ON r.id = h.routine_id WHERE h.outcome = 'overlap';
   CREATE INDEX gond_approval_messages ON gond_messages (approval_id) WHERE kind = 'approval';
   `,
+  `
+  ALTER TABLE gond_bots DROP COLUMN expression;
+  UPDATE gond_bots SET color = '#2F6FD6' WHERE upper(color) = '#0B8EC8';
+  UPDATE gond_bots SET color = '#E04E0A' WHERE upper(color) = '#D8620F';
+  `,
+  `ALTER TABLE gond_user_prefs ADD COLUMN thinking_animation TEXT;`,
 ];
 
 /**

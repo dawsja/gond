@@ -1,13 +1,11 @@
 import type { z } from "zod";
 import type { botInputSchema } from "./schemas.ts";
 
-export const BOT_EXPRESSIONS = ["happy", "wink", "surprised"] as const;
-export type BotExpression = (typeof BOT_EXPRESSIONS)[number];
 export const BOT_SHAPES = ["cog", "cloud", "circle", "triangle", "tile", "gem", "star", "drop"] as const;
 export type BotShape = (typeof BOT_SHAPES)[number];
 export const BOT_SHAPE_LABELS: Record<BotShape, string> = { cog: "Cog", cloud: "Cloud", circle: "Circle", triangle: "Triangle", tile: "Tile", gem: "Gem", star: "Star", drop: "Drop" };
 
-export const BOT_COLORS = ["#E04E0A", "#2F6FD6", "#D03A3A", "#D98A08", "#7650D8", "#CF3D85", "#11998A", "#189C47", "#0B8EC8", "#D8620F"] as const;
+export const BOT_COLORS = ["#E04E0A", "#2F6FD6", "#D03A3A", "#D98A08", "#7650D8", "#CF3D85", "#11998A", "#189C47"] as const;
 
 export const APPROVAL_LEVELS = ["ask", "auto", "full"] as const;
 export type ApprovalLevel = (typeof APPROVAL_LEVELS)[number];

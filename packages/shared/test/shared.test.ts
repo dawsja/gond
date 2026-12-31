@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isWeatherPreference, weatherInUnit, type WeatherForecast } from "../src/weather.ts";
-import { BOT_TEMPLATE_FORMAT, botTemplateSchema, cardBrand, cardFieldValue, checkCard, looseCards, luhnValid, parseExpiry, MODEL_ID_PATTERN, addressedIn, newerVersion, BOT_TEMPLATES, draftIdOf, editedEmailInput, emailDraftOf, emailEditable, emailName, emailText, sendDraftAction, wordDiff, MOBILE_SIGN_IN_CALLBACK, SIGN_IN_APPS, approvalLine, botInputSchema, composioCard, composioCardToolkit, fromNativeAction, gerund, handleOf, isClosing, isQuietReply, isQuietTool, withoutQuietReply, isStopRequest, routineName, joinCommandLine, mentionsIn, isXaiUrl, pickBotName, plainMarkdown, roomAnswerer, roomNameFor, roomTargets, ruleLabel, splitCommandLine, toolLabel, toolLine, withoutPaths } from "../src/index.ts";
+import { BOT_COLORS, BOT_TEMPLATE_FORMAT, botTemplateSchema, cardBrand, cardFieldValue, checkCard, looseCards, luhnValid, parseExpiry, MODEL_ID_PATTERN, addressedIn, newerVersion, BOT_TEMPLATES, draftIdOf, editedEmailInput, emailDraftOf, emailEditable, emailName, emailText, sendDraftAction, wordDiff, MOBILE_SIGN_IN_CALLBACK, SIGN_IN_APPS, approvalLine, botInputSchema, composioCard, composioCardToolkit, fromNativeAction, gerund, handleOf, isClosing, isQuietReply, isQuietTool, withoutQuietReply, isStopRequest, routineName, joinCommandLine, mentionsIn, isXaiUrl, pickBotName, plainMarkdown, roomAnswerer, roomNameFor, roomTargets, ruleLabel, splitCommandLine, toolActivity, toolLabel, toolLine } from "../src/index.ts";
 
 describe("shared", () => {
   test("changing units updates the whole forecast from the original readings", () => {
@@ -46,10 +46,21 @@ describe("shared", () => {
     expect(handleOf("Inbox Manager")).toBe("inboxmanager");
   });
 
+  test("legacy bot templates use the current palette and the same eyes as new bots", () => {
+    const legacy = { format: BOT_TEMPLATE_FORMAT, name: "Scout", shape: "star", expression: "surprised" };
+    const template = botTemplateSchema.parse({ ...legacy, color: "#0b8ec8" });
+    expect(template).toMatchObject({ name: "Scout", shape: "star", color: "#2F6FD6" });
+    expect(template).not.toHaveProperty("expression");
+    expect(botInputSchema.parse({ ...legacy, color: "#D8620F" }).color).toBe("#E04E0A");
+    expect(botInputSchema.parse({ ...legacy, color: "#123456" }).color).toBe("#123456");
+    expect(BOT_COLORS).toHaveLength(8);
+  });
+
   test("templates parse as bot input", () => {
     for (const t of BOT_TEMPLATES) {
-      const parsed = botInputSchema.safeParse({ name: t.name, title: t.title, description: t.description, color: t.color, expression: t.expression });
+      const parsed = botInputSchema.safeParse({ name: t.name, title: t.title, description: t.description, color: t.color });
       expect(parsed.success).toBe(true);
+      expect(BOT_COLORS).toContain(t.color);
     }
   });
 
@@ -111,27 +122,22 @@ describe("plain markdown", () => {
     expect(plainMarkdown("```ts\nconst x = 1;\n```\n- [ ] todo\n---\nend")).toBe("const x = 1; todo end");
   });
 
-  test("a work line the person reads says what a bot is doing, never a command or a full path", () => {
-    const home = "/home/agent/.bots/b1";
-    const plain = { home, plain: true };
-    expect(toolLabel("Bash", { command: "df -h /home/agent", description: "check the disk space in /home/agent/.cache" }, plain)).toEqual({ verb: "Check the disk space in .cache", detail: null });
-    expect(toolLabel("Bash", { command: "bun test\necho done" }, plain)).toEqual({ verb: "Running a command", detail: null });
-    expect(toolLabel("run_with_secrets", { command: "deploy --token $T" }, plain)).toEqual({ verb: "Running a command", detail: null });
-    expect(toolLabel("Read", { file_path: `${home}/notes.md` }, plain)).toEqual({ verb: "Reading", detail: "notes.md" });
-    expect(toolLabel("Read", { file_path: "/srv/data/reports/q3/summary.csv" }, plain)).toEqual({ verb: "Reading", detail: "summary.csv" });
-    expect(toolLabel("Read", { file_path: "/home/agent/.team/u1/people.md" }, plain)).toEqual({ verb: "Reading", detail: "the team memory" });
-    expect(toolLabel("Read", { file_path: "~/.skills/weekly-report/SKILL.md" }, plain)).toEqual({ verb: "Reading", detail: "the weekly-report skill" });
-    expect(toolLabel("Read", { file_path: `${home}/inbox/a1b2-invoice.pdf` }, plain)).toEqual({ verb: "Reading", detail: "a file you sent" });
-    expect(toolLabel("Write", { file_path: "site/index.html" }, plain)).toEqual({ verb: "Editing", detail: "index.html" });
-    expect(toolLabel("Edit", { file_path: "/home/agent/.team/u1/people.md" }, plain)).toEqual({ verb: "Updating the team memory", detail: null });
-    expect(toolLabel("Grep", { pattern: "TODO" }, plain)).toEqual({ verb: "Searching files", detail: "for “TODO”" });
-    expect(toolLabel("Grep", { pattern: "fn\\s+\\w+\\(" }, plain)).toEqual({ verb: "Searching files", detail: null });
-    expect(toolLabel("Glob", { pattern: "**/*.ts" }, plain)).toEqual({ verb: "Looking for files", detail: null });
-    expect(toolLabel("LS", { path: home }, plain)).toEqual({ verb: "Looking in", detail: "its folder" });
-    expect(withoutPaths("Let me check /home/agent/.team/u1/MEMORY.md and ~/.bots/b1/notes/todo.md, then https://example.com/a/b.", home)).toBe("Let me check the team memory and todo.md, then https://example.com/a/b.");
-    expect(toolLabel("mcp__gond__submit_checkout", { checkoutId: "c1", revision: 3 }, plain)).toEqual({ verb: "Placing the order", detail: null });
-    expect(toolLabel("present_products", { products: [] }, plain)).toEqual({ verb: "Showing products", detail: null });
-    expect(toolLabel("Bash", { command: "bun test" }, { home })).toEqual({ verb: "Running", detail: "`bun test`" });
+  test("work lines stay generic while work history and approvals keep the details", () => {
+    const command = { command: "bun test", description: "Check customer accounts" };
+    expect(toolActivity("Bash", command)).toBe("Working…");
+    expect(toolActivity("run_with_secrets", command)).toBe("Working…");
+    expect(toolActivity("Read", { file_path: "/srv/reports/summary.csv" })).toBe("Reading…");
+    expect(toolActivity("Write", { file_path: "site/index.html" })).toBe("Writing…");
+    expect(toolActivity("Grep", { pattern: "TODO" })).toBe("Searching…");
+    expect(toolActivity("Glob", { pattern: "**/*.ts" })).toBe("Searching…");
+    expect(toolActivity("mcp__gond__search_messages", { query: "private" })).toBe("Searching…");
+    expect(toolActivity("mcp__gond__submit_checkout", { checkoutId: "c1" })).toBe("Working…");
+    expect(toolActivity("mcp__gond__browser", { actions: [{ type: "type", text: "personal details" }] })).toBe("Working…");
+    expect(toolActivity("computer", { action: "cursor_position" })).toBeNull();
+    expect(toolActivity("mcp__gond__memory_read")).toBeNull();
+    expect(toolActivity("unrecognized_tool", { description: "custom status" })).toBe("Working…");
+    expect(toolLabel("Bash", command)).toEqual({ verb: "Running", detail: "`bun test`" });
+    expect(approvalLine("Bash", command)).toContain("bun test");
   });
 
   test("toolLabel puts a tool call in plain words, verb first", () => {

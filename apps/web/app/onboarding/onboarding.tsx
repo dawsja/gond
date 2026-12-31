@@ -1,6 +1,5 @@
 "use client";
 
-import type { BotExpression } from "@gond/shared";
 import { BOT_TEMPLATES, ENGINE_LABELS, ENGINES, type AiSettings, type Bot, type BoxStatus, type Engine, type EngineSettings, type Message } from "@gond/shared";
 import { Check, LogIn } from "lucide-react";
 import { useRouter } from "next/navigation";
@@ -28,12 +27,12 @@ type Step = "welcome" | "team" | "ai" | "hello";
 const STEPS: Step[] = ["welcome", "team", "ai", "hello"];
 
 // Kept to the outer gutters, and only from lg up, so they never touch the heading or the fields.
-const FLOATERS: { color: string; expression: BotExpression; className: string }[] = [
-  { color: "#11998A", expression: "happy", className: "left-[4%] top-[16%]" },
-  { color: "#D03A3A", expression: "wink", className: "left-[9%] top-[62%]" },
-  { color: "#2F6FD6", expression: "happy", className: "left-[5%] top-[84%]" },
-  { color: "#D98A08", expression: "surprised", className: "left-[91%] top-[12%]" },
-  { color: "#7650D8", expression: "wink", className: "left-[88%] top-[70%]" },
+const FLOATERS: { color: string; className: string }[] = [
+  { color: "#11998A", className: "left-[4%] top-[16%]" },
+  { color: "#D03A3A", className: "left-[9%] top-[62%]" },
+  { color: "#2F6FD6", className: "left-[5%] top-[84%]" },
+  { color: "#D98A08", className: "left-[91%] top-[12%]" },
+  { color: "#7650D8", className: "left-[88%] top-[70%]" },
 ];
 
 function Floaters() {
@@ -41,7 +40,7 @@ function Floaters() {
     <>
       {FLOATERS.map((f, i) => (
         <span key={i} className={cn("pointer-events-none absolute hidden opacity-90 lg:block", f.className)} aria-hidden="true">
-          <GondBot color={f.color} size={36} expression={f.expression} greet={false} />
+          <GondBot color={f.color} size={36} greet={false} />
         </span>
       ))}
     </>
@@ -138,7 +137,7 @@ export function Onboarding() {
       <div className="flex w-full max-w-xl flex-col items-center">
         {step === "welcome" ? (
           <>
-            <GondBot color="#189C47" size={120} expression="happy" />
+            <GondBot color="#189C47" size={120} />
             <h1 className="mt-6 text-center text-[28px] font-semibold tracking-[-0.56px]">Meet your team of bots</h1>
             <p className="mt-3 max-w-md text-center text-[15px] leading-6 text-muted-foreground">
               Each one has its own computer, job and memory. Give it real work; it comes back when it needs you.
@@ -154,7 +153,7 @@ export function Onboarding() {
               {BOT_TEMPLATES.map((t) => (
                 <FieldLabel key={t.id} htmlFor={`template-${t.id}`} className="bg-card">
                   <Field orientation="horizontal" className="items-start">
-                    <GondBot color={t.color} size={40} expression={t.expression} greet={false} />
+                    <GondBot color={t.color} size={40} greet={false} />
                     <FieldContent>
                       <FieldTitle>{t.name}</FieldTitle>
                       <FieldDescription className="text-[12.5px] leading-5">{t.tagline}</FieldDescription>

@@ -22,7 +22,7 @@ export function bundleOf(bot: Bot): BotBundle {
     return { name: routine.name, cron: routine.cron, prompt: routine.prompt, watch: routine.watch, skill: skill?.slug ?? null };
   });
   return {
-    bot: { format: BOT_TEMPLATE_FORMAT, name: bot.name, title: bot.title, description: bot.description, color: bot.color, expression: bot.expression, shape: bot.shape, approval: bot.approval, routines },
+    bot: { format: BOT_TEMPLATE_FORMAT, name: bot.name, title: bot.title, description: bot.description, color: bot.color, shape: bot.shape, approval: bot.approval, routines },
     picture: getBotAvatar(bot.id)?.data ?? null,
     skills,
   };
@@ -33,8 +33,8 @@ export function botFile(bot: Bot): Uint8Array {
 }
 
 export function summaryOf(bundle: BotBundle): BotTemplateSummary {
-  const { name, title, description, color, expression, shape, routines } = bundle.bot;
-  return { name, title, description, color, expression, shape, picture: Boolean(bundle.picture), skills: [...bundle.skills.keys()], routines: routines.map((r) => r.name) };
+  const { name, title, description, color, shape, routines } = bundle.bot;
+  return { name, title, description, color, shape, picture: Boolean(bundle.picture), skills: [...bundle.skills.keys()], routines: routines.map((r) => r.name) };
 }
 
 /**
@@ -47,7 +47,7 @@ export async function addFromBundle(bundle: BotBundle, userId: string): Promise<
   let name = bundle.bot.name;
   for (let i = 2; taken.has(name.toLowerCase()); i += 1) name = `${bundle.bot.name.slice(0, 36)} ${i}`;
   const approval = APPROVAL_LEVELS.indexOf(bundle.bot.approval) < APPROVAL_LEVELS.indexOf("auto") ? bundle.bot.approval : "auto";
-  const bot = createBot(botInputSchema.parse({ name, title: bundle.bot.title, description: bundle.bot.description, color: bundle.bot.color, expression: bundle.bot.expression, shape: bundle.bot.shape, approval }), userId);
+  const bot = createBot(botInputSchema.parse({ name, title: bundle.bot.title, description: bundle.bot.description, color: bundle.bot.color, shape: bundle.bot.shape, approval }), userId);
   if (bundle.picture) {
     try {
       setBotAvatar(bot.id, bundle.picture);

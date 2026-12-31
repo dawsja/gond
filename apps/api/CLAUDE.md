@@ -391,17 +391,11 @@ commit, things that stay true) hold here too.
   failed check. Check-ins and app events wait `BACKGROUND_MAIL_DEADLINE_MS`,
   since nobody is waiting on them and a plan's check is a Claude Code
   session per email.
-- **Tool labels in one place**: `toolLabel` in shared turns a raw tool
-  and input into words (activity, work log, `approvalLine`,
-  `ruleLabel`). The box sends raw `{ tool, input }`; nothing that matches
-  on a name changes. Quiet tools (`isQuietTool`) are logged `quiet: true`
-  and never become activity. The work line a person reads is `plain`:
-  a command is its description or "Running a command", a file is "its
-  memory", "the team memory", a skill, "a file you sent" or a bare name
-  (`placeOf`), and a bot's narration loses its paths the same way
-  (`withoutPaths`); never a full path. The work log stays exact, since a
-  retried turn hears it; approval cards stay exact, since that is what
-  the person approves.
+- **Tool labels in one place** live in shared `tools.ts`. Only fixed
+  `WORK_STATUS` phrases reach the work line. `toolActivity` picks one
+  from the tool name. Quiet tools stay out. Bot narration belongs in the
+  chat bubble. Keep the raw tool and input for work logs, retries,
+  approval cards and saved rules (`describeTool`, `approvalLine`, `ruleLabel`).
 - **Routines** are made, run and removed by bot tools. People can run one
   with `POST /api/routines/:id/run` and page through history at
   `GET /api/routines/:id/runs` (`routineHistory`). Pass the returned

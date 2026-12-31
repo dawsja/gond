@@ -4,19 +4,14 @@ import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject 
 import { BODIES, BODY_STROKE, COG, EYE, EYES, type GondBotShape } from "@/components/hq/gond-bot-shapes";
 import { rem } from "@/lib/utils";
 
-type GondBotExpression = "happy" | "wink" | "surprised";
-export type GondBotMood = "thinking" | "glad";
-
 type GondBotProps = {
   color?: string;
   size?: number;
-  expression?: GondBotExpression;
   shape?: GondBotShape;
   greet?: boolean;
   tilt?: number;
   label?: string;
   asleep?: boolean;
-  mood?: GondBotMood;
 };
 
 // Every shade comes from the bot's one colour, so the picker and what's stored stay a single hex.
@@ -117,13 +112,11 @@ function useSeen(ref: RefObject<Element | null>): boolean {
 export function GondBot({
   color = "#189C47",
   size = 200,
-  expression = "happy",
   shape = "cog",
   greet = true,
   tilt = 0,
   label = "Gond bot saying hello",
   asleep = false,
-  mood,
 }: GondBotProps) {
   const [blink, setBlink] = useState(false);
   const [hello, setHello] = useState<"bounce" | "spin" | null>(greet && !asleep ? "bounce" : null);
@@ -131,7 +124,6 @@ export function GondBot({
   const id = useId().replace(/[^a-zA-Z0-9_-]/g, "");
   const ref = (name: string) => `gb${id}-${name}`;
   const url = (name: string) => `url(#${ref(name)})`;
-  const now = asleep ? undefined : mood;
   // The glow, sheen and catch-lights blur into mud below this, and each glow is a filter.
   const fine = size >= 40;
   const root = useRef<HTMLDivElement>(null);
@@ -154,7 +146,7 @@ export function GondBot({
   }, [asleep, seen]);
 
   useEffect(() => {
-    if (asleep || now || !seen) return;
+    if (asleep || !seen) return;
     const clock = timeouts();
     const loop = () =>
       clock.after(3500 + Math.random() * 4000, () => {
@@ -167,7 +159,7 @@ export function GondBot({
       clock.clear();
       setLook(AHEAD);
     };
-  }, [asleep, now, seen]);
+  }, [asleep, seen]);
 
   useEffect(() => {
     if (!hello) return;
@@ -184,19 +176,9 @@ export function GondBot({
   const faceTransform = `translate(${layout.face.x} ${layout.face.y}) translate(${FACE_AT.x} ${FACE_AT.y}) scale(${layout.face.scale}) translate(${-FACE_AT.x} ${-FACE_AT.y})`;
   const glow = fine ? url("glow") : undefined;
 
-  const eye = (cx: number, cy: number, wink: boolean) => {
+  const eye = (cx: number, cy: number) => {
     const line = { stroke: tone.eye, strokeWidth: 3.4, fill: "none", strokeLinecap: "round" as const };
     if (asleep) return <path d={`M${cx - 6} ${cy} q6 4.5 12 0`} {...line} />;
-    // Glad arcs lean with the line between the eyes, so the smile sits level with the face.
-    if (now === "glad") return <path d={`M${cx - 6} ${cy + 3} q6 -11 12 0`} {...line} strokeWidth={3.8} transform={`rotate(-12 ${cx} ${cy})`} />;
-    if (wink) return <path d={`M${cx - 6} ${cy} q6 -5 12 0`} {...line} />;
-    if (expression === "surprised")
-      return (
-        <>
-          <circle cx={cx} cy={cy} r="6" fill={tone.eye} />
-          {fine ? <circle cx={cx - 2} cy={cy - 2.2} r="1.5" fill="#fff" opacity="0.75" /> : null}
-        </>
-      );
     return (
       <g transform={`rotate(${EYE.turn} ${cx} ${cy})`}>
         <rect x={cx - EYE.width / 2} y={cy - EYE.height / 2} width={EYE.width} height={EYE.height} rx={EYE.width / 2} fill={tone.eye} />
@@ -208,7 +190,7 @@ export function GondBot({
   return (
     <div
       ref={root}
-      className={`gb${hello ? ` gb-${hello}` : ""}${asleep ? " gb-asleep" : ""}${now ? ` gb-${now}` : ""}${shape === "cog" ? " gb-gear" : ""}`}
+      className={`gb${hello ? ` gb-${hello}` : ""}${asleep ? " gb-asleep" : ""}`}
       style={{ width: rem(size), height: rem(size), "--tilt": `${tilt}deg` } as CSSProperties}
       onClick={sayHello}
       role="img"
@@ -278,24 +260,12 @@ export function GondBot({
             <g clipPath={url("visor-clip")}>
               {fine ? <rect x="0" y="0" width="100" height="100" fill={url("aura")} /> : null}
               <g transform={faceTransform}>
-                <g className="gb-face" style={{ transform: asleep || now ? undefined : `translate(${look.x}px, ${look.y}px)` }}>
-                  {now === "thinking" ? (
-                    <g filter={glow}>
-                      {[42, 52.25, 62.5].map((cx, i) => (
-                        <circle key={cx} className="gb-dot" cx={cx} cy="55" r="3.6" fill={tone.eye} style={{ animationDelay: `${i * 0.16}s` }} />
-                      ))}
-                    </g>
-                  ) : (
-                    <g filter={glow}>
-                      <g className={`gb-eye${blink ? " gb-blink" : ""}`}>{eye(EYES[0].x, EYES[0].y, false)}</g>
-                      <g className={`gb-eye${blink ? " gb-blink" : ""}`}>{eye(EYES[1].x, EYES[1].y, expression === "wink")}</g>
-                    </g>
-                  )}
-                  {now === "glad" ? (
-                    <path d="M47 69 q5.5 5 11 0" stroke={tone.glow} strokeWidth="2.6" fill="none" strokeLinecap="round" filter={glow} />
-                  ) : asleep ? null : (
-                    <rect className="gb-mouth" x="49" y="68.2" width="7.5" height="2.6" rx="1.3" fill={tone.glow} opacity="0.85" filter={glow} />
-                  )}
+                <g className="gb-face" style={{ transform: asleep ? undefined : `translate(${look.x}px, ${look.y}px)` }}>
+                  <g filter={glow}>
+                    {EYES.map(({ x, y }) => (
+                      <g key={x} className={`gb-eye${blink ? " gb-blink" : ""}`}>{eye(x, y)}</g>
+                    ))}
+                  </g>
                 </g>
               </g>
               {fine ? <path d="M20 20 L58 20 L36 90 L20 90 Z" fill={url("sheen")} /> : null}

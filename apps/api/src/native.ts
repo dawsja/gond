@@ -1,4 +1,4 @@
-import { isOpenAiShaped, isPlanProvider, toolLabel, toolLine, type ProviderKind } from "@gond/shared";
+import { isOpenAiShaped, isPlanProvider, toolActivity, type ProviderKind, type WorkStatus } from "@gond/shared";
 import type { ModelUsage, StepUsage } from "./data/usage.ts";
 import { clipParts, clipToolResult, isToolParts, resultAsText, type DriverTool, type ToolPart } from "./driver.ts";
 import { sseStream } from "./sse.ts";
@@ -45,7 +45,7 @@ type NativeTurn = {
   maxSteps?: number;
   signal?: AbortSignal;
 
-  onLog?: (line: string) => void;
+  onLog?: (line: WorkStatus) => void;
 
   onStep?: (step: StepUpdate) => void;
 
@@ -582,11 +582,10 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
     }
     if (answer.usage) turn.onUsage?.({ model: turn.model, ...answer.usage });
     for (const search of answer.searches) {
-      const line = toolLine(toolLabel(search.name, search.input, { plain: true }));
+      const line = toolActivity(search.name, search.input);
       if (line) turn.onLog?.(line);
       turn.onStep?.(labelStep({ id: search.id, tool: search.name, input: search.input, status: "done" }));
     }
-    if (answer.text && turn.onLog) turn.onLog(answer.text.replace(/\s+/g, " ").slice(0, 200));
     const handsOff = answer.calls.length > 0 && answer.calls.every((call) => isHandoff(call.name));
     if (answer.text.trim() && answer.calls.length && !handsOff) turn.onStep?.({ id: `note-${crypto.randomUUID()}`, kind: "note", title: answer.text.trim().replace(/\s+/g, " ").slice(0, 200), detail: answer.text.trim(), status: "done" });
     if (!answer.calls.length && answer.stopReason === "pause_turn") {
@@ -611,7 +610,7 @@ export async function nativeTurn(turn: NativeTurn): Promise<NativeResult> {
     messages.push(...answer.raw);
     const answers = await Promise.all(
       answer.calls.map(async (call) => {
-        const line = toolLine(toolLabel(call.name, call.input, { plain: true }));
+        const line = toolActivity(call.name, call.input);
         if (line) turn.onLog?.(line);
         turn.onStep?.(labelStep({ id: call.id, tool: call.name, input: call.input, status: "running" }));
         const tool = turn.tools[call.name];

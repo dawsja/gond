@@ -1,6 +1,6 @@
 "use client";
 
-import type { Bot, Message } from "@gond/shared";
+import { WORK_STATUS, type Bot, type Message } from "@gond/shared";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiSetupCard } from "@/components/ai-setup-card";
 import { BotAvatar } from "@/components/bot-avatar";
@@ -122,7 +122,7 @@ export function SayHi({ bot, sent, onSent, onBack, onDone }: { bot: Bot; sent: M
         ) : outcome.failure ? (
           <AiSetupCard bot={bot} reason={outcome.failure.body} onRetry={() => sent && retry(sent)} retrying={retrying} />
         ) : sendFailed ? null : (
-          <WorkLine bot={bot} line={line ?? "Reading your message"} />
+          <WorkLine line={line ?? WORK_STATUS.thinking} />
         )}
       </div>
       <div className="mt-8 flex w-full max-w-xs flex-col gap-2">

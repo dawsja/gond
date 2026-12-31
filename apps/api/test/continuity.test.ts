@@ -191,7 +191,10 @@ for (const engine of ["claude", "codex"] as const) {
       { type: "text_delta", text: engine === "codex" ? "sk-123" : "sk-1234567890abcdef now." },
       engine === "codex" ? { type: "text_end", text: "I'll check sk-1234567890abcdef now." } : { type: "text_end" },
       { type: "text_end" },
-      { type: "step", step: { id: "search", tool: "WebSearch", status: "running" } },
+      { type: "activity", line: "A model-specific notice" },
+      { type: "activity", line: "Provider is busy, trying again (1 of 3)", retrying: true },
+      { type: "step", step: { id: "search", tool: "WebSearch", input: { query: "Library opening hours" }, status: "running" } },
+      { type: "step", step: { id: "search", tool: "WebSearch", input: { query: "Library opening hours" }, status: "done" } },
       { type: "text_delta", text: "NOTHING_NEW" },
       { type: "text_end" },
       { type: "text_delta", text: "They open at" },
@@ -199,8 +202,10 @@ for (const engine of ["claude", "codex"] as const) {
     ]);
     const history = () => listMessages(thread.id).filter((m) => m.author === bot.id).map((m) => [m.kind, m.body]);
     const posted: string[] = [];
+    const activity: (string | null)[] = [];
     let firstClear: string[][] | undefined;
     const unsubscribe = subscribe((event) => {
+      if (event.topic === "activity" && event.threadId === thread.id) activity.push(event.line);
       if (event.topic !== "writing" || event.threadId !== thread.id || event.text !== null) return;
       firstClear ??= history();
       if (event.posted) posted.push(event.posted.body);
@@ -210,6 +215,7 @@ for (const engine of ["claude", "codex"] as const) {
       expect(await botTurn(bot, thread, message)).toBe("They open at 9.");
       const progress = ["activity", "I'll check *** now."];
       expect(firstClear).toEqual([progress]);
+      expect(activity).toEqual(["Thinking…", "Working…", "Retrying…", "Searching…", null]);
       expect(posted).toEqual(["I'll check *** now.", "They open at 9."]);
       closeDb();
       resetDbReady();
