@@ -7,7 +7,7 @@ import { getBot, listBots } from "../data/bots.ts";
 import { attachmentOwner, createRoom, deleteRoom, dropMessage, editMessage, failuresAnswering, getAttachment, getMessage, getThread, listExchange, listMessages, listThreads, markThreadRead, postMessage, searchMessages, setReaction, SendConflict, type Upload, unsendMessage, unsteer, updateRoom } from "../data/threads.ts";
 import { isHeic } from "../images.ts";
 import { previewOf } from "../pictures.ts";
-import { activeTurns, postFromPerson, stopThread } from "../responder.ts";
+import { activeTurns, hasWork, postFromPerson, stopThread } from "../responder.ts";
 import { readBody } from "./body.ts";
 
 const MAX_BODY = 20_000;
@@ -49,7 +49,7 @@ export function threadsRoutes() {
     const bot = thread.botId ? getBot(thread.botId) : null;
     const turns = [...activeTurns().values()].filter((t) => t.threadId === thread.id);
 
-    return c.json({ thread, bot, busy: turns.map((t) => t.botId), answering: turns.map((t) => t.messageId) });
+    return c.json({ thread, bot, busy: turns.map((t) => t.botId), answering: turns.map((t) => t.messageId), canStop: hasWork(thread.id) });
   });
 
   app.get("/threads/:id/messages", (c) => {

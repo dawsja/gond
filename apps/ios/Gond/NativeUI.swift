@@ -29,6 +29,7 @@ struct ChromeState: Decodable, Equatable {
         let focusRev: Int
         let placeholder: String
         let canSend: Bool
+        let canStop: Bool?
         let sending: Bool
         let later: Bool
     }

@@ -1,5 +1,27 @@
 import assert from "node:assert/strict";
 
+export async function checkWorkingComposer(page) {
+  const field = page.locator("textarea[data-slot=input-group-control]");
+  const button = (name) => page.getByRole("button", { name, exact: true });
+  const original = await field.inputValue();
+  try {
+    await field.fill("");
+    await button("Stop").waitFor();
+    assert.equal(await button("Stop").getAttribute("type"), "button");
+    assert.doesNotMatch(await field.getAttribute("placeholder"), /\bstop\b/i);
+    await field.fill("stop");
+    await button("Send").waitFor();
+    assert(await button("Send").isEnabled());
+    assert(await button("Send after it finishes").isVisible());
+    assert.equal(await button("Stop").count(), 0);
+    await field.fill(" ");
+    await button("Stop").waitFor();
+    assert.equal(await button("Send after it finishes").count(), 0);
+  } finally {
+    await field.fill(original);
+  }
+}
+
 export async function checkComposerLayout(page) {
   const field = page.locator("textarea[data-slot=input-group-control]");
   const original = await field.inputValue();

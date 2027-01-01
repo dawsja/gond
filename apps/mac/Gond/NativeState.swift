@@ -45,10 +45,11 @@ struct ChromeState: Decodable, Equatable {
         let focusRev: Int
         let placeholder: String
         let canSend: Bool
+        let canStop: Bool
         let sending: Bool
         let later: Bool
 
-        static let none = Composer(text: "", textRev: 0, focusRev: 0, placeholder: "", canSend: false, sending: false, later: false)
+        static let none = Composer(text: "", textRev: 0, focusRev: 0, placeholder: "", canSend: false, canStop: false, sending: false, later: false)
     }
 
     struct Mention: Decodable, Equatable, Identifiable {
@@ -128,7 +129,7 @@ extension ChromeState {
 }
 
 extension ChromeState.Composer {
-    private enum Keys: String, CodingKey { case text, textRev, focusRev, placeholder, canSend, sending, later }
+    private enum Keys: String, CodingKey { case text, textRev, focusRev, placeholder, canSend, canStop, sending, later }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: Keys.self)
@@ -137,6 +138,7 @@ extension ChromeState.Composer {
         focusRev = c.value(.focusRev, 0)
         placeholder = c.value(.placeholder, "")
         canSend = c.value(.canSend, false)
+        canStop = c.value(.canStop, false)
         sending = c.value(.sending, false)
         later = c.value(.later, false)
     }

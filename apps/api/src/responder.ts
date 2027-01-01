@@ -1,4 +1,4 @@
-import { AI_SETUP_CARD, isCliEngine, joinNames, WORK_STATUS, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, isStopRequest, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type DesktopDriver, type Message, type Thread, type ToolLabelContext, type WorkStatus } from "@gond/shared";
+import { AI_SETUP_CARD, isCliEngine, WORK_STATUS, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type DesktopDriver, type Message, type Thread, type ToolLabelContext, type WorkStatus } from "@gond/shared";
 import { createHash } from "node:crypto";
 import { BoxError, boxConfig, boxHome, closeAgent, ensureBotHome, health, interruptAgent, steerAgent, writeBoxFile, type BoxConfig } from "./box.ts";
 import { isUpdating } from "./updater.ts";
@@ -22,12 +22,12 @@ import { answeringOf, awaitsReport, botLinesSincePerson, closePending, closeSent
 import { computerTools, secretCommandTool } from "./computer.ts";
 import { computerTool } from "./computer-tool.ts";
 import { attachmentNote, deliverAttachments, type Delivered } from "./inbox.ts";
-import { driversOf, forgetHandBack, handedBack, releaseComputer } from "./desktop.ts";
+import { forgetHandBack, handedBack, releaseComputer } from "./desktop.ts";
 import { cliTurn } from "./driver.ts";
 import { EngineSetupError, engineRun, type EngineRun } from "./engines.ts";
 import { getSummary } from "./data/summaries.ts";
 import { summarizeThread } from "./summaries.ts";
-import { lookTurnEnded, stopTeachingsIn, teachingIn } from "./teach.ts";
+import { lookTurnEnded, stopTeachingsIn } from "./teach.ts";
 import { activity, emit, threadChanged } from "./events.ts";
 import { canRoute, routeLine } from "./router.ts";
 import { createWriting, type TextSink } from "./writing.ts";
@@ -172,36 +172,23 @@ async function settled(threadId: string, ms = STOP_SETTLE_MS) {
   while (turnsIn(threadId).length && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
 }
 
-type StopReport = { stopped: number; dropped: number; tasks: string[]; screen: boolean; teammates: string[]; sent: number; followUps: number; recordings: number; cards?: number };
+type StopReport = { stopped: number; dropped: number; teammates: string[]; sent: number; followUps: number; recordings: number; cards: number };
 
-// Conversations stopped by a message: the bot says what it stopped, so the
-// turn's own "was stopped" line would only repeat it.
-const quietStops = new Set<string>();
-
-export async function stopThread(threadId: string, options: { quiet?: boolean } = {}): Promise<StopReport> {
+export async function stopThread(threadId: string): Promise<StopReport> {
   const owner = getThread(threadId)?.userId;
-  const running = turnsIn(threadId);
+  const stopped = await interrupt(threadId);
+  if (stopped) await settled(threadId);
+  const dropped = closePending(threadId);
+  const recordings = await stopTeachingsIn(threadId);
   const report: StopReport = {
-    stopped: 0,
-    dropped: 0,
-    tasks: running.map((turn) => getMessage(turn.messageId)?.body ?? "").filter(Boolean),
-    screen: Boolean(owner && driversOf(owner).some((driver) => driver.threadId === threadId)),
+    stopped,
+    dropped: dropped + stopCheckoutsIn(threadId),
     teammates: [],
     sent: 0,
     followUps: 0,
-    recordings: 0,
+    recordings,
+    cards: retirePausedCards(threadId),
   };
-  if (options.quiet) quietStops.add(threadId);
-  try {
-    report.stopped = await interrupt(threadId);
-    if (report.stopped) await settled(threadId);
-  } finally {
-    quietStops.delete(threadId);
-  }
-  report.dropped = closePending(threadId);
-  report.recordings = await stopTeachingsIn(threadId);
-  report.dropped += stopCheckoutsIn(threadId);
-  report.cards = retirePausedCards(threadId);
   for (const handoff of openDelegationsFrom(threadId)) await cancelHandoff(handoff, "Stopped by the person.", interruptMessage, report);
   report.sent += closeSentFrom(threadId);
   report.followUps += cancelFollowUpsIn(threadId);
@@ -209,33 +196,12 @@ export async function stopThread(threadId: string, options: { quiet?: boolean } 
   if (owner && getPrimary(owner)?.threadId === threadId && stopCheckIn(owner)) report.stopped += 1;
   if (owner) forgetHandBack(owner, threadId);
   for (const handoff of openDelegationsTo(threadId)) closeStopped(handoff, getBot(handoff.toBotId)?.name ?? "The teammate");
-  if (report.dropped && !options.quiet) postMessage({ threadId, author: "system", kind: "event", body: `Stopped. ${report.dropped} waiting message${report.dropped === 1 ? " was" : "s were"} dropped.`, answered: true });
+  if (report.dropped) postMessage({ threadId, author: "system", kind: "event", body: `Stopped. ${report.dropped} waiting message${report.dropped === 1 ? " was" : "s were"} dropped.`, answered: true });
   return report;
 }
 
-function plural(count: number, one: string, many = `${one}s`) {
-  return `${count === 1 ? "one" : count} ${count === 1 ? one : many}`;
-}
-
-export function stoppedReply(report: StopReport): string {
-  const lines: string[] = [];
-  if (report.stopped) {
-    const task = report.tasks[0] ? plainMarkdown(report.tasks[0]) : "";
-    const what = task ? `working on "${task.length > 80 ? `${task.slice(0, 79).trimEnd()}…` : task}"` : "what I was doing";
-    lines.push(`I stopped ${what}${report.screen ? ", and what I was doing in the browser" : ""}.`);
-  }
-  if (report.teammates.length) lines.push(`I called off what I handed to ${joinNames(report.teammates)}.`);
-  if (report.sent) lines.push(`I closed ${plural(report.sent, "message")} to teammates that ${report.sent === 1 ? "was" : "were"} still waiting.`);
-  if (report.followUps) lines.push(`I cancelled ${plural(report.followUps, "follow-up")} I had planned.`);
-  if (report.dropped) lines.push(`I dropped ${plural(report.dropped, "waiting message")}.`);
-  if (report.recordings) lines.push("I stopped watching and threw away the recording.");
-  if (report.cards) lines.push(`I closed ${plural(report.cards, "card")} still waiting for your answer, so nothing on ${report.cards === 1 ? "it" : "them"} will run.`);
-  if (!lines.length) return "Nothing was running, so there was nothing to stop.";
-  return ["Stopped.", lines.map((line) => `- ${line}`).join("\n"), "I won't pick it back up unless you ask."].join("\n\n");
-}
-
 export function hasWork(threadId: string): boolean {
-  return turnsIn(threadId).length > 0 || openDelegationsFrom(threadId).length > 0 || threadBusy(threadId) || teachingIn(threadId) || hasPausedCards(threadId);
+  return turnsIn(threadId).length > 0 || threadBusy(threadId) || openDelegationsFrom(threadId).length > 0 || hasPausedCards(threadId);
 }
 
 export async function stopBot(bot: Bot) {
@@ -342,12 +308,10 @@ function teammateOf(turn: Active): string {
 }
 
 export async function postFromPerson(thread: Thread, input: PersonLine): Promise<Message> {
-  const stop = !input.files?.length && !input.replyTo && isStopRequest(input.body) && hasWork(thread.id);
-  const routing = !stop && forTheRouter(thread, input.body);
-  const { turns, all } = !stop && !routing && !input.after && !input.files?.length ? steerableTurns(thread, { author: "you", body: input.body }) : { turns: [], all: false };
-  const { message, repeated } = postPersonMessage(thread.id, input, { answered: stop, routing, steered: all });
+  const routing = forTheRouter(thread, input.body);
+  const { turns, all } = !routing && !input.after && !input.files?.length ? steerableTurns(thread, { author: "you", body: input.body }) : { turns: [], all: false };
+  const { message, repeated } = postPersonMessage(thread.id, input, { routing, steered: all });
   if (repeated) return message;
-  if (stop) return stopFromMessage(thread, message);
   // The person moved on: a card nobody answered in time can't be answered late any more.
   retirePausedCards(thread.id);
   if (routing) return postForRouter(thread, message, input.after);
@@ -391,17 +355,6 @@ async function routeAndDeliver(thread: Thread, message: Message, after: boolean)
   if (all && taken.some(Boolean)) markSteered(message.id);
   else releaseClaim(message.id);
   threadChanged(thread.id);
-}
-
-async function stopFromMessage(thread: Thread, message: Message): Promise<Message> {
-  const body = message.body;
-  const working = turnsIn(thread.id)[0]?.botId;
-  const bots = listBots({ includeHidden: true, userId: thread.userId });
-  const author = working ?? targetsFor({ author: "you", body }, thread, bots, roomBefore(thread))[0]?.id;
-  const report = await stopThread(thread.id, { quiet: true });
-  if (author) postMessage({ threadId: thread.id, author, body: stoppedReply(report), answered: true });
-  else postMessage({ threadId: thread.id, author: "system", kind: "event", body: "Stopped.", answered: true });
-  return getMessage(message.id) ?? message;
 }
 
 /**
@@ -642,7 +595,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       postMessage({ threadId: thread.id, author: bot.id, kind: "signin", approvalId: AI_SETUP_CARD, body: setup, answered: true, answering });
       return;
     }
-    if (ending.event && !(cause === "stopped" && quietStops.has(thread.id))) {
+    if (ending.event) {
       if (cause === "stopped") postMessage({ threadId: thread.id, author: "system", kind: "event", body: ending.event, answered: true });
       else failedLine(ending.event);
     }

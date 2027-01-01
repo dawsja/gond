@@ -11,7 +11,7 @@ import { getSecretRequest } from "../src/data/secrets.ts";
 import { getMessage, getThread, listMessages, postMessage } from "../src/data/threads.ts";
 import { ensureDatabase, releaseClaims, resetDbReady } from "../src/db/init.ts";
 import { closeDb } from "../src/db/sqlite.ts";
-import { answerMessage, botTurn, hasWork, postFromPerson, stopCauseOf, stoppedReply, stopThread } from "../src/responder.ts";
+import { answerMessage, botTurn, hasWork, postFromPerson, stopCauseOf, stopThread } from "../src/responder.ts";
 import { approvalsRoutes } from "../src/routes/approvals.ts";
 import { answerSecretRequest, requestSecret } from "../src/secret-requests.ts";
 import type { Env } from "../src/app.ts";
@@ -288,13 +288,12 @@ describe("a paused card stops being answerable", () => {
     expect(promptsIn(bot.threadId)).toEqual([]);
   });
 
-  test("when the person stops, which says so", async () => {
+  test("when the person uses Stop", async () => {
     const bot = asker("Stopped");
     const card = paused(bot);
     expect(hasWork(bot.threadId)).toBe(true);
-    const report = await stopThread(bot.threadId, { quiet: true });
+    const report = await stopThread(bot.threadId);
     expect(report.cards).toBe(1);
-    expect(stoppedReply(report)).toContain("I closed one card still waiting for your answer, so nothing on it will run.");
     expect(isPaused(getApproval(card.id))).toBe(false);
     expect(hasWork(bot.threadId)).toBe(false);
   });

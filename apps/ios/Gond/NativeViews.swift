@@ -616,6 +616,7 @@ struct ChromeView: View {
     @ViewBuilder
     private var trailing: some View {
         let composer = state.composer
+        let stop = composer.canStop == true && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         HStack(spacing: 2 * s) {
             if composer.later {
                 Button("Later") { ui.send(["type": "send", "later": true]) }
@@ -625,10 +626,15 @@ struct ChromeView: View {
                     .accessibilityLabel("Send after it finishes")
             }
 
-            Button { ui.send(["type": "send"]) } label: {
+            Button {
+                if stop { ui.send(["type": "stop", "thread": state.thread]) }
+                else { ui.send(["type": "send"]) }
+            } label: {
                 Group {
                     if composer.sending {
                         ProgressView().tint(.white)
+                    } else if stop {
+                        Image(systemName: "stop.fill").font(.system(size: 14 * s))
                     } else {
                         Image(systemName: "arrow.up").font(.system(size: 15 * s, weight: .bold))
                     }
@@ -639,10 +645,10 @@ struct ChromeView: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .opacity(composer.canSend ? 1 : 0.4)
-            .disabled(!composer.canSend)
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("chrome.send")
+            .opacity(composer.canSend || stop ? 1 : 0.4)
+            .disabled(!composer.canSend && !stop)
+            .accessibilityLabel(stop ? "Stop" : "Send")
+            .accessibilityIdentifier(stop ? "chrome.stop" : "chrome.send")
         }
     }
 }

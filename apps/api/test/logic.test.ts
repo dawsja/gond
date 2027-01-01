@@ -152,28 +152,6 @@ describe("sessions", () => {
 });
 
 describe("stopping", () => {
-  test("the bot's account of a stop says exactly what halted", async () => {
-    const { stoppedReply } = await import("../src/responder.ts");
-    const none = { stopped: 0, dropped: 0, tasks: [], screen: false, teammates: [], sent: 0, followUps: 0, recordings: 0 };
-    expect(stoppedReply(none)).toBe("Nothing was running, so there was nothing to stop.");
-    const all = stoppedReply({ stopped: 1, dropped: 2, tasks: ["Order me a **Sonic** cheeseburger"], screen: true, teammates: ["Vesper", "Skye", "Ash"], sent: 1, followUps: 1, recordings: 1 });
-    expect(all).toBe(
-      [
-        "Stopped.",
-        [
-          '- I stopped working on "Order me a Sonic cheeseburger", and what I was doing in the browser.',
-          "- I called off what I handed to Vesper, Skye and Ash.",
-          "- I closed one message to teammates that was still waiting.",
-          "- I cancelled one follow-up I had planned.",
-          "- I dropped 2 waiting messages.",
-          "- I stopped watching and threw away the recording.",
-        ].join("\n"),
-        "I won't pick it back up unless you ask.",
-      ].join("\n\n"),
-    );
-    expect(stoppedReply({ ...none, stopped: 1, tasks: ["x".repeat(200)] })).toContain(`"${"x".repeat(79)}…"`);
-  });
-
   test("a stop is never an incident, however the engine ended it", async () => {
     const { stopCauseOf, unansweredEnding } = await import("../src/responder.ts");
     const signal = (reason?: unknown) => {
@@ -1963,6 +1941,7 @@ describe("memory in the database", () => {
       expect(off).not.toContain(gone);
     }
     expect(off).toContain("This Gond has no computer");
+    for (const rules of [on, off]) expect(rules).toContain("square Stop button in the empty message field");
     for (const kept of ["memory_update", "memory_write", "team_memory_update", "ask_approval", "Speak as yourself"]) expect(off).toContain(kept);
     expect(toolNotesFor(false)).not.toContain("send_file");
     expect(toolNotesFor(false)).toContain("memory_read");

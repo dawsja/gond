@@ -353,6 +353,11 @@ One line each: where to start, and what must not change.
   the draft: empty is always inline, even without a resize notification.
   Send empties the field as it's tapped; a failed send puts its text back
   ahead of anything typed since (`unsentBack`).
+  While the conversation has work, the empty field shows a square Stop
+  button. Text or an attachment brings back Send. Enter only sends.
+  The Mac and iPhone composers use `canStop` and send a `stop` event
+  scoped to the conversation. Older apps without `composerStop` use
+  the web conversation controls so they still have a Stop button.
 - **Drafts and history** (`lib/drafts.ts`, `lib/sent-history.ts`): a
   draft is per conversation in `localStorage`, shown as "Draft: …", kept
   in memory while typed and written after a pause, on `pagehide`, on hide

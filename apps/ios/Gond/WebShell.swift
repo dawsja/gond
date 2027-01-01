@@ -113,7 +113,7 @@ final class WebShell: NSObject {
           window.gondMobile = {
             platform: function () { return "ios"; },
             version: function () { return \(json(version)); },
-            features: function () { return ["scale"]; },
+            features: function () { return ["scale", "composerStop"]; },
             changeServer: function () { post("changeServer"); },
             notify: function (title, body, url, tag) { post("notify", [String(title || ""), String(body || ""), String(url || ""), String(tag || "")]); },
             notificationsState: function () { return state; },

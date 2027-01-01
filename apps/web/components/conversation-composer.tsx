@@ -2,7 +2,7 @@
 
 import { MAX_ATTACHMENTS, type Message } from "@gond/shared";
 import dynamic from "next/dynamic";
-import { ArrowUp, Camera, Folder, Image as ImageIcon, ListEnd, Paperclip, X } from "lucide-react";
+import { ArrowUp, Camera, Folder, Image as ImageIcon, ListEnd, Paperclip, Square, X } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type ChangeEvent, type ClipboardEvent, type ComponentProps, type FormEvent, type KeyboardEvent, type Ref, type RefObject } from "react";
 import { ConversationChrome } from "@/components/conversation-chrome";
 import { formatBytes } from "@/lib/bytes";
@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupTextarea } from "@/components/ui/input-group";
 import { Marker, MarkerContent } from "@/components/ui/marker";
+import { Spinner } from "@/components/ui/spinner";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useComposerDraft } from "@/hooks/use-composer-draft";
 import { useStableCallback } from "@/hooks/use-stable-callback";
@@ -77,6 +78,7 @@ export function Composer({
   nativeChrome,
   touch,
   busy,
+  stoppable,
   hint,
   label,
   chips,
@@ -87,6 +89,7 @@ export function Composer({
   chrome,
   onCancelReply,
   onSent,
+  onStop,
   onHeight,
   onChromeEvent,
 }: {
@@ -95,6 +98,7 @@ export function Composer({
   nativeChrome: boolean;
   touch: boolean;
   busy: boolean;
+  stoppable: boolean;
   hint: string;
   label: string;
   chips: Mentionable[];
@@ -106,6 +110,7 @@ export function Composer({
   chrome: ChromeHeader;
   onCancelReply: () => void;
   onSent: (message: Message) => void;
+  onStop: () => Promise<void>;
   onHeight: (height: number) => void;
   onChromeEvent: (event: ChromeEvent) => void;
 }) {
@@ -127,7 +132,11 @@ export function Composer({
   }, [threadId, draft]);
 
   const [files, setFiles] = useState<File[]>([]);
-  const [sending, setSending] = useState(false);
+  const [pending, setPending] = useState<"send" | "stop" | null>(null);
+  const hasContent = Boolean(draft.trim() || files.length);
+  const canSend = hasContent && !pending;
+  const canStop = stoppable && !hasContent && !pending;
+  const later = busy && hasContent && !files.length;
   const sendMessage = useMemo(() => messageSender(threadId), [threadId]);
   const [notice, setNotice] = useState<string | null>(null);
   const [focusRev, setFocusRev] = useState(0);
@@ -188,12 +197,25 @@ export function Composer({
 
   useImperativeHandle(ref, () => ({ focus, attach }), [focus, attach]);
 
+  async function stop() {
+    if (!canStop || latestDraft().trim()) return;
+    setPending("stop");
+    setNotice(null);
+    try {
+      await onStop();
+    } catch (failure) {
+      setNotice(failure instanceof Error ? failure.message : "Couldn't stop the work. Try again.");
+    } finally {
+      setPending(null);
+    }
+  }
+
   async function send(event?: FormEvent, after = false) {
     event?.preventDefault();
     const unsent = latestDraft();
     const text = unsent.trim();
-    if ((!text && !files.length) || sending) return;
-    setSending(true);
+    if ((!text && !files.length) || pending) return;
+    setPending("send");
     setNotice(null);
     // Cleared as Send is tapped, so the field empties at once and what's typed while it's on its way stays.
     setDraft("");
@@ -206,7 +228,7 @@ export function Composer({
       if (unsent) setDraft((d) => unsentBack(d, unsent));
       setNotice(failure instanceof Error ? failure.message : "Couldn't send.");
     } finally {
-      setSending(false);
+      setPending(null);
 
       if (!touch) textarea.current?.focus();
     }
@@ -423,21 +445,30 @@ export function Composer({
               <InputGroupAddon align={below ? "block-end" : "inline-end"} className={cn("mr-0 gap-1 pt-0 pr-0 pb-[5px] has-[>button]:mr-0", below ? "justify-end pl-0" : "self-end")}>
                 {below ? attachButton : null}
 
-                {busy && draft.trim() && !files.length ? (
+                {later ? (
                   <Tooltip>
-                    <TooltipTrigger render={<InputGroupButton type="button" variant="ghost" size="sm" aria-label="Send after it finishes" disabled={sending} onClick={() => void send(undefined, true)} className="rounded-full" />}>
+                    <TooltipTrigger render={<InputGroupButton type="button" variant="ghost" size="sm" aria-label="Send after it finishes" disabled={!canSend} onClick={() => void send(undefined, true)} className="rounded-full" />}>
                       <ListEnd aria-hidden="true" />
                       <span className="hidden pointer-coarse:inline">Later</span>
                     </TooltipTrigger>
                     <TooltipContent>Send after it finishes</TooltipContent>
                   </Tooltip>
                 ) : null}
-                <Tooltip>
-                  <TooltipTrigger render={<InputGroupButton type="submit" variant="tint" size="icon-sm" aria-label="Send" disabled={sending || (!draft.trim() && !files.length)} className="rounded-full" />}>
-                    <ArrowUp aria-hidden="true" />
-                  </TooltipTrigger>
-                  <TooltipContent>{touch ? "Send" : "Send (Enter)"}</TooltipContent>
-                </Tooltip>
+                {canStop || (pending === "stop" && !hasContent) ? (
+                  <Tooltip>
+                    <TooltipTrigger render={<InputGroupButton type="button" variant="tint" size="icon-sm" aria-label={canStop ? "Stop" : "Stopping"} disabled={!canStop} onClick={() => void stop()} className="rounded-full" />}>
+                      {canStop ? <Square className="size-3.5 fill-current" aria-hidden="true" /> : <Spinner aria-hidden="true" />}
+                    </TooltipTrigger>
+                    <TooltipContent>Stop work in this conversation</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <Tooltip>
+                    <TooltipTrigger render={<InputGroupButton type="submit" variant="tint" size="icon-sm" aria-label="Send" disabled={!canSend} className="rounded-full" />}>
+                      <ArrowUp aria-hidden="true" />
+                    </TooltipTrigger>
+                    <TooltipContent>{touch ? "Send" : "Send (Enter)"}</TooltipContent>
+                  </Tooltip>
+                )}
               </InputGroupAddon>
             </InputGroup>
           </div>
@@ -454,9 +485,10 @@ export function Composer({
             textRev: draftRev,
             focusRev,
             placeholder,
-            canSend: !sending && Boolean(draft.trim() || files.length),
-            sending,
-            later: busy && Boolean(draft.trim()) && !files.length,
+            canSend,
+            canStop,
+            sending: pending !== null,
+            later,
           }}
           onEvent={(event) => {
             if (event.type === "text") {
@@ -465,6 +497,7 @@ export function Composer({
               if (notice) setNotice(null);
               trackSlash(event.value, event.value.length);
             } else if (event.type === "send") void send(undefined, Boolean(event.later));
+            else if (event.type === "stop" && event.thread === threadId) void stop();
             else if (event.type === "attach") void filesFrom(event.files).then(attach, () => setNotice("Couldn't attach that file."));
             else if (event.type === "notice") setNotice(event.text);
             else if (event.type === "mention") {

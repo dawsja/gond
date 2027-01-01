@@ -31,6 +31,10 @@ export function useNativeUi(): boolean {
   return useSyncExternalStore(never, () => bridge() !== null, () => false);
 }
 
+export function useNativeConversation(): boolean {
+  return useSyncExternalStore(never, () => features().includes("composerStop"), () => false);
+}
+
 /**
  * Which app draws them: the iPhone's opens a message's menu on a long press and draws the Chats
  * screen's header and Settings' back button; the Mac's opens the menu on a right-click and has a
@@ -130,6 +134,7 @@ export type ChromeState = {
     focusRev: number;
     placeholder: string;
     canSend: boolean;
+    canStop: boolean;
     sending: boolean;
     later: boolean;
   };
@@ -152,6 +157,7 @@ export type ChromeEvent =
   | { type: "menu"; id: string }
   | { type: "text"; value: string }
   | { type: "send"; later?: boolean }
+  | { type: "stop"; thread: string }
   | { type: "attach"; files: { name: string; type: string; data: string }[] }
   | { type: "notice"; text: string }
   | { type: "settings" }

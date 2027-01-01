@@ -94,16 +94,6 @@ export function roomTargets<B extends RoomMember>(body: string, members: B[], be
   return answerer ? [answerer] : [];
 }
 
-// "stop", "cancel that", "ok quit", "never mind": a short message that is
-// only a stop. Anything with more to it ("cancel the order") is an
-// instruction for the bot instead.
-const STOP_REQUEST = /^(?:(?:please|pls|ok|okay|hey|no|wait|just)[\s,.!]+)*(?:stop|cancel|quit|halt|abort|never ?mind|nvm)(?:[\s,]+(?:it|that|this|now|everything|all|working|please|for now|right now|what you'?re doing))*[\s.!]*$/i;
-
-export function isStopRequest(body: string): boolean {
-  const text = body.trim();
-  return text.length > 0 && text.length <= 60 && STOP_REQUEST.test(text);
-}
-
 // "thank you!", "I will", "perfect, thanks", "that will be all", "👍": a short
 // message that closes the exchange rather than asking for anything.
 const CLOSING_PHRASE = String.raw`(?:thanks?(?: you)?(?: (?:so|very) much| a lot| again| a ton)?|ty(?:sm)?|thx|tysm|cheers|much appreciated|appreciate (?:it|you|that)|perfect|great|awesome|amazing|nice|cool|sweet|lovely|love (?:it|that)|sounds good|looks good|all good|ok(?:ay)?|k|kk|got it|understood|will do|i will|i'?ll do (?:it|that)|i'?m good|we'?re good|that'?s (?:all|it|perfect|great)|that will be all|that'?ll be all|nothing else|no(?:pe)?,? that'?s (?:all|it)|bye|goodbye|good ?night|night|see (?:you|ya)|have a good (?:one|day|night)|you too|you'?re the best)`;

@@ -234,6 +234,7 @@ struct ComposerLayer: View {
     @ViewBuilder
     private func trailing(button: CGFloat) -> some View {
         let composer = state.composer
+        let stop = composer.canStop && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         HStack(spacing: 2 * s) {
             if composer.later {
                 Menu {
@@ -249,10 +250,15 @@ struct ComposerLayer: View {
                 .accessibilityLabel("More ways to send")
             }
 
-            Button(action: sendNow) {
+            Button {
+                if stop { ui.send(["type": "stop", "thread": state.thread]) }
+                else { sendNow() }
+            } label: {
                 Group {
                     if composer.sending {
                         ProgressView().controlSize(.small)
+                    } else if stop {
+                        Image(systemName: "stop.fill").font(.system(size: 13 * s))
                     } else {
                         Image(systemName: "arrow.up").font(.system(size: 14 * s, weight: .bold))
                     }
@@ -263,14 +269,14 @@ struct ComposerLayer: View {
                 .contentShape(Circle())
             }
             .buttonStyle(.plain)
-            .opacity(composer.canSend ? 1 : 0.4)
-            .disabled(!composer.canSend)
+            .opacity(composer.canSend || stop ? 1 : 0.4)
+            .disabled(!composer.canSend && !stop)
             .contextMenu {
                 if composer.later { Button("Send after it finishes", action: sendLater) }
             }
-            .help("Send")
-            .accessibilityLabel("Send")
-            .accessibilityIdentifier("composer.send")
+            .help(stop ? "Stop" : "Send")
+            .accessibilityLabel(stop ? "Stop" : "Send")
+            .accessibilityIdentifier(stop ? "composer.stop" : "composer.send")
         }
     }
 }

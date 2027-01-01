@@ -152,7 +152,7 @@ final class WebShell: NSObject {
           window.gondMac = {
             platform: function () { return "macos"; },
             version: function () { return \(json(version)); },
-            features: function () { return ["scale", "sidebar"]; },
+            features: function () { return ["scale", "sidebar", "composerStop"]; },
             changeServer: function () { post("changeServer"); },
             signIn: function (next) { post("signIn", [String(next || "")]); },
             notify: function (title, body, url, tag) { post("notify", [String(title || ""), String(body || ""), String(url || ""), String(tag || "")]); },

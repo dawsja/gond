@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { isWeatherPreference, weatherInUnit, type WeatherForecast } from "../src/weather.ts";
-import { BOT_COLORS, BOT_TEMPLATE_FORMAT, botTemplateSchema, cardBrand, cardFieldValue, checkCard, looseCards, luhnValid, parseExpiry, MODEL_ID_PATTERN, addressedIn, newerVersion, BOT_TEMPLATES, draftIdOf, editedEmailInput, emailDraftOf, emailEditable, emailName, emailText, sendDraftAction, wordDiff, MOBILE_SIGN_IN_CALLBACK, SIGN_IN_APPS, approvalLine, botInputSchema, composioCard, composioCardToolkit, fromNativeAction, gerund, handleOf, isClosing, isQuietReply, isQuietTool, withoutQuietReply, isStopRequest, routineName, joinCommandLine, mentionsIn, isXaiUrl, pickBotName, plainMarkdown, roomAnswerer, roomNameFor, roomTargets, ruleLabel, splitCommandLine, toolActivity, toolLabel, toolLine } from "../src/index.ts";
+import { BOT_COLORS, BOT_TEMPLATE_FORMAT, botTemplateSchema, cardBrand, cardFieldValue, checkCard, looseCards, luhnValid, parseExpiry, MODEL_ID_PATTERN, addressedIn, newerVersion, BOT_TEMPLATES, draftIdOf, editedEmailInput, emailDraftOf, emailEditable, emailName, emailText, sendDraftAction, wordDiff, MOBILE_SIGN_IN_CALLBACK, SIGN_IN_APPS, approvalLine, botInputSchema, composioCard, composioCardToolkit, fromNativeAction, gerund, handleOf, isClosing, isQuietReply, isQuietTool, withoutQuietReply, routineName, joinCommandLine, mentionsIn, isXaiUrl, pickBotName, plainMarkdown, roomAnswerer, roomNameFor, roomTargets, ruleLabel, splitCommandLine, toolActivity, toolLabel, toolLine } from "../src/index.ts";
 
 describe("shared", () => {
   test("changing units updates the whole forecast from the original readings", () => {
@@ -289,15 +289,6 @@ describe("quiet routine runs", () => {
     expect(withoutQuietReply("NOTHING_NEW\n\nThe build broke.")).toBe("The build broke.");
     expect(withoutQuietReply(" **NOTHING_NEW** ")).toBe("");
     expect(withoutQuietReply("NOTHING_NEW, but the build broke")).toBe("NOTHING_NEW, but the build broke");
-  });
-});
-
-describe("stop requests", () => {
-  test("a short stop, however it's said, is one", () => {
-    for (const text of ["stop", "Stop.", "STOP!", "cancel that", "ok quit", "never mind", "nevermind", "nvm", "please stop", "wait, stop", "stop it now", "abort", "halt everything", "stop what you're doing", "cancel"]) expect(isStopRequest(text)).toBe(true);
-  });
-  test("anything with more to it goes to the bot", () => {
-    for (const text of ["cancel the order", "stop using Chrome and use the API", "don't stop", "can you stop by the store", "quitting time soon?", "", "stopwatch"]) expect(isStopRequest(text)).toBe(false);
   });
 });
 

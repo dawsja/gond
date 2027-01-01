@@ -68,7 +68,7 @@ import { keep } from "@/lib/keep";
 import { editUnread, retryTurn, unsend } from "@/lib/message-actions";
 import { notReadYet } from "@/lib/message-state";
 import { sentHistory } from "@/lib/sent-history";
-import { askNative, useNativeApp, useNativeUi, type NativeMenuItem } from "@/lib/native-ui";
+import { askNative, useNativeApp, useNativeConversation, type NativeMenuItem } from "@/lib/native-ui";
 import { cn } from "@/lib/utils";
 
 const ArtifactViewer = dynamic(() => import("@/components/artifacts/artifact-viewer").then((m) => m.ArtifactViewer), { ssr: false });
@@ -85,7 +85,7 @@ const COMPOSER_HEIGHT = 68;
 // Soon enough that the chat list's reload for a reply also takes in this read marker's change.
 const READ_DELAY_MS = 100;
 
-type ThreadInfo = { thread: Thread; bot: Bot | null; busy: string[]; answering?: string[] };
+type ThreadInfo = { thread: Thread; bot: Bot | null; busy: string[]; answering?: string[]; canStop?: boolean };
 
 function FileKindIcon({ kind }: { kind: FileKind }) {
   switch (kind) {
@@ -738,7 +738,7 @@ export function Conversation({ threadId }: { threadId: string }) {
 const ConversationBody = memo(function ConversationBody({ threadId, working }: { threadId: string; working: string[] }) {
   const { bots, threads, approvals, refresh, boxUpdating, desktop } = useStore();
   const router = useRouter();
-  const nativeChrome = useNativeUi();
+  const nativeChrome = useNativeConversation();
   const composer = useRef<ComposerHandle>(null);
   const [canJump, setCanJump] = useState(false);
   const [jumpRev, setJumpRev] = useState(0);
@@ -853,11 +853,8 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
 
   useSwipeBack("/app");
   useEffect(() => {
-    void Promise.resolve().then(() => {
-      void refreshInfo();
-      void post(`/api/threads/${threadId}/read`).catch(() => undefined);
-    });
-  }, [threadId, refreshInfo]);
+    void post(`/api/threads/${threadId}/read`).catch(() => undefined);
+  }, [threadId]);
 
   const live = useLiveEvents((event) => {
     if (event.topic === "open") {
@@ -878,10 +875,12 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
 
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (!document.hidden) void catchUp();
+      if (document.hidden) return;
+      void catchUp();
+      if (!live) void refreshInfo();
     }, pollInterval(live, POLL_MS));
     return () => window.clearInterval(timer);
-  }, [live, catchUp]);
+  }, [live, catchUp, refreshInfo]);
 
   useEffect(() => {
     if (live) {
@@ -895,8 +894,8 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
   // Which bots work here changes as a turn picks up a line, so the details (what each answers) follow.
   const workingKey = [...working].sort().join(" ");
   useEffect(() => {
-    if (workingKey) void Promise.resolve().then(refreshInfo);
-  }, [workingKey, refreshInfo]);
+    void Promise.resolve().then(refreshInfo);
+  }, [threadId, workingKey, refreshInfo]);
   const thread = info?.thread ?? null;
   const isRoom = thread?.kind === "room";
   const bot = info?.bot ?? null;
@@ -950,11 +949,20 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
     }
   }
 
+  const interrupt = () => post(`/api/threads/${threadId}/interrupt`);
+
+  async function stopWork() {
+    await interrupt();
+    void catchUp();
+    if (!live) void refresh();
+    await refreshInfo();
+  }
+
   async function resendEdited(message: Message, text: string): Promise<boolean> {
     const inProgress = working.length > 0 || Boolean(info?.busy.length);
     const stops = Boolean(info?.answering?.includes(message.id));
     try {
-      if (stops) await post(`/api/threads/${threadId}/interrupt`);
+      if (stops) await interrupt();
       const data = await sendEdit({ body: text, editing: message.id, after: inProgress && !stops });
       add([data.message]);
       setSent(data.message.id);
@@ -1037,6 +1045,7 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
     add([message]);
     setSent(message.id);
     setReplying(null);
+    if (!live) void refreshInfo();
   });
   const onCancelReply = useCallback(() => setReplying(null), []);
   const onJump = useCallback((id: string) => setJump((j) => ({ id, n: (j?.n ?? 0) + 1 })), []);
@@ -1075,7 +1084,7 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
   const actions = row && (row.kind === "room" || rowBot) ? threadActions({ thread: row, bot: rowBot, bots, onOpen: openShellDialog, onAsk: setAsk, refresh }) : [];
   const showWorking = busy && !waitingOnYou && !boxUpdating;
   const status = boxUpdating ? " · the computer is updating, replies wait" : showWorking ? " · working" : waitingOnYou ? " · waiting on you" : watches.length ? ` · watching ${watches.length === 1 ? "1 thing" : `${watches.length} things`}` : "";
-  const hint = busy && !isRoom ? "Add to it, or say stop" : bot ? `Message ${bot.name}` : answersNext.length ? `${joinNames(answersNext)} ${answersNext.length > 1 ? "answer" : "answers"} next` : "Message the room";
+  const hint = busy && !isRoom ? "Add to the task" : bot ? `Message ${bot.name}` : answersNext.length ? `${joinNames(answersNext)} ${answersNext.length > 1 ? "answer" : "answers"} next` : "Message the room";
 
   return (
     <div className="flex min-h-0 flex-1">
@@ -1240,6 +1249,7 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
           nativeChrome={nativeChrome}
           touch={touch}
           busy={busy}
+          stoppable={busy || Boolean(info?.canStop)}
           hint={hint}
           label={bot ? `Message ${bot.name}` : "Message the room"}
           chips={chips}
@@ -1261,6 +1271,7 @@ const ConversationBody = memo(function ConversationBody({ threadId, working }: {
           }}
           onCancelReply={onCancelReply}
           onSent={onSent}
+          onStop={stopWork}
           onHeight={setComposerHeight}
           onChromeEvent={(event) => {
             if (event.type === "back") router.push("/app");

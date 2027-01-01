@@ -400,7 +400,7 @@ function fingerprintOf(input: PersonLine): string {
   return hash.digest("hex");
 }
 
-export function postPersonMessage(threadId: string, input: PersonLine, flags: Pick<NewMessage, "answered" | "routing" | "steered">) {
+export function postPersonMessage(threadId: string, input: PersonLine, flags: Pick<NewMessage, "routing" | "steered">) {
   const { clientMessageId, body, replyTo } = input;
   const fingerprint = clientMessageId ? fingerprintOf(input) : null;
   const result = transaction((db) => {

@@ -244,11 +244,10 @@ commit, things that stay true) hold here too.
   (`unlessStopped`). `stopAll` runs it over every conversation when a
   person is deleted. **Anything new that can wake a bot later (a timer, a
   queued message, a handoff) must be called off here too.**
-- **"stop" in the chat is Stop.** A short stop message (`isStopRequest`
-  in shared; "cancel the order" is not one) while anything runs goes to
-  `stopFromMessage`: posted answered, `stopThread` runs quietly, and the
-  bot posts `stoppedReply` from its `StopReport`. There is no Stop
-  button; the composer's `interrupt` is the same `stopThread`. A bot
+- **Stop** in the empty composer calls `POST /api/threads/:id/interrupt`
+  to run `stopThread` for the conversation, including queued work and
+  handoffs. The thread's `canStop` comes from `hasWork`. Typed messages
+  such as "stop" follow the usual steering and queue rules. A bot
   can't be duplicated and a conversation can't be cleared: no routes.
 - **A restart never strands a bot.** At start `releaseClaims` in
   `db/init.ts` puts every claimed message back to wait, marked cut off

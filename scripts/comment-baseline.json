@@ -2009,10 +2009,6 @@
         "preview": "A room's message answered again after a cut skips the bots that had already a..."
       },
       {
-        "hash": "86f395d803f6db56",
-        "preview": "Conversations stopped by a message: the bot says what it stopped, so the turn..."
-      },
-      {
         "hash": "933f1b9b6e7bc3ce",
         "preview": "* Whom a bot's line in a room wakes: the members it names, less those * answe..."
       },
@@ -6325,10 +6321,6 @@
       {
         "hash": "ef3164b550db8f31",
         "preview": "A group word that ends the line speaks to it too, comma or not (\"ily guys\", \"..."
-      },
-      {
-        "hash": "fb8b1575b849b9dd",
-        "preview": "\"stop\", \"cancel that\", \"ok quit\", \"never mind\": a short message that is only ..."
       }
     ],
     "packages/shared/src/routines.ts": [

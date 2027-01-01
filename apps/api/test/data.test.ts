@@ -2868,6 +2868,12 @@ describe("steering", () => {
       expect(waiting(after.id)).toBe(true);
       expect(heard).toHaveLength(1);
 
+      const word = await postFromPerson(thread, { body: "stop" });
+      expect(word.steered).toBe(true);
+      expect(heard.at(-1)).toBe(steerText("stop"));
+      expect(turn.controller.signal.aborted).toBe(false);
+      expect(waiting(after.id)).toBe(true);
+
       takes = false;
       const missed = await postFromPerson(thread, { body: "and a chart" });
       expect(missed.steered).toBe(false);
@@ -2943,7 +2949,9 @@ describe("stop", () => {
     expect(listMessages(primary.threadId)).toHaveLength(quiet);
   });
 
-  test("saying stop in the chat is Stop, and the bot says what it stopped", async () => {
+  test("only the interrupt action cancels work, without adding a message from the person", async () => {
+    const { Hono } = await import("hono");
+    const { threadsRoutes } = await import("../src/routes/threads.ts");
     const { createBot } = await import("../src/data/bots.ts");
     const { botInputSchema } = await import("@gond/shared");
     const { createDelegation, getDelegation } = await import("../src/data/delegations.ts");
@@ -2954,26 +2962,28 @@ describe("stop", () => {
     const boss = createBot(botInputSchema.parse({ name: "Word Boss" }), "u-word");
     const helper = createBot(botInputSchema.parse({ name: "Word Helper" }), "u-word");
     const thread = getThread(boss.threadId)!;
-
-    const idle = await postFromPerson(thread, { body: "stop" });
-    expect(answered(idle.id)).toBe(false);
-    const { closePending } = await import("../src/data/threads.ts");
-    closePending(thread.id);
+    const app = asPerson(new Hono(), "u-word").route("/api", threadsRoutes());
+    const other = asPerson(new Hono(), "u-other").route("/api", threadsRoutes());
+    const url = `/api/threads/${thread.id}`;
+    const info = async () => (await app.request(url)).json();
+    expect(await info()).toMatchObject({ canStop: false });
 
     const brief = postMessage({ threadId: helper.threadId, author: boss.id, body: "Find flights", depth: 1, fromThreadId: thread.id });
     const handoff = createDelegation({ fromBotId: boss.id, fromThreadId: thread.id, toBotId: helper.id, toThreadId: helper.threadId, messageId: brief.id, brief: "Find flights" });
 
-    const sent = await postFromPerson(thread, { body: "Cancel that." });
-    expect(answered(sent.id)).toBe(true);
+    expect(await info()).toMatchObject({ canStop: true });
+    const lines = ["stop", "Cancel that.", "never mind", "quit", "halt", "abort", "nvm", "cancel the order"];
+    for (const body of lines) {
+      const sent = await postFromPerson(thread, { body, after: true });
+      expect(answered(sent.id)).toBe(false);
+    }
+    expect((await other.request(`${url}/interrupt`, { method: "POST" })).status).toBe(404);
+    expect(getDelegation(handoff.id)?.status).toBe("open");
+    const response = await app.request(`${url}/interrupt`, { method: "POST" });
+    expect(await response.json()).toMatchObject({ ok: true, dropped: lines.length });
     expect(getDelegation(handoff.id)?.status).toBe("cancelled");
-    const reply = listMessages(thread.id).at(-1)!;
-    expect(reply.author).toBe(boss.id);
-    expect(reply.body).toContain("I called off what I handed to Word Helper.");
-    expect(reply.body).toContain("I won't pick it back up unless you ask.");
-    expect(listMessages(thread.id).some((m) => m.kind === "event" && m.body.startsWith("Stopped."))).toBe(false);
-
-    const order = await postFromPerson(thread, { body: "cancel the order" });
-    expect(answered(order.id)).toBe(false);
+    expect(listMessages(thread.id).filter((m) => m.author === "you").map((m) => m.body)).toEqual(lines);
+    expect(await info()).toMatchObject({ canStop: false });
   });
 
   test("a routine run with nothing new leaves no trace, and one with news is posted", async () => {
@@ -4589,7 +4599,7 @@ describe("the computer", () => {
       tookControl("u-admin", "b-someone-else");
       expect(handedBack("u-admin", "b-someone-else")).toEqual([]);
       tookControl("u-admin", bot.id);
-      await stopThread(thread.id, { quiet: true });
+      await stopThread(thread.id);
       expect(handedBack("u-admin", bot.id)).toEqual([]);
       await releaseComputer("u-admin", thread.id);
       deleteBot(bot.id);
@@ -5886,7 +5896,7 @@ describe("show me how", () => {
       updateTeaching(first.id, { status: "discarded" });
       const second = await teach.startTeaching("u-teach2", { botId: bot.id });
       expect(teach.teachingIn(bot.threadId)).toBe(true);
-      const report = await stopThread(bot.threadId, { quiet: true });
+      const report = await stopThread(bot.threadId);
       expect(report.recordings).toBe(1);
       expect(getTeaching(second.id, "u-teach2")!.status).toBe("discarded");
       expect(box.state.discarded).toContain(second.id);

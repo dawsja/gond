@@ -55,8 +55,15 @@ final class NativeStateTests: XCTestCase {
         XCTAssertEqual(state.composer.text, "hi")
         XCTAssertEqual(state.composer.textRev, 3)
         XCTAssertTrue(state.composer.canSend)
+        XCTAssertFalse(state.composer.canStop)
         XCTAssertTrue(state.mentions.isEmpty)
         XCTAssertNil(state.column)
+    }
+
+    func testWorkingComposerCanStopWithoutText() throws {
+        let state = try decode(ChromeState.self, #"{"thread":"t1","title":"Patch","menu":[],"composer":{"canStop":true}}"#)
+        XCTAssertTrue(state.composer.canStop)
+        XCTAssertFalse(state.composer.canSend)
     }
 
     func testAPhonesChatsHeaderIsntAConversation() {
