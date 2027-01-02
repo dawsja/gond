@@ -6,9 +6,10 @@ import { AppIcon } from "@/components/app-icons";
 import { Confirm } from "@/components/confirm-dialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
+import { Switch } from "@/components/ui/switch";
 import { toast } from "@/components/ui/toast";
 import { useStableCallback } from "@/hooks/use-stable-callback";
 import { api, post } from "@/lib/api";
@@ -42,7 +43,7 @@ type Props = {
 };
 
 export function FokusDialog({ open, onOpenChange, status, onStatus, onDisconnect }: Props) {
-  const [busy, setBusy] = useState<"connect" | "sync" | null>(null);
+  const [busy, setBusy] = useState<"connect" | "sync" | "wakes" | null>(null);
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState("");
   const [checkFailed, setCheckFailed] = useState(false);
@@ -72,7 +73,7 @@ export function FokusDialog({ open, onOpenChange, status, onStatus, onDisconnect
     return () => { current = false; clearInterval(timer); };
   }, [open, status.connected, busy, confirm, update]);
 
-  async function run(action: "connect" | "sync", url = status.url) {
+  async function run(action: "connect" | "sync" | "wakes", url = status.url) {
     setBusy(action);
     setError("");
     try {
@@ -81,7 +82,9 @@ export function FokusDialog({ open, onOpenChange, status, onStatus, onDisconnect
         window.location.assign(login.url);
         return;
       }
-      const next = await post<FokusStatus>("/api/fokus/sync");
+      const next = action === "wakes"
+        ? await post<FokusStatus>("/api/fokus/wakes", { enabled: !status.wakes, url })
+        : await post<FokusStatus>("/api/fokus/sync");
       update(next);
     } catch (error) {
       setError(error instanceof Error ? error.message : "Couldn't reach Fokus.");
@@ -114,6 +117,15 @@ export function FokusDialog({ open, onOpenChange, status, onStatus, onDisconnect
               <p role="status" className="text-muted-foreground">{status.approved} approved · {busy === "sync" ? "Syncing…" : status.syncedAt ? "Last synced " + new Date(status.syncedAt).toLocaleString() : "Waiting for first sync"}</p>
               {(error || status.error || checkFailed) && <FieldError>{error || status.error || "Couldn't check Fokus. Try syncing again."}</FieldError>}
             </div>
+            <Field orientation="horizontal">
+              <FieldContent>
+                <FieldLabel htmlFor="fokus-wakes">Let Fokus wake bots</FieldLabel>
+                <FieldDescription id="fokus-wake-details">
+                  Assignments, review requests and returned work can start a turn. Members and approved teammates can also wake an assigned bot manually. Turns use the bot’s tools and can cost credits.
+                </FieldDescription>
+              </FieldContent>
+              <Switch id="fokus-wakes" aria-describedby="fokus-wake-details" checked={!!status.wakes} disabled={!!busy} onCheckedChange={() => void run("wakes")} />
+            </Field>
             <DialogFooter>
               <Button variant="destructive" disabled={!!busy} onClick={() => setConfirm(true)}>Disconnect</Button>
               {status.error && <Button variant="outline" disabled={!!busy} onClick={() => void run("connect")}>Reconnect</Button>}
@@ -125,7 +137,7 @@ export function FokusDialog({ open, onOpenChange, status, onStatus, onDisconnect
           open={confirm}
           onOpenChange={setConfirm}
           title="Disconnect Fokus?"
-          description="This revokes access for all synced bots and stops their timers. Their work history stays in Fokus."
+          description="This stops wake-ups and revokes access for all synced bots. Their work history stays in Fokus."
           action="Disconnect"
           onConfirm={async () => {
             const result = await post<{ confirmed: boolean }>("/api/fokus/disconnect");

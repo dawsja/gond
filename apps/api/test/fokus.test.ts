@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { createBot, updateBot } from "../src/data/bots.ts";
 import { createMcpServer } from "../src/data/mcp.ts";
 import { closeDb } from "../src/db/sqlite.ts";
-import { disconnectFokus, finishFokus, fokusStatus, startFokus, syncFokus } from "../src/fokus.ts";
+import { disconnectFokus, finishFokus, fokusStatus, setFokusWakes, startFokus, syncFokus } from "../src/fokus.ts";
+import { claimPendingMessages, markAnswered, postMessage } from "../src/data/threads.ts";
 import { boxMcpServers, mcpServersFor } from "../src/mcp.ts";
 import { forwardMcp } from "../src/mcp-client.ts";
 
@@ -22,6 +23,8 @@ test("Fokus keeps OAuth in the API and attaches only the active employee's tools
   process.env.APP_URL = "http://localhost:3000";
   const user = randomUUID();
   const grantId = randomUUID();
+  const wake = { id: randomUUID(), ticket: randomUUID(), role: "Agent", reason: "manual", grantId };
+  let receipts: string[] = [];
   let approved = false;
   let roster: { id: string; name: string }[] = [];
   const token = "gond_" + "a".repeat(43);
@@ -33,8 +36,14 @@ test("Fokus keeps OAuth in the API and attaches only the active employee's tools
         case "/api/auth/oauth2/token": return Response.json({ access_token: "directory", refresh_token: "private", expires_in: 900 });
         case "/api/gond/sync": {
           if (req.headers.get("authorization") !== "Bearer directory") return new Response(null, { status: 401 });
-          roster = ((await req.json()) as { bots: typeof roster }).bots;
-          return Response.json({ credentials: approved ? [{ id: roster[0]?.id, grantId, token, role: "Agent" }] : [], needAvatars: [] });
+          const payload = (await req.json()) as { bots: typeof roster; receipts: string[] };
+          roster = payload.bots;
+          receipts = payload.receipts;
+          const delivery = { ...wake, bot: roster[0]?.id ?? "missing", text: "Do not copy free text" };
+          return Response.json({
+            credentials: approved ? [{ id: roster[0]?.id, grantId, token, role: "Agent" }] : [], needAvatars: [],
+            wakes: [{ ...delivery, id: randomUUID(), grantId: randomUUID() }, delivery, delivery],
+          });
         }
         case "/api/gond/disconnect": return Response.json({ ok: true });
         case "/mcp": return Response.json({ auth: req.headers.get("authorization") === "Bearer " + token });
@@ -95,6 +104,28 @@ test("Fokus keeps OAuth in the API and attaches only the active employee's tools
     const call = (suffix = "") => forwardMcp(employee, { method: "POST", headers: new Headers(), body: "{}", suffix, search: "" });
     expect(await (await call()).json()).toEqual({ auth: true });
     expect((await call("/elsewhere")).status).toBe(403);
+    const pending = () => claimPendingMessages("test", (owner) => owner === user ? 10 : 0);
+    expect(pending()).toHaveLength(0);
+    expect(await setFokusWakes(user, true, "https://other.example")).toBe(false);
+    const busy = postMessage({ threadId: bot.threadId, author: "you", body: "Already working" });
+    expect(await setFokusWakes(user, true, origin)).toBe(true);
+    expect(pending().map((message) => message.id)).toEqual([busy.id]);
+    markAnswered(busy.id);
+    await syncFokus(user);
+    const messages = pending();
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toMatchObject({ threadId: bot.threadId, kind: "prompt", author: "system" });
+    expect(messages[0]!.body).toContain(wake.ticket);
+    expect(messages[0]!.body).not.toContain("Do not copy free text");
+    markAnswered(messages[0]!.id);
+    await syncFokus(user);
+    expect(receipts).toEqual([wake.id]);
+    expect(pending()).toHaveLength(0);
+    wake.id = randomUUID();
+    await syncFokus(user);
+    await setFokusWakes(user, false, origin);
+    expect(pending()).toHaveLength(0);
+    expect(fokusStatus(user).wakes).toBe(false);
     updateBot(bot.id, { hidden: true });
     expect(boxMcpServers(bot)).toHaveLength(0);
     expect((await call()).status).toBe(403);

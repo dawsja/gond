@@ -1348,6 +1348,12 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
      user_id TEXT PRIMARY KEY, origin TEXT NOT NULL, client_id TEXT NOT NULL,
      oauth TEXT, synced_at TEXT, error TEXT
    );`,
+  `ALTER TABLE gond_fokus ADD COLUMN subscription TEXT;
+   CREATE TABLE gond_fokus_wakes (
+     user_id TEXT NOT NULL, delivery TEXT NOT NULL, message_id TEXT NOT NULL, bot_id TEXT NOT NULL,
+     received INTEGER NOT NULL, confirmed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(user_id,delivery)
+   );
+   CREATE INDEX gond_fokus_wakes_bot ON gond_fokus_wakes(user_id,bot_id,received);`,
 ];
 
 /**

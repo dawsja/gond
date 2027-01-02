@@ -158,6 +158,7 @@ export function deleteUserData(userId: string): { bots: string[] } {
     db.query("DELETE FROM gond_user_avatars WHERE user_id = ?").run(userId);
     db.query("DELETE FROM gond_connections WHERE user_id = ?").run(userId);
     db.query("DELETE FROM gond_fokus WHERE user_id = ?").run(userId);
+    db.query("DELETE FROM gond_fokus_wakes WHERE user_id = ?").run(userId);
     db.query("DELETE FROM gond_mcp_servers WHERE user_id = ?").run(userId);
     db.query("DELETE FROM gond_secrets WHERE user_id = ?").run(userId);
     db.query("DELETE FROM gond_details WHERE user_id = ?").run(userId);

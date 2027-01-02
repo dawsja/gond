@@ -1,14 +1,15 @@
 import type { Bot, McpServer } from "@gond/shared";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { appUrl } from "./config.ts";
 import { getBot, getBotAvatar, listBots } from "./data/bots.ts";
+import { cancelFokusWakes, receiveWakes, wakeReceipts, wakeSchema } from "./data/fokus-wakes.ts";
 import { ensureDatabase } from "./db/init.ts";
 import { subscribe } from "./events.ts";
 import { now, randomString } from "./ids.ts";
 import { decryptSecret, encryptSecret } from "./secrets.ts";
 
-type Link = { user_id: string; origin: string; client_id: string; oauth: string | null; synced_at: string | null; error: string | null };
+type Link = { user_id: string; origin: string; client_id: string; oauth: string | null; synced_at: string | null; error: string | null; subscription: string | null };
 type Login = { user: string; origin: string; client: string; verifier: string; expires: number; redirect: string };
 type Keys = { accessToken: string; refreshToken: string; expires: number };
 type Entry = { user: string; bot: string; server: McpServer; proxy: string; token: string; expires: number };
@@ -33,7 +34,7 @@ function link(user: string) {
 
 export function fokusStatus(user: string) {
   const row = link(user);
-  return { connected: !!row?.oauth, url: row?.origin ?? "", syncedAt: row?.synced_at ?? null, error: row?.error ?? null,
+  return { connected: !!row?.oauth, wakes: !!row?.subscription, url: row?.origin ?? "", syncedAt: row?.synced_at ?? null, error: row?.error ?? null,
     approved: [...entries.values()].filter((v) => v.user === user && v.expires > Date.now()).length };
 }
 
@@ -114,6 +115,7 @@ export async function finishFokus(user: string, state: string, code: string) {
     const { origin, client, redirect, verifier } = login;
     const keys = await tokens(origin, client, { grant_type: "authorization_code", code, redirect_uri: redirect, code_verifier: verifier });
     forget(user);
+    cancelFokusWakes(user);
     ensureDatabase().query("INSERT OR REPLACE INTO gond_fokus(user_id,origin,client_id,oauth) VALUES(?,?,?,?)")
       .run(user, origin, client, encryptSecret(JSON.stringify(keys)));
     ensureDatabase().query("UPDATE gond_mcp_servers SET enabled=0 WHERE user_id=? AND url IN (?,?)").run(user, origin + "/mcp", origin + "/mcp/");
@@ -132,6 +134,7 @@ async function access(row: Link) {
 }
 
 const response = z.object({
+  wakes: z.array(wakeSchema).max(500).optional(),
   credentials: z.array(z.object({ id: z.string(), token: z.string().regex(/^gond_[\w-]{43}$/), grantId: z.uuid(), role: z.enum(["Agent","Reviewer"]), create: z.boolean().optional() })),
   needAvatars: z.array(z.string()),
 });
@@ -145,7 +148,8 @@ async function update(user: string, changedOnly = false) {
   const row = link(user);
   if (!row?.oauth) return;
   const bots = roster(user);
-  const body = JSON.stringify({ bots });
+  const receipts = row.subscription ? wakeReceipts(user) : [];
+  const body = JSON.stringify({ bots, subscription: row.subscription ?? undefined, receipts });
   if (changedOnly && fingerprints.get(user) === body) return;
   try {
     const auth = await access(row);
@@ -165,13 +169,17 @@ async function update(user: string, changedOnly = false) {
     }
     forget(user);
     for (const entry of next) entries.set(entry.server.id, entry);
+    if (row.subscription && data.wakes) {
+      receiveWakes(user, row.subscription, receipts, data.wakes, data.credentials.filter((key) => next.some((entry) => entry.bot === key.id)));
+    }
     for (const bot of bots) {
       if (!bot.avatarVersion || !data.needAvatars.includes(bot.id) || getBot(bot.id)?.userId !== user) continue;
       const image = getBotAvatar(bot.id);
       if (image) await send(base + "/avatar/" + encodeURIComponent(bot.id) + "?v=" + encodeURIComponent(bot.avatarVersion), new Uint8Array(image.data), auth);
     }
     fingerprints.set(user, body);
-    ensureDatabase().query("UPDATE gond_fokus SET synced_at=?, error=NULL WHERE user_id=?").run(now(), user);
+    const warning = row.subscription && !data.wakes ? "Update Fokus to let tickets wake your bots." : null;
+    ensureDatabase().query("UPDATE gond_fokus SET synced_at=?, error=? WHERE user_id=?").run(now(), warning, user);
   } catch {
     forget(user);
     ensureDatabase().query("UPDATE gond_fokus SET error=? WHERE user_id=?").run("Sync failed. Check Fokus and reconnect if access was revoked.", user);
@@ -182,9 +190,23 @@ export function syncFokus(user: string, changedOnly = false) {
   return serial(user, () => update(user, changedOnly));
 }
 
+export function setFokusWakes(user: string, enabled: boolean, origin: string) {
+  return serial(user, async () => {
+    const row = link(user);
+    if (!row?.oauth || row.origin !== origin) return false;
+    if (enabled !== !!row.subscription) {
+      if (!enabled) cancelFokusWakes(user);
+      ensureDatabase().query("UPDATE gond_fokus SET subscription=? WHERE user_id=?").run(enabled ? randomUUID() : null, user);
+    }
+    await update(user);
+    return true;
+  });
+}
+
 export function disconnectFokus(user: string) {
   return serial(user, async () => {
     const row = link(user);
+    cancelFokusWakes(user);
     let confirmed = false;
     if (row?.oauth) {
       try {
@@ -196,7 +218,7 @@ export function disconnectFokus(user: string) {
     }
     for (const [key, login] of pending) if (login.user === user) pending.delete(key);
     forget(user);
-    ensureDatabase().query("UPDATE gond_fokus SET oauth=NULL,error=NULL,synced_at=NULL WHERE user_id=?").run(user);
+    ensureDatabase().query("UPDATE gond_fokus SET oauth=NULL,error=NULL,synced_at=NULL,subscription=NULL WHERE user_id=?").run(user);
     return confirmed;
   });
 }

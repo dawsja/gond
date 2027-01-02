@@ -51,7 +51,12 @@ affiliated with xAI, Meta or Anthropic.
   Enter the dashboard URL and approve the directory as a Fokus admin.
   No Composio key or separate MCP setup is needed. Set roles and project
   access in Fokus under Employees. In Gond, use **Yours → Fokus → Manage**
-  to check approvals, sync now or disconnect.
+  to check approvals, sync now or disconnect. Turn on **Let Fokus wake bots**
+  to start work on assignment, review when ready and follow up on returned
+  work. This also allows manual wakes by Fokus members and approved teammates.
+  It defaults to off for each connection. These turns can use tools and credits.
+  Gond checks every 30 seconds and accepts up to 12 turns per bot per hour.
+  Busy bots wait for a later sync. Undelivered requests expire after a day.
   Your profile's visible bots sync their names, titles and avatars. Each
   approved bot gets its own access on its next turn. Connecting turns off
   the shared MCP entry for the same endpoint. Hiding a bot removes its grant.
