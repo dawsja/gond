@@ -11,7 +11,7 @@ import { createBot, updateBot } from "../src/data/bots.ts";
 import { createMcpServer } from "../src/data/mcp.ts";
 import { closeDb } from "../src/db/sqlite.ts";
 import { disconnectFokus, finishFokus, fokusStatus, setFokusWakes, startFokus, syncFokus } from "../src/fokus.ts";
-import { claimPendingMessages, markAnswered, postMessage } from "../src/data/threads.ts";
+import { claimPendingMessages, listMessages, markAnswered, postMessage } from "../src/data/threads.ts";
 import { boxMcpServers, mcpServersFor } from "../src/mcp.ts";
 import { forwardMcp } from "../src/mcp-client.ts";
 
@@ -23,7 +23,7 @@ test("Fokus keeps OAuth in the API and attaches only the active employee's tools
   process.env.APP_URL = "http://localhost:3000";
   const user = randomUUID();
   const grantId = randomUUID();
-  const wake = { id: randomUUID(), ticket: randomUUID(), role: "Agent", reason: "manual", grantId };
+  const wake = { id: randomUUID(), ticket: randomUUID(), role: "Agent", reason: "manual", grantId, approval: randomUUID(), decision: "approved" };
   let receipts: string[] = [];
   let approved = false;
   let roster: { id: string; name: string }[] = [];
@@ -116,13 +116,20 @@ test("Fokus keeps OAuth in the API and attaches only the active employee's tools
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({ threadId: bot.threadId, kind: "prompt", author: "system" });
     expect(messages[0]!.body).toContain(wake.ticket);
+    expect(messages[0]!.body).toContain(wake.approval);
+    expect(messages[0]!.body).toContain("approval_resume");
+    expect(messages[0]!.body).toContain("resume.execute");
     expect(messages[0]!.body).not.toContain("Do not copy free text");
     markAnswered(messages[0]!.id);
     await syncFokus(user);
     expect(receipts).toEqual([wake.id]);
     expect(pending()).toHaveLength(0);
     wake.id = randomUUID();
+    wake.decision = "denied";
     await syncFokus(user);
+    const revision = listMessages(bot.threadId).find((message) => message.body.includes("Revision only"));
+    expect(revision?.body).toContain(wake.approval);
+    expect(revision?.body).not.toContain("approval_resume");
     await setFokusWakes(user, false, origin);
     expect(pending()).toHaveLength(0);
     expect(fokusStatus(user).wakes).toBe(false);

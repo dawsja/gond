@@ -149,7 +149,7 @@ async function update(user: string, changedOnly = false) {
   if (!row?.oauth) return;
   const bots = roster(user);
   const receipts = row.subscription ? wakeReceipts(user) : [];
-  const body = JSON.stringify({ bots, subscription: row.subscription ?? undefined, receipts });
+  const body = JSON.stringify({ bots, subscription: row.subscription ?? undefined, receipts, managerWakes: true });
   if (changedOnly && fingerprints.get(user) === body) return;
   try {
     const auth = await access(row);

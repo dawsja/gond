@@ -121,7 +121,7 @@ export function FokusDialog({ open, onOpenChange, status, onStatus, onDisconnect
               <FieldContent>
                 <FieldLabel htmlFor="fokus-wakes">Let Fokus wake bots</FieldLabel>
                 <FieldDescription id="fokus-wake-details">
-                  Assignments, review requests and returned work can start a turn. Members and approved teammates can also wake an assigned bot manually. Turns use the bot’s tools and can cost credits.
+                  Assignments, approval decisions, reviews and returned work can start a turn. Rejections request revisions only. A missing Reviewer wakes the project manager. Members and approved teammates can also wake an assigned bot manually. Turns use tools and can cost credits.
                 </FieldDescription>
               </FieldContent>
               <Switch id="fokus-wakes" aria-describedby="fokus-wake-details" checked={!!status.wakes} disabled={!!busy} onCheckedChange={() => void run("wakes")} />

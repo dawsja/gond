@@ -54,6 +54,15 @@ affiliated with xAI, Meta or Anthropic.
   to check approvals, sync now or disconnect. Turn on **Let Fokus wake bots**
   to start work on assignment, review when ready and follow up on returned
   work. This also allows manual wakes by Fokus members and approved teammates.
+  With Fokus 1.7 or newer, a bot can pause for human permission using
+  `approval_request`. A decision under **Approvals** in Fokus wakes that bot
+  when enabled. A denial requests a revision only. The bot checks the current
+  proposal and consumes a matching approval once with `approval_resume`.
+  Gond's own tool permissions still apply. With wake-ups off, ask the bot
+  to check the decision in Fokus.
+  Ask an eligible manager to manage a project in chat. Fokus uses the
+  chosen manager or the workspace default to staff missing reviews.
+  When a Reviewer is already assigned, the handoff goes straight to them.
   It defaults to off for each connection. These turns can use tools and credits.
   Gond checks every 30 seconds and accepts up to 12 turns per bot per hour.
   Busy bots wait for a later sync. Undelivered requests expire after a day.
