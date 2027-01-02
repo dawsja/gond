@@ -10,9 +10,20 @@ import { api, post } from "@/lib/api";
 
 type Status = { connected: boolean; url: string; syncedAt: string | null; approved: number; error: string | null };
 
+export function FokusConnect({ url, busy, connect }: { url: string; busy: boolean; connect: (url: string) => void }) {
+  return (
+    <form className="flex flex-wrap gap-2" onSubmit={(event) => {
+      event.preventDefault();
+      connect(String(new FormData(event.currentTarget).get("url")).trim());
+    }}>
+      <Input className="min-w-44 flex-1" aria-label="Fokus URL" name="url" type="url" required placeholder="https://fokus.example.com" defaultValue={url} />
+      <Button type="submit" disabled={busy}>Connect Fokus</Button>
+    </form>
+  );
+}
+
 export function FokusCard() {
   const [status, setStatus] = useState<Status | null>(null);
-  const [url, setUrl] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -32,11 +43,11 @@ export function FokusCard() {
     return () => { current = false; clearInterval(timer); };
   }, []);
 
-  async function run(action: "connect" | "sync" | "disconnect") {
+  async function run(action: "connect" | "sync" | "disconnect", url = status?.url) {
     setBusy(true);
     try {
       if (action === "connect") {
-        const login = await post<{ url: string }>("/api/fokus/connect", { url: status?.connected ? status.url : url.trim() || status?.url });
+        const login = await post<{ url: string }>("/api/fokus/connect", { url });
         window.location.assign(login.url);
         return;
       }
@@ -75,10 +86,7 @@ export function FokusCard() {
             {status.error && <Button variant="outline" disabled={busy} onClick={() => void run("connect")}>Reconnect</Button>}
             <Button variant="ghost" disabled={busy} onClick={() => setConfirm(true)}>Disconnect</Button>
           </div>
-        </> : status && <form className="flex flex-wrap gap-2" onSubmit={(event) => { event.preventDefault(); void run("connect"); }}>
-          <Input className="min-w-44 flex-1" aria-label="Fokus URL" type="url" required placeholder="https://fokus.example.com" defaultValue={status.url} onChange={(event) => setUrl(event.target.value)} />
-          <Button disabled={busy}>Connect Fokus</Button>
-        </form>}
+        </> : status && <FokusConnect url={status.url} busy={busy} connect={(url) => void run("connect", url)} />}
       </CardContent>
       <Confirm open={confirm} onOpenChange={setConfirm} title="Disconnect Fokus?" description="This revokes access for all synced bots and stops their timers. Their work history stays in Fokus." action="Disconnect" onConfirm={() => run("disconnect")} />
     </Card>
