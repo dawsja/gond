@@ -108,8 +108,8 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
     const mcp = params.get("mcp");
     const mcpError = params.get("mcp_error");
     void Promise.resolve().then(() => {
-      if (params.get("fokus") === "connected") toast.add({ type: "success", title: "Connected to Fokus.", description: "Open Employees in Fokus to approve your bots." });
-      if (params.get("fokus") === "failed") toast.add({ type: "error", title: "Fokus sign-in didn't finish.", description: "Start again from the same profile." });
+      if (params.get("fokus") === "connected") toast.add({ id: "fokus-connection", type: "success", title: "Connected to Fokus.", description: "Open Employees in Fokus to approve your bots." });
+      if (params.get("fokus") === "failed") toast.add({ id: "fokus-connection", type: "error", title: "Fokus sign-in didn't finish.", description: "Start again from the same profile." });
       if (mcp) toast.add({ type: "success", title: `Signed in to ${mcp}.`, description: "Its tools work for every bot from their next reply." });
       if (mcpError) toast.add({ type: "error", title: "The sign-in to that tool server didn't finish.", description: "Try signing in again from its row under MCP servers." });
     });

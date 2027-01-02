@@ -18,3 +18,10 @@ test("the Fokus connection button submits the required server address", () => {
   expect(html).toMatch(/<input[^>]*required/);
   expect(html).toMatch(/<button[^>]*type="submit"[^>]*>Connect Fokus<\/button>/);
 });
+
+test("a connection error stays next to the address in the Fokus form", () => {
+  const html = renderToStaticMarkup(createElement(FokusConnect, { url: "https://fokus.example.com", busy: false, error: "Check this address.", connect: () => {} }));
+  expect(html).toContain('aria-invalid="true"');
+  expect(html).toContain('role="alert"');
+  expect(html).toContain("Check this address.");
+});
