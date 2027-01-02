@@ -1,6 +1,6 @@
 "use client";
 
-import { APP_CATALOG, appLogoUrl } from "@gond/shared";
+import { APP_CATALOG, FOKUS_APP, appLogoUrl } from "@gond/shared";
 import { Plug } from "lucide-react";
 import { useState } from "react";
 import { rem } from "@/lib/utils";
@@ -17,13 +17,14 @@ const COLORS: Record<string, string> = {
 };
 
 export function appName(toolkit: string) {
+  if (toolkit === FOKUS_APP.toolkit) return FOKUS_APP.name;
   return APP_CATALOG.find((a) => a.toolkit === toolkit)?.name ?? toolkit;
 }
 
 export function AppIcon({ toolkit, logo, size = 24, className }: { toolkit: string; logo?: string; size?: number; className?: string }) {
   const [failed, setFailed] = useState(false);
   const name = appName(toolkit);
-  const src = logo ?? appLogoUrl(toolkit);
+  const src = toolkit === FOKUS_APP.toolkit ? FOKUS_APP.logo : logo ?? appLogoUrl(toolkit);
   if (failed) {
     return (
       <span aria-hidden="true" className={`inline-flex shrink-0 items-center justify-center rounded-md font-semibold text-white ${className ?? ""}`} style={{ width: rem(size), height: rem(size), background: COLORS[toolkit] ?? "#6B7280", fontSize: rem(Math.round(size * 0.5)) }}>

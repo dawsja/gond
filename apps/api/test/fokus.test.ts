@@ -1,4 +1,8 @@
 import { expect, test } from "bun:test";
+import { CURATED_TOOLKITS, type CatalogPage } from "@gond/shared";
+import { Hono } from "hono";
+import type { Env } from "../src/app.ts";
+import { settingsRoutes } from "../src/routes/settings.ts";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -39,6 +43,24 @@ test("Fokus keeps OAuth in the API and attaches only the active employee's tools
     },
   });
   try {
+    const app = new Hono<Env>();
+    app.use("*", async (c, next) => {
+      c.set("profile", c.req.header("profile") ?? user);
+      await next();
+    });
+    app.route("/", settingsRoutes());
+    const catalog = async (query = "", profile: string = user): Promise<CatalogPage> => {
+      const response = await app.request("/catalog?" + query, { headers: { profile } });
+      expect(response.ok).toBe(true);
+      return response.json();
+    };
+    expect(CURATED_TOOLKITS.has("fokus")).toBe(false);
+    const all = await catalog("per=100");
+    const found = await catalog("q=FokUs");
+    expect(found.apps.map((a) => a.toolkit)).toEqual(["fokus"]);
+    expect(found.fokus.connected).toBe(false);
+    const at = all.apps.findIndex((a) => a.toolkit === "fokus");
+    expect((await catalog("per=1&page=" + (at + 1))).apps).toEqual(found.apps);
     const origin = server.url.origin;
     const input = { name: "Robin", title: "Project manager", description: "Never sync this", shape: "triangle", color: "#2277CC", approval: "ask", notify: true } as const;
     const bot = createBot(input, user);
@@ -56,6 +78,12 @@ test("Fokus keeps OAuth in the API and attaches only the active employee's tools
     expect(mcpServersFor(bot)).toHaveLength(0);
     approved = true;
     await syncFokus(user);
+    const linked = await catalog("per=100");
+    expect(linked.total).toBe(all.total - 1);
+    expect(linked.apps.some((a) => a.toolkit === "fokus")).toBe(false);
+    expect(linked.fokus).toMatchObject({ connected: true, approved: 1, url: origin });
+    expect(JSON.stringify(linked)).not.toContain(token);
+    expect((await catalog("q=fokus", "another-profile")).fokus.connected).toBe(false);
     const employee = mcpServersFor(bot)[0]!;
     expect(employee.name).toBe("fokus");
     expect(mcpServersFor({ ...bot, userId: "another-profile" })).toHaveLength(0);
@@ -74,6 +102,7 @@ test("Fokus keeps OAuth in the API and attaches only the active employee's tools
     await syncFokus(user);
     expect(roster).toHaveLength(0);
     expect(await disconnectFokus(user)).toBe(true);
+    expect((await catalog("per=100")).apps).toEqual(all.apps);
     expect(mcpServersFor(bot)).toHaveLength(0);
   } finally {
     await server.stop(true);

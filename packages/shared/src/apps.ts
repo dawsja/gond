@@ -1,6 +1,9 @@
 export type AppCatalogEntry = { toolkit: string; name: string; icon: string; category: string; logo?: string; description?: string };
 
-export type CatalogPage = { apps: AppCatalogEntry[]; total: number; page: number; pages: number };
+export type FokusStatus = { connected: boolean; url: string; syncedAt: string | null; approved: number; error: string | null };
+export type CatalogPage = { apps: AppCatalogEntry[]; total: number; page: number; pages: number; fokus: FokusStatus };
+
+export const FOKUS_APP = { toolkit: "fokus", name: "Fokus", icon: "fokus", category: "project management", logo: "/fokus-icon.svg" } satisfies AppCatalogEntry;
 
 export const CATALOG_PAGE_SIZE = 12;
 

@@ -1,4 +1,4 @@
-import type { AppCatalogEntry } from "@gond/shared";
+import { FOKUS_APP, type AppCatalogEntry } from "@gond/shared";
 
 function squash(text: string) {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, "");
@@ -119,6 +119,16 @@ export function searchIndex(index: AppIndex, query: string): AppCatalogEntry[] {
 
 export function exactApp(index: AppIndex, query: string): AppCatalogEntry | null {
   return index.byWord.get(squash(query)) ?? null;
+}
+
+const settingsIndexes = new WeakMap<AppIndex, AppIndex>();
+export function settingsIndex(catalog: AppIndex): AppIndex {
+  let index = settingsIndexes.get(catalog);
+  if (!index) {
+    index = indexApps([...catalog.apps, FOKUS_APP].sort((a, b) => a.name.localeCompare(b.name)));
+    settingsIndexes.set(catalog, index);
+  }
+  return index;
 }
 
 export function pageOf<T>(items: T[], page: number, per: number): { items: T[]; page: number; pages: number; total: number } {

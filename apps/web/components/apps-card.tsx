@@ -3,11 +3,12 @@
 import { Confirm } from "@/components/confirm-dialog";
 import { failed } from "@/components/failed";
 import { LoadFailed } from "@/components/load-failed";
-import { CATALOG_PAGE_SIZE, type CatalogPage, type Connection } from "@gond/shared";
+import { CATALOG_PAGE_SIZE, FOKUS_APP, type CatalogPage, type Connection } from "@gond/shared";
 import { Search, X } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppIcon, appName } from "@/components/app-icons";
+import { FokusDialog } from "@/components/fokus-dialog";
 import { useLiveEvents } from "@/components/hq/live-events";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -30,6 +31,7 @@ export function AppsCard({ refresh = 0 }: { refresh?: number }) {
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(1);
   const [result, setResult] = useState<CatalogPage | null>(null);
+  const [fokusOpen, setFokusOpen] = useState(false);
   const [connecting, setConnecting] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<{ toolkit: string; name: string } | null>(null);
   const [catalogFailed, setCatalogFailed] = useState(false);
@@ -97,20 +99,28 @@ export function AppsCard({ refresh = 0 }: { refresh?: number }) {
     }
   }
 
-  const mine = [...(connections ?? [])].sort((a, b) => a.name.localeCompare(b.name));
-  const byToolkit = new Map(mine.map((c) => [c.toolkit, c]));
+  const fokus = result?.fokus;
+  const mine: Pick<Connection, "name" | "toolkit">[] = [...(connections ?? [])];
+  if (fokus?.connected) mine.push(FOKUS_APP);
+  mine.sort((a, b) => a.name.localeCompare(b.name));
+  const byToolkit = new Map(connections?.map((c) => [c.toolkit, c]));
   const pages = result?.pages ?? 1;
 
   function row(toolkit: string, name: string, logo: string | undefined, about: string) {
     const c = byToolkit.get(toolkit);
+    const native = toolkit === FOKUS_APP.toolkit;
+    const subtitle = native && fokus?.connected ? (fokus.error ? "Needs attention" : "Connected")
+      : c ? (c.status === "active" ? "Connected" : c.status === "pending" ? "Finishing sign-in…" : "Didn't connect. Try again.") : about;
     const head = (
       <>
         <AppIcon toolkit={toolkit} logo={logo} size={22} />
         <span className="min-w-0 flex-1">
           <span className="block truncate text-[13.5px] font-medium">{name}</span>
-          <span className="block truncate text-[11.5px] text-muted-foreground">{c ? (c.status === "active" ? "Connected" : c.status === "pending" ? "Finishing sign-in…" : "Didn't connect. Try again.") : about}</span>
+          <span className="block truncate text-[11.5px] text-muted-foreground">{subtitle}</span>
         </span>
-        {c ? (
+        {native ? (
+          <Button size="xs" onClick={() => setFokusOpen(true)}>{fokus?.connected ? "Manage" : "Connect"}</Button>
+        ) : c ? (
           <span className="flex items-center gap-1.5">
             {c.status !== "active" ? (
               <Button variant="outline" size="xs" onClick={() => void post(`/api/connections/${toolkit}/refresh`).then(() => loadConnections()).catch(failed(`Couldn't check ${name}.`))}>
@@ -136,13 +146,13 @@ export function AppsCard({ refresh = 0 }: { refresh?: number }) {
     <Card>
       <CardHeader>
         <CardTitle>Connected apps</CardTitle>
-        <CardDescription>Connect an app once and every one of your bots can use it.</CardDescription>
+        <CardDescription>Choose which apps to connect to your bots.</CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         {configured === false ? (
           <Alert>
-            <AlertTitle>Add your Composio key to connect apps.</AlertTitle>
-            <AlertDescription>It goes in the Composio card above. Your bots can still use the browser and your MCP servers without it.</AlertDescription>
+            <AlertTitle>Some apps need a Composio key.</AlertTitle>
+            <AlertDescription>Add it above to enable the remaining apps. Your bots can still use the browser and your MCP servers.</AlertDescription>
           </Alert>
         ) : null}
 
@@ -224,6 +234,19 @@ export function AppsCard({ refresh = 0 }: { refresh?: number }) {
           </Pagination>
         ) : null}
       </CardContent>
+      {fokus && (
+        <FokusDialog
+          open={fokusOpen}
+          onOpenChange={setFokusOpen}
+          status={fokus}
+          onStatus={(next) => setResult((current) => current && { ...current, fokus: next })}
+          onDisconnect={() => {
+            setFokusOpen(false);
+            setPage(1);
+            setAttempt((n) => n + 1);
+          }}
+        />
+      )}
       <Confirm
         open={Boolean(disconnecting)}
         onOpenChange={(open) => !open && setDisconnecting(null)}

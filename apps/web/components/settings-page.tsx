@@ -40,7 +40,6 @@ const AppsCard = dynamic(() => import("@/components/apps-card").then((m) => m.Ap
 const ComposioCard = dynamic(() => import("@/components/composio-card").then((m) => m.ComposioCard));
 const ComputerCard = dynamic(() => import("@/components/computer-card").then((m) => m.ComputerCard));
 const AiSteps = dynamic(() => import("@/components/ai-steps").then((m) => m.AiSteps));
-const FokusCard = dynamic(() => import("@/components/fokus-card").then((m) => m.FokusCard));
 const McpCard = dynamic(() => import("@/components/mcp-card").then((m) => m.McpCard));
 const NotificationsSection = dynamic(() => import("@/components/notifications-section").then((m) => m.NotificationsSection));
 const OidcCard = dynamic(() => import("@/components/oidc-card").then((m) => m.OidcCard));
@@ -250,7 +249,6 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
         <>
           <ComposioCard onChange={() => setAppsRefresh((n) => n + 1)} />
           <AppsCard refresh={appsRefresh} />
-          <FokusCard />
           <McpCard />
         </>
       );

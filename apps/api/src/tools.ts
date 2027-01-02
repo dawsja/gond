@@ -9,6 +9,7 @@ import { askApproval, ENGINE_FILES_TEXT, expiredText, requestApproval, SCRIPTED_
 import { boxHome, previewBoxImage, readBoxFileBytes, uploadBoxFile, type BoxConfig } from "./box.ts";
 import { MAIN_TOPIC, memoryOnComputer, memoryTopics, readMemory, writeMemory, type MemoryOwner } from "./data/memories.ts";
 import { exactApp, searchIndex } from "./catalog.ts";
+import { fokusStatus } from "./fokus.ts";
 import { catalogIndex, composioConfigured, executeAction, isReadOnlyAction, toolsFor, triggerType, triggerTypes, type ComposioTool, type TriggerType } from "./composio.ts";
 import { clearBotAvatar, createBot, findBot, getBot, listBots, setBotAvatar, updateBot } from "./data/bots.ts";
 import { previewPicture } from "./image-work.ts";
@@ -1176,12 +1177,18 @@ export function baseTools(context: Context): Record<string, DriverTool> {
           .join("\n") || "No secrets stored.",
     },
     connect_app: {
-      description: "Connect one of the person's apps: looks it up among the apps Gond can connect (Composio); starts the connection and returns the sign-in link, or says how to attach it as an MCP server when it isn't there.",
+      description: "Connect one of the person's apps. For Fokus, use the native app in Settings. For other apps, look up the Composio connection or explain how to attach an MCP server.",
       inputSchema: schema({ app: { type: "string", description: "The app, like gmail, github, notion, googlecalendar." } }, ["app"]),
       execute: async (input) => {
         const wanted = String(input.app ?? "").trim().toLowerCase();
         if (!wanted) return "Which app?";
         const squash = (t: string) => t.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (squash(wanted) === "fokus") {
+          const status = fokusStatus(bot.userId);
+          if (!status.connected) return "Go to Settings → Apps, choose Connect next to Fokus and enter the dashboard URL. A Fokus admin approves the connection and each bot under Employees. Skip shared MCP setup and Composio.";
+          if (status.error) return "Fokus needs attention. Open Settings → Apps → Fokus → Manage to sync or reconnect.";
+          return "Fokus is connected. Each bot needs approval and project access in Fokus under Employees. To refresh access, open Settings → Apps → Fokus → Manage → Sync now.";
+        }
         const already = listConnections(bot.userId).find((c) => squash(c.toolkit) === squash(wanted) || squash(c.name) === squash(wanted));
         if (already?.status === "active") return `${already.name} is already connected, and every bot of the person's gets its tools. If you don't see them yet, they arrive on your next reply.`;
         const mcp = listMcpServers(bot.userId).find((m) => squash(m.name) === squash(wanted));

@@ -2,7 +2,8 @@ import { BOT_TEMPLATES, CATALOG_PAGE_SIZE, ENGINE_ACCESS, ENGINES, MODEL_ID_PATT
 import { Hono } from "hono";
 import { admin, userId } from "../access.ts";
 import type { Env } from "../app.ts";
-import { pageOf, searchIndex } from "../catalog.ts";
+import { pageOf, searchIndex, settingsIndex } from "../catalog.ts";
+import { fokusStatus } from "../fokus.ts";
 import { catalogEntry, catalogIndex } from "../composio.ts";
 import { getAi, updateAi } from "../data/ai.ts";
 import { getProvider } from "../data/providers.ts";
@@ -72,13 +73,16 @@ export function settingsRoutes() {
   });
 
   app.get("/catalog", async (c) => {
-    const index = await catalogIndex(userId(c));
+    const user = userId(c);
+    const index = settingsIndex(await catalogIndex(user));
+    const fokus = fokusStatus(user);
     const query = (c.req.query("q") ?? "").trim().slice(0, 64);
-    const taken = new Set(query ? [] : listConnections(userId(c)).map((connection) => connection.toolkit));
+    const taken = new Set(query ? [] : listConnections(user).map((connection) => connection.toolkit));
+    if (fokus.connected && !query) taken.add("fokus");
     const found = searchIndex(index, query).filter((app) => !taken.has(app.toolkit));
     const per = Math.min(Math.max(Number(c.req.query("per")) || CATALOG_PAGE_SIZE, 1), 100);
     const slice = pageOf(found, Number(c.req.query("page")) || 1, per);
-    return c.json({ apps: slice.items, total: slice.total, page: slice.page, pages: slice.pages } satisfies CatalogPage);
+    return c.json({ apps: slice.items, total: slice.total, page: slice.page, pages: slice.pages, fokus } satisfies CatalogPage);
   });
 
   app.get("/catalog/:toolkit", async (c) => {
