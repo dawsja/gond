@@ -1,3 +1,4 @@
+import { fokusEntry } from "../fokus.ts";
 import { mcpServerInputSchema } from "@gond/shared";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { ownsThread, userId } from "../access.ts";
@@ -256,10 +257,11 @@ export function mcpProxyRoutes() {
   const HOP = new Set(["host", "connection", "content-length", "transfer-encoding", "x-gond-mcp-token", "x-gond-mcp-auth", "cookie"]);
 
   app.all("/mcp/:id/*", async (c) => {
-    const server = getMcpServer(c.req.param("id"));
+    const employee = fokusEntry(c.req.param("id"));
+    const server = employee?.server ?? getMcpServer(c.req.param("id"));
     if (!server || server.transport !== "http" || !server.url) return c.json({ error: "Couldn't find that MCP server" }, 404);
     const token = c.req.header("x-gond-mcp-token") ?? "";
-    const expected = mcpProxyToken(server.id) ?? "";
+    const expected = employee?.proxy ?? mcpProxyToken(server.id) ?? "";
     // Never a 401 to the session: Claude Code reads one as an OAuth sign-in it should run itself.
     if (!expected || token.length !== expected.length || !timingSafeEqualString(token, expected)) return c.json({ error: "That token isn't valid for this server" }, 403);
     if (!server.enabled) return c.json({ error: "This MCP server is turned off" }, 503);
@@ -267,7 +269,7 @@ export function mcpProxyRoutes() {
     const suffix = c.req.path.replace(/^\/api\/mcp\/[^/]+(\/mcp)?\/?/, "");
     const headers = new Headers();
     for (const [key, value] of c.req.raw.headers) if (!HOP.has(key.toLowerCase())) headers.set(key, value);
-    const owner = mcpServerOwner(server.id);
+    const owner = employee?.user ?? mcpServerOwner(server.id);
     const security = owner ? getSecuritySettings(owner) : null;
     const inspectMail = security && (security.mailPrivacy || security.hideHiddenEmailText);
     const hasRequestBody = c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.raw.body != null;

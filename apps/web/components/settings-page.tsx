@@ -40,6 +40,7 @@ const AppsCard = dynamic(() => import("@/components/apps-card").then((m) => m.Ap
 const ComposioCard = dynamic(() => import("@/components/composio-card").then((m) => m.ComposioCard));
 const ComputerCard = dynamic(() => import("@/components/computer-card").then((m) => m.ComputerCard));
 const AiSteps = dynamic(() => import("@/components/ai-steps").then((m) => m.AiSteps));
+const FokusCard = dynamic(() => import("@/components/fokus-card").then((m) => m.FokusCard));
 const McpCard = dynamic(() => import("@/components/mcp-card").then((m) => m.McpCard));
 const NotificationsSection = dynamic(() => import("@/components/notifications-section").then((m) => m.NotificationsSection));
 const OidcCard = dynamic(() => import("@/components/oidc-card").then((m) => m.OidcCard));
@@ -108,6 +109,8 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
     const mcp = params.get("mcp");
     const mcpError = params.get("mcp_error");
     void Promise.resolve().then(() => {
+      if (params.get("fokus") === "connected") toast.add({ type: "success", title: "Connected to Fokus.", description: "Open Employees in Fokus to approve your bots." });
+      if (params.get("fokus") === "failed") toast.add({ type: "error", title: "Fokus sign-in didn't finish.", description: "Start again from the same profile." });
       if (mcp) toast.add({ type: "success", title: `Signed in to ${mcp}.`, description: "Its tools work for every bot from their next reply." });
       if (mcpError) toast.add({ type: "error", title: "The sign-in to that tool server didn't finish.", description: "Try signing in again from its row under MCP servers." });
     });
@@ -247,6 +250,7 @@ export function SettingsPage({ user, section, index = false }: { user: SessionUs
         <>
           <ComposioCard onChange={() => setAppsRefresh((n) => n + 1)} />
           <AppsCard refresh={appsRefresh} />
+          <FokusCard />
           <McpCard />
         </>
       );

@@ -1,3 +1,4 @@
+import { fokusRoutes } from "./routes/fokus.ts";
 import { isAccent, isEmojiLevel, isReplyStyle, isThinkingAnimation, isWeatherPreference } from "@gond/shared";
 import { Hono } from "hono";
 import type { Session } from "./auth.ts";
@@ -166,6 +167,7 @@ export function createApp() {
   app.route("/api", teachingsRoutes());
   app.route("/api", skillsRoutes());
   app.route("/api", mcpRoutes());
+  app.route("/api", fokusRoutes());
   app.route("/api", secretsRoutes());
   app.route("/api", securityRoutes());
   app.route("/api", detailsRoutes());

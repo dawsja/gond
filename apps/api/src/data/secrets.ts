@@ -1,3 +1,4 @@
+import { fokusSecrets } from "../fokus.ts";
 import { cardBrand, CARD_NICKNAME_MAX, luhnValid, SECRET_NAME, SECRET_REF, type CardDetails, type CardMeta, type LoginField, type SecretMeta, type SecretRequest } from "@gond/shared";
 import { ensureDatabase } from "../db/init.ts";
 import { approvalsChanged, settingsChanged, threadChanged } from "../events.ts";
@@ -138,7 +139,7 @@ export function allSecretValues(): string[] {
     }
   }
   const serverComposio = (process.env.COMPOSIO_API_KEY ?? "").trim();
-  return [...out, ...privateDetailValues(), ...[...heldLoginValues(), ...shoppingCardValues()].flatMap((value) => [value, ...cardNumberForms(value).slice(1)]), ...allProviderKeys(), ...allProviderProxyTokens(), ...allMcpProxyTokens(), ...allComposioKeys(), ...(serverComposio ? [serverComposio] : [])];
+  return [...out, ...privateDetailValues(), ...[...heldLoginValues(), ...shoppingCardValues()].flatMap((value) => [value, ...cardNumberForms(value).slice(1)]), ...allProviderKeys(), ...allProviderProxyTokens(), ...allMcpProxyTokens(), ...fokusSecrets(), ...allComposioKeys(), ...(serverComposio ? [serverComposio] : [])];
 }
 
 export function injectSecrets(text: string, userId: string, missing?: (name: string) => void): string {

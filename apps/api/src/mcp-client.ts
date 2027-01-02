@@ -1,3 +1,4 @@
+import { fokusEntry, sharedFokus } from "./fokus.ts";
 import { hasKeyHeader, type Bot, type McpServer, type Thread } from "@gond/shared";
 import { askApproval, expiredText, mustAsk, setAsideText } from "./approvals.ts";
 import { previousWrite, sendOnce } from "./data/action-receipts.ts";
@@ -39,11 +40,20 @@ export async function forwardMcp(server: McpServer, request: Forward): Promise<R
   if (!request.suffix) target.search = request.search;
   const headers = request.headers;
   const missing: string[] = [];
-  const owner = mcpServerOwner(server.id) ?? "";
+  const employee = fokusEntry(server.id);
+  const owner = employee?.user ?? mcpServerOwner(server.id) ?? "";
+  if (server.id.startsWith("fokus-")) {
+    if (!employee || employee.server.refreshedAt !== server.refreshedAt || target.href !== employee.server.url || request.suffix || request.search) {
+      return Response.json({ error: "This bot has no active Fokus grant." }, { status: 403 });
+    }
+    headers.set("Authorization", "Bearer " + employee.token);
+  } else if (owner && sharedFokus(server, owner)) {
+    return Response.json({ error: "Use the bot's own Fokus access." }, { status: 403 });
+  }
   for (const [key, value] of Object.entries(server.headers)) headers.set(key, injectSecrets(value, owner, (name) => missing.push(name)));
   if (missing.length) return Response.json({ error: `Secret${missing.length > 1 ? "s" : ""} not set: ${missing.join(", ")}. Add ${missing.length > 1 ? "them" : "it"} under Settings → Secrets.` }, { status: 424 });
 
-  if (server.authStatus === "signed_in") {
+  if (!employee && server.authStatus === "signed_in") {
     const bearer = await bearerFor(server.id);
     if (bearer) headers.set("Authorization", `Bearer ${bearer}`);
   } else if (server.authStatus === "needed") {
@@ -72,6 +82,7 @@ export async function forwardMcp(server: McpServer, request: Forward): Promise<R
   if (opening) unanswered.delete(server.id);
   if (upstream.status === 401) {
     await upstream.body?.cancel().catch(() => undefined);
+    if (employee) return Response.json({ error: "Check this bot's grant under Employees in Fokus." }, { status: 424 });
     void probeMcpServer(server.id).catch(() => undefined);
     if (hasKeyHeader(server.headers)) return Response.json({ error: `${server.name} turned down the key in its headers. Tell the person; once they forget the old one under Settings → Secrets, ask for it again with request_secret.` }, { status: 424 });
     return Response.json({ error: `${server.name} needs the person to sign in: Settings → Apps → MCP servers → ${server.name} → Sign in.` }, { status: 424 });

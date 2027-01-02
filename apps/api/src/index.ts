@@ -1,3 +1,4 @@
+import { watchFokus } from "./fokus.ts";
 import { MAX_MESSAGE_BODY_BYTES } from "@gond/shared";
 import { createApp } from "./app.ts";
 import { getAuth } from "./auth.ts";
@@ -20,6 +21,7 @@ startMemoryMoves();
 startDispatcher();
 watchSetupCards();
 startUsageSharing();
+const stopFokus = watchFokus();
 void resumeTeachings().catch((error: unknown) => console.error("[gond] picking up Show me how failed:", error));
 
 const app = createApp();
@@ -45,6 +47,7 @@ async function shutdown(signal: string) {
   }, 5_000);
   force.unref?.();
   try {
+    stopFokus();
     stopDispatcher();
     stopUsageSharing();
     await Promise.race([server.stop(false), Bun.sleep(3_000)]);

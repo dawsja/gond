@@ -1,3 +1,4 @@
+import { fokusServer } from "./fokus.ts";
 import { AI_SETUP_CARD, isCliEngine, WORK_STATUS, ENGINE_LABELS, QUIET_REPLY, addressedIn, handleOf, isClosing, mentionsIn, plainMarkdown, replyLine, roomTargets, withoutQuietReply, type Bot, type DesktopDriver, type Message, type Thread, type ToolLabelContext, type WorkStatus } from "@gond/shared";
 import { createHash } from "node:crypto";
 import { BoxError, boxConfig, boxHome, closeAgent, ensureBotHome, health, interruptAgent, steerAgent, writeBoxFile, type BoxConfig } from "./box.ts";
@@ -712,6 +713,7 @@ export async function botTurn(bot: Bot, thread: Thread, message: Message, parent
       talk: userTalk(thread.userId),
       logins: [...new Set(listSecrets(bot.userId).flatMap((s) => (s.site ? [s.site] : [])))],
       computer: box !== null,
+      fokusEmployee: !!fokusServer(bot),
       mcpServers: nativeMcp?.servers ?? mcpServersFor(bot).map((m) => ({ name: m.name, note: m.authStatus === "needed" ? `not attached yet: it waits for the person to sign in, from its card or Settings → Apps → MCP servers → ${m.name} → Sign in, and its tools arrive on your next reply after that` : m.authStatus === "error" ? `sign-in problem (${m.authError ?? "unknown"}); its tools may fail` : undefined })),
     });
 

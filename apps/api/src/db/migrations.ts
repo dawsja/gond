@@ -1344,6 +1344,10 @@ const MIGRATIONS: Array<string | ((db: Database) => void)> = [
   UPDATE gond_bots SET color = '#E04E0A' WHERE upper(color) = '#D8620F';
   `,
   `ALTER TABLE gond_user_prefs ADD COLUMN thinking_animation TEXT;`,
+  `CREATE TABLE gond_fokus (
+     user_id TEXT PRIMARY KEY, origin TEXT NOT NULL, client_id TEXT NOT NULL,
+     oauth TEXT, synced_at TEXT, error TEXT
+   );`,
 ];
 
 /**

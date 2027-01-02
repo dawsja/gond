@@ -37,6 +37,7 @@ const ENCRYPTED_COLUMNS = [
   ["gond_secrets", "value"],
   ["gond_providers", "api_key"],
   ["gond_mcp_servers", "oauth"],
+  ["gond_fokus", "oauth"],
   ["gond_composio_keys", "api_key"],
 ] as const;
 

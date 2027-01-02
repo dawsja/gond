@@ -1,0 +1,87 @@
+import { expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createBot, updateBot } from "../src/data/bots.ts";
+import { createMcpServer } from "../src/data/mcp.ts";
+import { closeDb } from "../src/db/sqlite.ts";
+import { disconnectFokus, finishFokus, fokusStatus, startFokus, syncFokus } from "../src/fokus.ts";
+import { boxMcpServers, mcpServersFor } from "../src/mcp.ts";
+import { forwardMcp } from "../src/mcp-client.ts";
+
+test("Fokus keeps OAuth in the API and attaches only the active employee's tools", async () => {
+  const original = process.env.GOND_DATA_DIR;
+  const originalUrl = process.env.APP_URL;
+  const dir = mkdtempSync(join(tmpdir(), "gond-employees-"));
+  process.env.GOND_DATA_DIR = dir;
+  process.env.APP_URL = "http://localhost:3000";
+  const user = randomUUID();
+  const grantId = randomUUID();
+  let approved = false;
+  let roster: { id: string; name: string }[] = [];
+  const token = "gond_" + "a".repeat(43);
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      switch (new URL(req.url).pathname) {
+        case "/api/auth/oauth2/register": return Response.json({ client_id: "test" });
+        case "/api/auth/oauth2/token": return Response.json({ access_token: "directory", refresh_token: "private", expires_in: 900 });
+        case "/api/gond/sync": {
+          if (req.headers.get("authorization") !== "Bearer directory") return new Response(null, { status: 401 });
+          roster = ((await req.json()) as { bots: typeof roster }).bots;
+          return Response.json({ credentials: approved ? [{ id: roster[0]?.id, grantId, token, role: "Agent" }] : [], needAvatars: [] });
+        }
+        case "/api/gond/disconnect": return Response.json({ ok: true });
+        case "/mcp": return Response.json({ auth: req.headers.get("authorization") === "Bearer " + token });
+        default: return new Response(null, { status: 404 });
+      }
+    },
+  });
+  try {
+    const origin = server.url.origin;
+    const input = { name: "Robin", title: "Project manager", description: "Never sync this", shape: "triangle", color: "#2277CC", approval: "ask", notify: true } as const;
+    const bot = createBot(input, user);
+    createBot(input, "another-profile");
+    createMcpServer({ name: "old", transport: "http", url: origin + "/mcp", enabled: true, headers: {}, env: {}, args: [] }, user);
+    await expect(startFokus(user, "http://example.org")).rejects.toThrow();
+    const login = new URL(await startFokus(user, origin));
+    expect(login.searchParams.get("scope")).toBe("fokus.gond offline_access");
+    const state = login.searchParams.get("state")!;
+    await expect(finishFokus("another-profile", state, "code")).rejects.toThrow();
+    await finishFokus(user, state, "code");
+    await expect(finishFokus(user, state, "code")).rejects.toThrow();
+    expect(roster.map((r) => r.id)).toEqual([bot.id]);
+    expect(JSON.stringify(roster)).not.toContain(input.description);
+    expect(mcpServersFor(bot)).toHaveLength(0);
+    approved = true;
+    await syncFokus(user);
+    const employee = mcpServersFor(bot)[0]!;
+    expect(employee.name).toBe("fokus");
+    expect(mcpServersFor({ ...bot, userId: "another-profile" })).toHaveLength(0);
+    const box = boxMcpServers(bot);
+    expect(JSON.stringify([box, employee, fokusStatus(user)])).not.toContain(token);
+    expect(JSON.stringify(box)).not.toContain("directory");
+    await syncFokus(user);
+    expect(boxMcpServers(bot)).toEqual(box);
+    const call = (suffix = "") => forwardMcp(employee, { method: "POST", headers: new Headers(), body: "{}", suffix, search: "" });
+    expect(await (await call()).json()).toEqual({ auth: true });
+    expect((await call("/elsewhere")).status).toBe(403);
+    updateBot(bot.id, { hidden: true });
+    expect(boxMcpServers(bot)).toHaveLength(0);
+    expect((await call()).status).toBe(403);
+    approved = false;
+    await syncFokus(user);
+    expect(roster).toHaveLength(0);
+    expect(await disconnectFokus(user)).toBe(true);
+    expect(mcpServersFor(bot)).toHaveLength(0);
+  } finally {
+    await server.stop(true);
+    closeDb();
+    if (original) process.env.GOND_DATA_DIR = original;
+    else delete process.env.GOND_DATA_DIR;
+    if (originalUrl) process.env.APP_URL = originalUrl;
+    else delete process.env.APP_URL;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -1,3 +1,4 @@
+import { fokusSecrets } from "../fokus.ts";
 import { ensureDatabase } from "../db/init.ts";
 import { heldLoginValues } from "../logins.ts";
 import { createRedactor } from "../redact.ts";
@@ -9,7 +10,7 @@ import { threadOwner } from "./threads.ts";
 
 export function artifactRedactor(userId: string) {
   const db = ensureDatabase();
-  const values = [derivedAuthSecret(), process.env.GOND_BOX_TOKEN, process.env.COMPOSIO_API_KEY, process.env.GOND_MCP_CLIENT_SECRET, process.env.GOND_SECRET_KEY, process.env.BETTER_AUTH_SECRET, process.env.GOND_SETUP_TOKEN];
+  const values = [...fokusSecrets(userId), derivedAuthSecret(), process.env.GOND_BOX_TOKEN, process.env.COMPOSIO_API_KEY, process.env.GOND_MCP_CLIENT_SECRET, process.env.GOND_SECRET_KEY, process.env.BETTER_AUTH_SECRET, process.env.GOND_SETUP_TOKEN];
   const oidc = db.query("SELECT json_extract(oidc, '$.clientSecret') AS secret FROM gond_settings WHERE id = 1").get() as { secret: string | null } | null;
   if (oidc?.secret) values.push(decryptSecret(oidc.secret));
   const credentials = db.query(`
@@ -29,6 +30,7 @@ export function artifactRedactor(userId: string) {
   }
   const services = db.query(`
     SELECT proxy_token, oauth FROM gond_providers WHERE user_id = ?1
+    UNION ALL SELECT '', oauth FROM gond_fokus WHERE user_id = ?1
     UNION ALL SELECT proxy_token, oauth FROM gond_mcp_servers WHERE user_id = ?1
   `).all(userId) as { proxy_token: string; oauth: string | null }[];
   for (const row of services) {

@@ -47,6 +47,11 @@ affiliated with xAI, Meta or Anthropic.
   (xAI, OpenRouter), and the tokens each of your bots used.
 - **Connected apps.** Anything Composio supports: Gmail, Slack, GitHub,
   Notion and more. Connect one once and every one of your bots can use it.
+- **Fokus.** Under Settings → Apps → Fokus, enter your dashboard URL and approve
+  the directory as a Fokus admin. Approve employees and projects in Fokus.
+  Your profile's visible bots sync their names, titles and avatars. Each
+  approved bot gets its own access on its next turn. Connecting turns off
+  the shared MCP entry for the same endpoint. Hiding a bot removes its grant.
 - **MCP servers.** Add your own, OAuth sign-in included.
 - **Routines.** Choose **New routine** in a bot's details to set a schedule,
   a one-time reminder or an app event. **Settings → Routines** groups all

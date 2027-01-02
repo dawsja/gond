@@ -1,3 +1,4 @@
+import { fokusEntry, fokusServer, sharedFokus } from "./fokus.ts";
 import { SECRET_REF, isKeyHeader, type Bot, type McpServer } from "@gond/shared";
 import { env } from "./config.ts";
 import { listMcpServers, mcpProxyToken } from "./data/mcp.ts";
@@ -8,11 +9,13 @@ export function apiInternalUrl(): string {
   return (env("API_INTERNAL_URL") ?? `http://127.0.0.1:${process.env.PORT || 8790}`).replace(/\/$/, "");
 }
 
-export function mcpServersFor(bot: Pick<Bot, "userId">): McpServer[] {
-  return listMcpServers(bot.userId).filter((server) => server.enabled);
+export function mcpServersFor(bot: Pick<Bot, "userId"> & Partial<Pick<Bot, "id">>): McpServer[] {
+  const servers = listMcpServers(bot.userId).filter((server) => server.enabled && !sharedFokus(server, bot.userId));
+  const fokus = fokusServer(bot);
+  return fokus ? [...servers, fokus] : servers;
 }
 
-export function boxMcpServers(bot: Pick<Bot, "userId">): BoxMcpServer[] {
+export function boxMcpServers(bot: Pick<Bot, "userId"> & Partial<Pick<Bot, "id">>): BoxMcpServer[] {
   // A server waiting for its sign-in stays off the session: a CLI that met it would try a sign-in of its own.
   return mcpServersFor(bot).filter((server) => server.authStatus !== "needed").map(toBoxServer);
 }
@@ -21,7 +24,7 @@ function toBoxServer(server: McpServer): BoxMcpServer {
   if (server.transport === "http") {
     // The auth header only relaunches a session when a sign-in lands or ends: a probe flipping a server between
     // fine and failing would otherwise relaunch it, and a dead server makes Claude Code wait on it at every start.
-    return { name: server.name, type: "http", url: `${apiInternalUrl()}/api/mcp/${server.id}/mcp`, headers: { "X-Gond-Mcp-Token": mcpProxyToken(server.id) ?? "", "X-Gond-Mcp-Auth": server.authStatus === "signed_in" ? "signed_in" : "none" }, ...rev(server) };
+    return { name: server.name, type: "http", url: `${apiInternalUrl()}/api/mcp/${server.id}/mcp`, headers: { "X-Gond-Mcp-Token": fokusEntry(server.id)?.proxy ?? mcpProxyToken(server.id) ?? "", "X-Gond-Mcp-Auth": server.authStatus === "signed_in" ? "signed_in" : "none" }, ...rev(server) };
   }
   return { name: server.name, type: "stdio", command: server.command ?? "", args: server.args, env: server.env, ...rev(server) };
 }
